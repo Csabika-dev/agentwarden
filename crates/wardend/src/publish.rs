@@ -198,7 +198,7 @@ fn checked(mut k: KnownFile) -> (KnownFile, bool) {
     for p in &mut k.projects {
         p.destinations.retain(|d| core::approved_addresses(&format!("dest:{}", d.address)) == [d.address.clone()]);
         p.destinations.truncate(MAX_DESTINATIONS);
-        p.folder = core::shown(&p.folder);
+        p.folder = core::folder_shown(&p.folder);
         if k.format < YES_ONLY {
             let before = p.destinations.len();
             // A sandbox's destinations were only ever saved after a yes.
@@ -733,7 +733,7 @@ fn on_event(app: &AppRef, ev: &Event) {
 
 fn learn(app: &AppRef, sh: &Arc<Shared>, repo: &Repo, addrs: &[String], from: &str) {
     let now = warden_core::now_rfc3339();
-    let folder = core::shown(&repo.top.to_string_lossy());
+    let folder = core::folder_shown(&repo.top.to_string_lossy());
     let mut added = vec![];
     {
         let mut k = sh.known.lock().unwrap();

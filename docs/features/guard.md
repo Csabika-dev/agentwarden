@@ -9,6 +9,10 @@ Guard mode is a second pair of eyes, not a wall. The AI tool runs as you, with
 all your rights, and asks AgentWarden because its settings tell it to. See
 "Honest limits" at the end. For work you do not trust at all, use a sandbox.
 
+It works on Windows, Linux and macOS. This page describes Windows, where it was
+built first. What is different on the other two, and which tests ran there:
+[Linux](linux.md#guard-mode-on-linux), [macOS](macos.md#guard-mode-on-macos).
+
 ## What it does
 
 - **Checks every action before it happens**: commands (Bash, PowerShell, cmd),
@@ -84,8 +88,8 @@ all your rights, and asks AgentWarden because its settings tell it to. See
 7. **When AgentWarden runs but does not answer** a tool within five seconds, or
    stops while it works on the answer, that is not the same as switched off:
    Claude Code asks you about every delete (nothing was saved first) and
-   everything the rules would ask about. Harmless steps go on, and are counted
-   as not checked.
+   everything the rules would ask about; in the other tools these are refused
+   and can be tried again. Harmless steps go on, and are counted as not checked.
 
 The light: **red** when AgentWarden blocked something or found hidden
 instructions in the last 15 minutes and you have not looked yet (a text that
@@ -107,7 +111,7 @@ went unchecked stay on the light until you have seen them, also after a restart.
 ## How it works
 
 ```
-AI tool ── runs before/after each action ──> warden-guard.exe hook <tool> <event>
+AI tool ── runs before/after each action ──> warden-guard hook <tool> <event>
                                                   │  POST /guard/hook (own token)
                                                   ▼
                                     wardend: guard/hook.rs
@@ -137,7 +141,7 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   action whose message is larger is refused, and a result that large is noted
   as not checked for hidden instructions; a message nested deeper than 64
   levels is passed on with the deep part as text, so it is still checked),
-  reads its token from `<data>\secrets\guard.token`, posts to the daemon and
+  reads its token from `<data>/secrets/guard.token`, posts to the daemon and
   prints the answer. It finds the daemon through `warden-guard.json` next to
   itself, which the daemon writes at every start (data folder, port, process
   id, AgentWarden's own files). The daemon looks every two seconds whether both
@@ -150,7 +154,7 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   the call but gave no usable answer, the program runs the same rules itself and
   has Claude Code ask you about a delete or a risky step (in a mode where Claude
   Code does not ask, it refuses). Every action that goes ahead without an answer
-  leaves a line in `guard\offline.jsonl`, which the
+  leaves a line in `guard/offline.jsonl`, which the
   daemon takes in and reports (`guard.missed`). At the start of a Claude Code
   session it prints one message when the daemon is off. It is a console program on
   purpose: tools that start hooks through a shell wait only for console
@@ -174,20 +178,20 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   (tested with the real program, see below); the others belong to the
   integrations part and are looked up through `integrations::dialect`.
 - **Storage** under the data folder: `guard.json` (settings),
-  `guard\state.json` (pause, today's counters), `guard\sessions\<key>\`
-  (`session.json`, and `backup\<n>.bin` for the file copies). 200 sessions and
+  `guard/state.json` (pause, today's counters), `guard/sessions/<key>/`
+  (`session.json`, and `backup/<n>.bin` for the file copies). 200 sessions and
   200 actions per session are kept. A copy is on record before the tool goes
   on; counters are saved within two seconds. Settings that cannot be read are
   kept as `guard.json.bad`, the standard settings apply, and the light says so.
   A session whose `session.json` is missing or damaged is moved to
-  `guard\unreadable\<day>_<key>` (its file copies are still in it), said once on
+  `guard/unreadable/<day>_<key>` (its file copies are still in it), said once on
   the light and in the record, and removed after 30 days. When a session's notes
   cannot be saved (a full disk), the older file stays as it is and saving is tried
   again every two seconds; after 30 seconds the light says so, until it works.
 - **Copies**: one per file and session, taken before the first change. Never
-  copied: links, files that count as secrets (also behind a link), files over
-  20 MB, files whose name is not valid text (they could not be put back under
-  it), anything beyond 500 MB per session, and folders *inside the project*
+  copied: links (when something is written through one, the file it leads to
+  is), files that count as secrets (also behind a link), files over
+  20 MB, anything beyond 500 MB per session, and folders *inside the project*
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
   like). Of a deleted folder the first 300 files are copied, the nearest first;
   if there are more, the folder itself is on the list as "not fully copied".
@@ -200,7 +204,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   cannot be right is dropped at the next start.
 - **Only ever stricter**: a tainted session, a low trust score
   (`trust::is_risky`) and the local AI's expectation (`localai::expectation`)
-  can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow*.
+  can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow* but
+  the person's own yes.
   Until the trust scores are known (shortly after a start) every action that
   would go ahead is asked about, and the question says so.
 - **A part that fails** (an adviser, security memory, the local AI's
@@ -225,6 +230,15 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
   background: an action that a tainted session would be asked about waits for
   it once, at most half a second.
+- **A project's own `.env`.** What the fixed rules ask about they ask about every
+  time, with one exception: a yes to reading a `.env` of the project holds for
+  that file for the rest of the session, and the question says so. It covers
+  showing the file (the tool's own Read, `cat .env | grep DB`), not a copy of it,
+  an upload, a program that gets it, or another file (`warden_core::envfile`
+  reads the command; what it does not know for certain is asked about). It holds
+  in *casual* and *developer* only, and neither after hidden instructions nor in
+  a project marked "not trusted". A low trust score still asks its own question.
+  The records of such a step carry `allowed_before`.
 - **One question per action.** Its title always says the action ("Claude Code
   wants to read your SSH keys"), from the gravest thing the fixed rules found or
   from what an adviser says the tool wants. The reasons follow, one sentence
@@ -255,7 +269,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
   several web addresses at once). `guard.check` also carries `cwd`, `categories`, `tainted`,
-  `advice` (source and key of each adviser's opinion) and `lab` when true.
+  `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
+  AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
   passwords and keys hidden. `guard.session` carries `tool_name`. `guard.trust` carries `reason`
@@ -287,14 +302,14 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
 
 - `cargo test -p warden-core guard` (the decision, the table test, sentences).
 - `cargo test -p wardend guard::` (the daemon side, with Claude Code's messages).
-- `node tests/guard-day.mjs <folder with wardend.exe>` answers two questions: how often does
+- `node tests/guard-day.mjs <folder with wardend>` answers two questions: how often does
   AgentWarden interrupt ordinary work, and does it notice what it is there for? It tells an
   AgentWarden of its own about some 350 ordinary and 200 risky actions (`tests/guard-day.json`; none of
   them is run), prints the numbers for each profile, and fails when a goal is missed or an answer is
   not the one in the list. After a change that is meant, `--update` writes the new answers.
   `cargo test -p warden-core guard::tests::day` holds the rules alone against the same list
   (`GUARD_DAY_UPDATE=1` writes those).
-- `node tests/guard-e2e.mjs <folder with wardend.exe and warden-guard.exe>`
+- `node tests/guard-e2e.mjs <folder with wardend and warden-guard>`
   runs the **real Claude Code** (`claude -p`) with its settings folder, the home
   folder and AgentWarden's data in a temporary folder, and a mock in place of
   the model, so nothing reaches the real API or your real settings. It checks: a
@@ -334,8 +349,11 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   question in *casual* and *developer* ([credentials.md](credentials.md)). What
   that program prints afterwards is not known beforehand.
 - **A command is text.** In a command, a path is compared as it is written.
-  A link, a junction or a short name (`SSH~1`) inside a command is not resolved,
-  and a variable the check does not know hides where a path leads (a recursive
+  A link, a junction or a short name (`SSH~1`) inside a command is not resolved.
+  On Linux and macOS a repository can bring such links: `cat notes.txt` shows
+  your key when `notes.txt` is a link to it. (Undo looks behind them: what a
+  command writes through a link is saved first.) A variable the check does not
+  know hides where a path leads (a recursive
   delete of such a path asks from *developer* on; *casual* allows it, because
   it cannot tell whether the path leaves the project). Files a
   tool names through its own file tools are resolved. The same goes for
@@ -366,8 +384,10 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   program allows.
 - **A busy PC.** If AgentWarden does not answer a tool within five seconds, a
   harmless step goes ahead unchecked; it is counted and shown. A delete or a
-  risky step is asked about in Claude Code; other tools are allowed, because the
-  hook program knows only Claude Code's format.
+  risky step is asked about in Claude Code. In other tools it is refused, and can
+  be tried again. The hook program knows only Claude Code's format, so there it
+  goes by the command line, the patch or the files it finds in the message: a
+  step that shows none of these goes ahead.
 - **Claude Code specifics**: files you mention with `@` are read without a tool
   call, so they are not checked. Code Mode (`REPL`) and sub-agents' own prompts
   are not looked into. A question in a run without a person (`claude -p`) counts
@@ -383,10 +403,13 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   cannot be written. Copying waits no longer than the tool waits for its
   hook (140 seconds for Claude Code, 20 with an entry of AgentWarden 0.2.1 or
   older; files that a cloud folder has to download first can take longer);
-  after that the action is refused (`copy_slow`).
-  Files on a network drive or share are not copied and their paths are not
-  followed: looking at them would make Windows contact that computer. Copies are a
-  convenience, not a backup: keep using git, File History or your cloud folder.
+  after that the action is refused (`copy_slow`). The copies go on being made, so
+  the same action usually goes through when it is tried again, and the AI tool
+  is told that it may try once more.
+  On Windows, files on a network drive or share are not copied and their paths are
+  not followed: looking at them would make Windows contact that computer. Copies are a
+  convenience, not a backup: keep using git, File History, Time Machine or your
+  cloud folder.
 - **What is hidden in the records** is found by patterns (common key shapes,
   `Authorization` and `x-api-key` headers, `--password`, `--token`, passwords
   in web addresses). A secret in an unusual form stays as typed in the audit
@@ -401,4 +424,5 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   warns without tainting the session). The warning asks the AI to ignore the
   text; it cannot force it to.
 - **Speed**: the hook program itself needs a few milliseconds; starting any
-  program on Windows costs more than that, on every action of the tool.
+  program costs more than that, most of all on Windows, on every action of the
+  tool.

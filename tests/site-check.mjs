@@ -183,6 +183,11 @@ async function visit({ name, width, height, theme, yes }) {
       await sleep(300);
       check(/only|real/i.test(await js(`${APP}.querySelector('#toasts').innerText`)) && !/Couldn/.test(await js(`${APP}.querySelector('#toasts').innerText`)), `${name}: what needs a real computer says so kindly`, await js(`${APP}.querySelector('#toasts').innerText`));
       await shot('only-real');
+      // The test of the protection has a page of its own. It can be looked at here, not run.
+      await js(`${APP}.defaultView.AW.goPage('protection'), ${APP}.querySelector('[data-fkey="gd-lab"]').click()`);
+      await sleep(500);
+      const lab = await js(`({ title: ${APP}.querySelector('#content h1').textContent, says: ${APP}.querySelector('#content').innerText })`);
+      check(lab.title === 'Test your protection' && /Start the test/.test(lab.says) && !/could not be loaded/.test(lab.says), `${name}: "Test your protection" opens`, lab);
     }
     const unknown = await js(`document.querySelector('#app').contentWindow.Pretend.unknown.join(', ')`);
     check(!unknown, `${name}: the dashboard asks for nothing the page cannot answer`, unknown);

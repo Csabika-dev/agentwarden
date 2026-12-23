@@ -2,7 +2,6 @@
 //! with the owning process (for the network view). Only the user's own processes can be
 //! examined in detail; others show up with their name only, like on Windows.
 use super::pure::parse;
-use std::path::Path;
 
 pub fn stat(pid: u32) -> Option<parse::Stat> {
     parse::stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)

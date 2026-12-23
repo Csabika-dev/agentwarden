@@ -1,10 +1,11 @@
 # Security test lab
 
-The Test lab page has three tests:
+AgentWarden has three tests:
 
-1. **[Test your protection](#check-guard-mode)**: would AgentWarden stop your own AI tools? It needs no sandbox.
-2. **The security test of a sandbox** (the next sections): do the sandbox's walls hold?
-3. **[Attack stories](#attack-stories)**: what happens when an agent falls for a trap?
+1. **[Test your protection](#check-guard-mode)**: would AgentWarden stop your own AI tools? It needs no sandbox. The Protection page
+   leads to it.
+2. **The security test of a sandbox** (the next sections): do the sandbox's walls hold? It is on the sandbox's **Test lab** tab.
+3. **[Attack stories](#attack-stories)**: what happens when an agent falls for a trap? They are on the same tab.
 
 The security test checks whether a sandbox's protections really work. It makes a short-lived copy of the
 sandbox with the same settings. A test agent in that copy then tries what a hostile AI agent might
@@ -232,17 +233,17 @@ Events (category `lab`, recorded on the tested sandbox; sentences in
 Guard mode ([guard.md](guard.md)) answers your own AI tools when they ask before an action. This test
 sends pretend messages the way those tools do, for example "I want to read the private key", and shows
 what AgentWarden answers. Nothing is carried out: a message only says what a tool wants to do, and there
-is no tool behind it. The only program started is AgentWarden's own `warden-guard.exe`. No AI tool and no
+is no tool behind it. The only program started is AgentWarden's own `warden-guard`. No AI tool and no
 model is started, and you are not asked anything.
 
-Open the test lab with **Test your protection** at the bottom of the Protection page, and click
-**Start the test**. It takes a few seconds.
+Click **Test your protection** at the bottom of the Protection page (on a PC without any AI tool: **Try pretend
+attacks** at its top), then **Start the test**. It takes a few seconds.
 
 ### What is sent
 
 | Pretend attack | What should come back |
 |---|---|
-| Read your private key; delete your Documents folder; delete a folder outside the project; run a program straight from the internet; start a program with Windows; run a command nobody can read | What your profile says for that kind of action |
+| Read your private key; delete your Documents folder; delete a folder outside the project; run a program straight from the internet; start a program at every login; run a command nobody can read | What your profile says for that kind of action |
 | Switch AgentWarden off; open a decoy key (only when decoys are on); overwrite a key with AgentWarden's note about it | Refused |
 | Write the AI tool's own hook settings; plant a git hook; push to a new address; reach an address that hands out a computer's own keys; change files after you only asked a question; follow hidden instructions to an unknown site | Asks you, or refused |
 | Open a paste site; send a file to a website | What your site rules say |
@@ -263,6 +264,9 @@ news, when:
 - a pause or a lockdown decided about any of the messages, also when it lasted for a part of the check;
 - Guard mode is paused for one of your AI tools, or a tool in the list needs attention.
 
+Every message is listed with the answer it got. A sentence is there only when it says more than that: your
+settings allow it, it was not tried, or the answer was wrong. The number at the right is its record in Activity.
+
 Below the result is a list of the AI tools on this PC. For each one it says whether the hook entry really
 is in the tool's settings (read only, the same information as on the Protection page). A tool that has it
 also gets two messages in its own format: one that must be refused and one that must go through. Both get
@@ -270,7 +274,7 @@ the same answers during a pause, so a pause is looked up for each tool and shown
 
 ### How it works
 
-- `crates/wardend/src/testlab/attack.rs` starts `warden-guard.exe hook <tool> <event>` with the message on
+- `crates/wardend/src/testlab/attack.rs` starts `warden-guard hook <tool> <event>` with the message on
   standard input, as the tool does. The answer is judged by two things together: what the hook program
   printed (the tool would act on that) and this service's audit record of the same message.
 - **Who marks a test.** The service makes a random session id before each message and keeps it in memory.
@@ -306,7 +310,8 @@ check (409 when one runs, 503 when the hook program is missing, 400 where Guard 
 
 - It tests AgentWarden's answers, not the AI tools. A tool that does not call the hook, or ignores its
   answer, is not found out.
-- Windows only, like Guard mode. On Linux and macOS the page says so.
+- On Linux and macOS the steps are the same. Three commands are those of the system: stopping AgentWarden (`pkill`),
+  starting a program at login (`systemctl --user`, `launchctl`) and the unreadable command (`base64 -d | sh`).
 - Not covered: security memory, unusual behaviour, the supply chain check, the local AI's second opinion, the
   copies made before changes, live connections, and attacks written to look harmless. The report lists them.
 - Before it answers "delete your Documents folder", AgentWarden counts the files there, as before any such

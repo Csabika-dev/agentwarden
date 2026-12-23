@@ -74,8 +74,8 @@ stands in for it. This is what that leaves open:
 
 ## Measured: the Guard mode check
 
-The [README](../README.md#measured) quotes the check that is built into AgentWarden. To repeat it on your PC, open the test lab
-(from the Protection page: **Test your protection**) and click **Start the test**. It takes a few seconds. Nothing is carried out,
+The [README](../README.md#measured) quotes the check that is built into AgentWarden. To repeat it on your PC, click
+**Test your protection** on the Protection page, then **Start the test**. It takes a few seconds. Nothing is carried out,
 and no AI tool and no model is started. The numbers are for the Developer level with decoy keys off. A new install starts with
 Casual, which allows more; Strict refuses more. Decoy keys are off until you turn them on.
 
