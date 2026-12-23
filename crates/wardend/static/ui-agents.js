@@ -410,7 +410,6 @@
         said ? said[1] : 'The tool rules of this sandbox say to ask you first.',
         scope ? scope.replace(/`([^`]+)`/g, '“$1”').replace(/^"Always" applies to/, '“Always” counts for') + '.' : null,
       ], decide });
-    // AW.question would cut a long text. Nobody can judge what is not shown.
     if (parts) el.querySelector('.ask-title').after(...parts.flatMap(([label, text]) => [h('div', { class: 'ask-part' }, label), box(text, label)]));
     else if (request) el.querySelector('.ask-title').after(box(request, 'The whole request'));
     return el;

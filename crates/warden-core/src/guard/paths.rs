@@ -460,7 +460,8 @@ impl Places {
             s = self.expand(&s);
         }
         let p = tidy(&s);
-        if shell && (p.contains('$') || p.contains('`') || p.matches('%').count() >= 2) {
+        // (`C:\$Recycle.Bin` is a folder's name, no variable.)
+        if shell && (p.replace("/$recycle.bin", "").contains('$') || p.contains('`') || p.matches('%').count() >= 2) {
             return None;
         }
         if is_absolute(&p) {
@@ -526,7 +527,8 @@ impl Places {
     pub fn change_folder(&self, to: Option<String>, certain: bool) {
         let before = self.here();
         let new = match to {
-            Some(dir) if is_absolute(&dir) => Base::At(dir),
+            // (No folder has a name this long: thousands of `cd a` one after the other.)
+            Some(dir) if is_absolute(&dir) && dir.len() < 4096 => Base::At(dir),
             _ => Base::Unknown,
         };
         *self.base.borrow_mut() = new;
@@ -717,6 +719,9 @@ impl Places {
     pub fn precious(&self, p: &str) -> Option<String> {
         if p == "/" || p.is_empty() || (p.len() == 2 && p.ends_with(':')) {
             return Some("a whole drive".into());
+        }
+        if p.ends_with("/$recycle.bin") {
+            return Some("everything in the Recycle Bin".into());
         }
         if !self.home.is_empty() && inside(&self.home, p) {
             return Some(if p == self.home { "your whole home folder".into() } else { "every user's files on this PC".into() });
