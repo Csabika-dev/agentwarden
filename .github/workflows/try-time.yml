@@ -1,0 +1,44 @@
+# Temporary: the speed test of the incident report, quiet, busy, and with the old mistake in it.
+name: Try time
+on:
+  push:
+    branches: [unix-tests]
+permissions:
+  contents: read
+concurrency:
+  group: try-time-${{ github.sha }}
+jobs:
+  time:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      T: cargo test --locked -p wardend --bin wardend many_different_entries_stay_fast -- --nocapture
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libssl-dev pkg-config
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-e2e-${{ hashFiles('Cargo.lock') }}
+      - name: as it is
+        run: $T
+      - name: the comparison, quiet and busy
+        run: |
+          f=crates/wardend/src/incident.rs
+          sed -i 's/while took >= Duration::from_secs(10) {/while took >= Duration::from_secs(0) {/; s/tries.push((took, quarter));/tries.push((took, quarter)); eprintln!("TRY {tries:?}");/' $f && git diff --stat && grep -c 'from_secs(0) {' $f
+          $T
+          for i in $(seq 1 16); do (while :; do :; done) & echo $! >> busy; done
+          for i in 1 2 3 4 5; do $T 2>&1 | grep "TRY\|test result: .* 1 "; done
+          kill $(cat busy)
+          test "$($T 2>&1 | grep -c 'test result: ok. 1 passed')" = 1
+      - name: with the old mistake it must fail
+        run: |
+          f=crates/wardend/src/incident.rs
+          sed -i 's/if let Some(&i) = self.at.get(&it.text) {/if let Some(i) = self.items.iter().position(|x| x.text == it.text) {/' $f && grep -c 'items.iter().position(|x| x.text == it.text)' $f
+          if $T > red.log 2>&1; then :; fi
+          grep "TRY\|panicked\|all entries\|test result: .* 1 " red.log
+          grep -q "test result: FAILED. 0 passed; 1 failed" red.log
