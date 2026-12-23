@@ -79,7 +79,8 @@ built first. What is different on the other two, and which tests ran there:
    did, what was asked about or blocked, and the files it changed. *Put back*
    returns a file to how it was before the session touched it. AgentWarden keeps
    the present version first, so putting back can be undone. A file that was
-   changed again after the tool's change is left alone unless you insist.
+   changed again after the tool's change is left alone unless you insist. So is
+   a new file that AgentWarden did not see the tool make: it may be yours.
 6. **When AgentWarden is not running**, tools keep working. By default nothing
    is checked then. You can choose to block everything that would need a question
    instead; that works for Claude Code only (see limits).

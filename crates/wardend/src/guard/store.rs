@@ -160,6 +160,9 @@ pub struct Session {
     /// Files it changed, with the copies taken first (see `backup`).
     pub files: Vec<FileRec>,
     pub next_n: u32,
+    /// Prompts the AI scheduled for itself, as numbers (see `said`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub later: Vec<String>,
     /// Set once the advisers heard of this session in this run of the daemon
     /// (`advise::session_started`); every call of the session waits for that.
     #[serde(skip)]
@@ -194,9 +197,10 @@ pub struct Waiting {
 pub const MAX_WAITING: usize = 64;
 
 impl Session {
-    /// Files the session created itself: deleting them again is not worth a question.
+    /// Files the session created itself: deleting them again is not worth a question. Only those
+    /// that were seen after the tool made them: the person may have said no to the tool.
     pub fn created(&self) -> Vec<PathBuf> {
-        self.files.iter().filter(|f| !f.existed).map(|f| f.path.clone()).collect()
+        self.files.iter().filter(|f| f.made()).map(|f| f.path.clone()).collect()
     }
 
     /// Whether its tool is still at work on it, as far as AgentWarden can tell.
@@ -810,6 +814,11 @@ impl Guard {
         if let Some(key) = ss.index.get(&id(parent)).cloned() {
             ss.index.insert(id(helper), key);
         }
+    }
+
+    /// Whether the AI scheduled this prompt for itself, in any session AgentWarden still knows.
+    pub fn scheduled(&self, number: &str) -> bool {
+        self.sessions.lock().unwrap().all.values().any(|s| s.later.iter().any(|n| n == number))
     }
 
     /// Finds the session of a tool's own session id, or opens one. Answers its key. A

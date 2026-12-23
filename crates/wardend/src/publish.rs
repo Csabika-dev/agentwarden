@@ -496,7 +496,7 @@ fn same_repo(dir: &str, base: Option<&Path>, repo: Option<&Repo>) -> bool {
 /// once, after the last step it is about.
 fn joined_reasons(cs: &[Concern], n: usize) -> String {
     let mut shown: Vec<String> = cs.iter().take(n).map(|c| c.reason.clone()).collect();
-    for end in [core::CANNOT_UNSEND, core::CANNOT_UNPUBLISH, core::CANNOT_UNDO_OUTSIDE, core::CANNOT_UNDO_DATABASE] {
+    for end in [core::CANNOT_UNSEND, core::CANNOT_UNPUBLISH, core::CANNOT_TAKE_OFFLINE, core::CANNOT_UNDO_OUTSIDE, core::CANNOT_UNDO_DATABASE] {
         let last = shown.iter().rposition(|r| r.ends_with(end));
         for (i, r) in shown.iter_mut().enumerate() {
             if Some(i) != last && r.ends_with(end) {
