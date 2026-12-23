@@ -64,17 +64,17 @@ document.head.append(h('style', {}, `
 .gd-today b { color: var(--text); font-variant-numeric: tabular-nums; }
 .gd-latest { flex: 1 1 340px; min-width: 0; display: flex; align-items: center; gap: 4px; }
 .gd-latest > span { min-width: 0; }
+.gd-latest.gd-wide { flex-basis: 100%; } /* a long sentence gets its own line instead of a narrow column */
 .gd-latest .btn-sm { height: 22px; padding: 0 8px; }
 .gd-list { list-style: none; margin: 0; padding: 0; }
 .gd-list > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
 .gd-list > li:first-child { border-top: 0; padding-top: 2px; } .gd-list > li:last-child { padding-bottom: 0; }
 .gd-list > li > .gd-actions { max-width: 400px; }
-.gd-name { font-weight: 600; overflow-wrap: anywhere; }
-.gd-name .badge { margin-left: 8px; vertical-align: 1px; }
+.gd-name { font-weight: 600; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .gd-sub { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; max-width: 92ch; }
 .gd-task { max-width: min(100%, 52ch); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gd-meta { display: flex; gap: 2px 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; font-size: 13px; line-height: 19px; color: var(--muted); }
-.gd-meta > * + :not(button)::before { content: "\\00b7"; margin-right: 8px; }
+.gd-meta > :not(button, :last-child)::after { content: "\\00b7"; margin-left: 8px; } /* at the end, so no line starts with a dot */
 .gd-path { font: 13px/1.45 var(--mono); overflow-wrap: anywhere; unicode-bidi: isolate; }
 .gd-after { margin: 12px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
 /* A card another part drew by itself, standing in a row of the list. */
@@ -280,7 +280,7 @@ const short = (s, n) => AW.trunc(clean(s), n);
 const folderName = s => short(s.project || base(String(s.cwd || '').replace(/[\\/]+$/, '')), 80);
 function toolName(id, name) {
   const known = [...(G.tools.data || []), ...(G.sessions.data || []).map(s => ({ id: s.tool, name: s.tool_name }))].find(t => t.id === id);
-  return short((known && known.name) || name || id || 'Your AI tool', 60);
+  return short((known && known.name) || name || id || 'Your AI tool', 60).replace(/ \([^()]*\)$/, ''); // "Cursor / Grok Build (app and cursor-agent)" is the list's name for it
 }
 /** A sentence with the folders of known sessions cut down to their name: "webshop\src\app.js". */
 function nearby(text) {
@@ -318,7 +318,7 @@ function alarmText(a) {
   const who = clean(a.tool_name) || 'An AI tool', text = clean(a.text), more = Number(a.more) || 0;
   const said = /^[A-Z].*[.!?]$/.test(text) ? text // already a whole sentence
     : a.kind === 'injection' ? `${who} read hidden instructions${text ? ` in ${text}` : ''}. Check it below.`
-    : a.kind === 'unanswered' ? 'A question was not answered in time, so the step was refused.'
+    : a.kind === 'unanswered' ? `${text ? `${who} wanted to ${text.replace(/\.$/, '')}. ` : ''}The step was refused.`
     : text ? `${who} was stopped: it wanted to ${text.replace(/\.$/, '')}.` : `A step of ${who} was blocked.`;
   return more > 0 && !/\bmore\.$/.test(said) ? `${said} And ${more.toLocaleString()} more.` : said;
 }
@@ -363,10 +363,11 @@ function light() {
   if (d.light === 'yellow') {
     const say = (title, text, more) => ({ tone: 'yellow', icon: 'alert', title, text, more });
     if (asking()) return say('Something is waiting for you', why || 'A question is open at the top of this page.');
-    if (alarm && alarm.kind === 'unanswered') return say('A question was not answered', alarmText(alarm));
+    if (alarm && alarm.kind === 'unanswered') return say('A question was not answered in time', alarmText(alarm));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
-    if (d.problem === 'missed') return say('Some actions were not checked', why);
-    if (d.problem === 'hook_file' || d.problem === 'failed') return say('Protection is not complete', why, d.problem_stays === false ? '' : RESTART);
+    const [title, restart] = { missed: ['Some actions were not checked'], put_back: ['Some actions may not have been checked'], copies: ['Some changes cannot be undone'],
+      record: ['The activity record is not complete'], hook_file: ['Protection is not complete', true], failed: ['Protection is not complete', true] }[d.problem] || [];
+    if (title) return say(title, why, restart && d.problem_stays !== false ? RESTART : '');
     if (!d.problem && (G.tools.data || []).some(t => t.status === 'needs_attention')) return say('Protection is not complete', why);
     return say('Something needs a look', why || 'Look at the items below.');
   }
@@ -374,7 +375,8 @@ function light() {
   if (ids.length) return { tone: 'green', icon: 'shield', title: 'Protection is on', text: ids.length < 4 ? `AgentWarden is checking ${listed(ids.map(id => toolName(id)))}.` : `AgentWarden is checking ${ids.length} AI tools.` };
   // Whether anything can be protected here is known only once the tools are: no advice before.
   if (!G.tools.data && !G.tools.error && !G.tools.missing) return { ...off, icon: 'clock', title: 'Checking your protection…', text: 'This takes a moment.' };
-  if ((G.tools.data || []).some(t => t.can_protect === false)) return { ...off, title: 'Protection of AI tools works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
+  // The service says this for every tool where Guard mode does not work at all.
+  if ((G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false)) return { ...off, title: 'Protection of AI tools works on Windows only', text: 'In this build AgentWarden cannot check the AI tools you already use on this system. Run an agent in a sandbox instead.' };
   const found = protectable(), none = G.tools.data && !G.tools.data.some(t => t.installed);
   return { ...off, title: 'Nothing is protected yet',
     text: found.length ? `AgentWarden can check what ${found.length < 4 ? listed(found.map(t => toolName(t.id))) : 'your AI tools'} ${found.length === 1 ? 'does' : 'do'} on this PC, and ask you before something risky happens.`
@@ -538,7 +540,7 @@ function todayLine(d) {
   return h('div', { class: 'gd-today' },
     on ? (n('checked') ? [count('checked', 'action checked', 'actions checked'), count('asked', 'asked you', 'asked you'), count('blocked', 'blocked', 'blocked'), count('injections', 'warning', 'warnings')]
       : h('span', {}, 'Nothing checked yet today.')) : null,
-    last ? h('div', { class: 'gd-latest', key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 120 ? short(said, 600) : null }, short(said, 120)), ` (${fmtAgo(last.ts)})`),
+    last ? h('div', { class: `gd-latest${said.length > 60 ? ' gd-wide' : ''}`, key: 'latest' }, h('span', {}, 'Latest: ', h('span', { class: AW.toneClass(last), title: said.length > 120 ? short(said, 600) : null }, short(said, 120)), ` (${fmtAgo(last.ts)})`),
       undo ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', onclick: () => openSession(last.session, 'files') }, icon('restore'), 'Undo')
         : last.session ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'gd-last', 'aria-label': 'Show details of the latest event', onclick: () => openSession(last.session) }, 'Show details') : null) : null);
 }
@@ -629,7 +631,7 @@ function toolsSection() {
   const list = G.tools.data || [];
   if (!list.length) return G.tools.error ? block('AI tools on this PC', 'shield', null, h('div', { class: 'callout bad' }, `Your AI tools could not be loaded: ${G.tools.error}`)) : null;
   return block('AI tools on this PC', 'shield', null, h('ul', { class: 'gd-list' }, list.map(t => h('li', { key: t.id, style: 'grid-template-columns:minmax(0,1fr) auto' },
-    h('span', { class: 'gd-name' }, toolName(t.id)),
+    h('div', { class: 'gd-name' }, toolName(t.id)),
     h('span', { class: 'badge' + (t.status === 'protected' ? ' st-working' : t.status === 'needs_attention' ? ' st-partial' : '') }, STATUS[t.status] || 'Unknown')))));
 }
 
@@ -691,7 +693,7 @@ function sessionsCard() {
     p.error ? h('div', { class: 'callout warn', style: 'margin-bottom:12px' }, `This list may be out of date: ${p.error}`) : null,
     list.length ? h('ul', { class: 'gd-list' }, list.map((s, i) => h('li', { key: 's-' + s.key },
       h('div', {},
-        h('div', { class: 'gd-name' }, sessionName(s), marks(s), folderMark(s), trustMark(s)),
+        h('div', { class: 'gd-name' }, h('span', {}, sessionName(s)), marks(s), folderMark(s), trustMark(s)),
         h('div', { class: 'gd-meta' }, s.task ? h('span', { class: 'gd-task', title: short(s.task, 600) }, `“${short(s.task, 300)}”`) : null, h('span', { title: fmtDateTime(s.last_seen) }, whenSeen(s)), counts(s)),
         // What the task may do matters while the AI tool works on it.
         !i && !s.ended && AW.plan ? AW.plan.line(s) : null),

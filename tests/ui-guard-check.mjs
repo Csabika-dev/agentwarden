@@ -2,9 +2,9 @@
 // state at 1280, 900 and 390 pixels, light and dark, plus clicks and keyboard-only use.
 // Writes screenshots to <out> and prints PASS / FAIL lines. No window is shown.
 //
-//   node tests/ui-mock.mjs 7895            (in another terminal)
 //   node tests/ui-guard-check.mjs --port 7895 --out <folder> [--shots 0] [--quick]
-//   (--quick skips the 60 loads of every state at every width)
+//   (--quick skips the loads of every state at every width; the mock is started here when
+//   nothing answers on that port)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,8 +22,18 @@ fs.mkdirSync(OUT, { recursive: true });
 let failures = 0;
 const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) failures++; };
 
+// What this script starts ends with it, also when it stops at an error.
+const started = [];
+process.on('exit', () => started.forEach(p => { try { p.kill(); } catch { /* already gone */ } }));
+const run = (...a) => { const p = spawn(...a); started.push(p); return p; };
+const answers = () => fetch(`${BASE}/`).then(() => true, () => false);
+if (!(await answers())) {
+  run(process.execPath, [path.join(import.meta.dirname, 'ui-mock.mjs'), String(PORT)], { stdio: 'ignore', windowsHide: true });
+  for (let i = 0; i < 50 && !(await answers()); i++) await sleep(100);
+}
+
 // --- headless Edge over the DevTools protocol (as demo/record-video.mjs) ---------------
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const edge = run(EDGE, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${path.join(OUT, 'edge-profile')}`, '--no-first-run', '--mute-audio', '--disable-extensions', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let wsUrl;
 for (let i = 0; i < 60 && !wsUrl; i++) {
   await sleep(300);
@@ -97,9 +107,10 @@ if (TOKEN) {
 
 // --- every state, every width, light and dark --------------------------------------------
 const EXPECT = {
-  first: 'Nothing is protected yet', fine: 'Protection is on', decision: 'Something is waiting for you', blocked: 'Something needs a look',
-  injection: 'may have read hidden instructions', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'Something is waiting for you',
-  errors: 'The protection status could not be loaded', bare: 'Not available yet',
+  first: 'Nothing is protected yet', none: 'did not find an AI tool', mac: 'works on Windows only', fine: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
+  questions: 'Answer 2 questions', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time',
+  missed: 'Some actions were not checked', gap: 'Protection is not complete', copies: 'Some changes cannot be undone', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'Something is waiting for you',
+  trouble: 'Needs your decision', lockdown: 'Lockdown is on since', errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
 for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
   for (const width of [1280, 900, 390]) for (const dark of [false, true]) {
@@ -125,9 +136,9 @@ check((await js('document.querySelector("#navMain").innerText')).includes('Prote
 // --- the parts of other engineers, as stand-ins ---------------------------------------------
 await open('blocked', { query: '&parts=1' });
 let t = await text();
-check(t.includes('[stand-in for part I]') && t.includes('[stand-in for part L]') && t.includes('Open the report'), 'tools, local AI and report button appear when the parts exist');
+check(t.includes('[stand-in for part I]') && t.includes('Open the report'), 'tools and report button appear when the parts exist');
 await sleep(4500);
-check((await text()).split('[stand-in for part L]').length === 2, 'a card that keeps itself up to date is shown once after polls');
+check((await text()).split('[stand-in for part I]').length === 2, 'a card that keeps itself up to date is shown once after polls');
 await click('Open the report');
 check((await js('document.querySelector("#toasts").innerText')).includes('guard b1o2c3k4ed'), 'the report button opens the report of that session');
 await shot('parts-1280-light');
@@ -149,14 +160,14 @@ await click('Turn protection back on');
 await until('document.querySelector("#content").innerText.includes("Protection is on")', 'protection to be on again');
 
 await open('injection');
-await click('It is harmless');
+await click('Clear the warning');
 await until('document.querySelector("#dlg").open', 'the trust dialog');
 await js('document.querySelector("#dlg button[type=submit]").click()');
 await until('!document.querySelector("#content").innerText.includes("may have read hidden instructions")', 'the warning to go away');
 
 // One session with many changes: details, undo one, skipped files, undo all.
 await open('many');
-await click('Undo changes (154)');
+await click('Undo changes (152)'); // 154 changes, two of them undone already
 await until('document.querySelector("#content").innerText.includes("Files it changed")', 'the session page');
 t = await text();
 check(t.includes('Show all 84 files') && t.includes('Cannot be undone') && t.includes('Undone') && t.indexOf('.env') < t.indexOf('pkg-'), 'many changes: grouped by file, newest first, limited, with states');
@@ -200,12 +211,12 @@ await shot('session-long-390-dark');
 
 // Profiles and own rules.
 await open('fine');
-await click('Careful');
-await until('document.querySelector("#toasts").innerText.includes("Saved: Careful")', 'the profile to be saved');
+await click('Strict');
+await until('document.querySelector("#toasts").innerText.includes("Saved: Strict")', 'the profile to be saved');
 check((await (await fetch(`${BASE}/api/guard/config`)).json()).config.profile === 'strict', 'the chosen profile is stored');
-await js('document.querySelector("details.adv summary").click()');
+await click('Adjust the rules');
 await js('document.querySelector(".gd-rule input[value=\'ask\']").click()');
-check((await text()).includes('Saving switches from “Careful” to your own rules'), 'changing a rule says that it switches to own rules');
+check((await text()).includes('Saving switches from “Strict” to your own rules'), 'changing a rule says that it switches to own rules');
 await js('const i = document.querySelector("#gd-sites"); i.value = "*.example"; i.nextElementSibling.click()');
 check((await text()).includes("doesn't look like a domain") || (await text()).includes('*.example'), 'a site is checked when added');
 await click('Save changes');
@@ -216,7 +227,12 @@ await click('Save changes');
 await until('document.querySelector("#toasts").innerText.includes("Your rules are saved")', 'own rules to be saved');
 const cfg = (await (await fetch(`${BASE}/api/guard/config`)).json()).config;
 check(cfg.profile === 'custom' && cfg.custom.secrets === 'ask' && cfg.local_ai, 'own rules are stored and nothing else is lost');
-check((await text()).includes('My own rules'), 'own rules show as a fourth card');
+check((await text()).includes('My own rules'), 'own rules show as a fourth choice');
+// What could not be saved is not shown as chosen.
+await open('fine', { query: '&nosave=1' });
+await click('Strict');
+await until('document.querySelector("#toasts").innerText.includes("Couldn")', 'the error of a choice that could not be saved');
+check(await js('document.querySelector("input[name=gd-profile]:checked").value') === 'developer' || await js('document.querySelector("input[name=gd-profile]:checked").value') === (await (await fetch(`${BASE}/api/guard/config`)).json()).config.profile, 'after a failed save the stored choice is marked again');
 
 // --- keyboard only ------------------------------------------------------------------------
 await open('decision');
@@ -224,7 +240,11 @@ await js('document.activeElement.blur(); document.body.focus()');
 check(await tabTo('Allow once'), 'keyboard: the waiting question can be reached');
 await tabTo('Answer the question');
 await key('Enter');
-check((await focused()).startsWith('Allow once'), 'keyboard: "Answer the question" leads to the question');
+// To the question, never to its "Allow once": a second Enter must not answer it.
+check(await js('document.activeElement.matches("#approvals [data-aid]")'), 'keyboard: "Answer the question" leads to the question, not to a button');
+await key('Enter');
+check(await js('document.querySelector("#approvals").innerText.includes("transfer.example")'), 'keyboard: a second Enter does not answer the question');
+await tabTo('Allow once');
 await key('Enter');
 await until('!document.querySelector("#approvals").innerText.includes("transfer.example")', 'the answer to be sent');
 check(await tabTo('Pause'), 'keyboard: Pause can be reached');
@@ -240,7 +260,7 @@ await key('Tab', 8); // Shift+Tab: the back button is just before the heading
 check((await focused()).startsWith('Back to Protection'), 'keyboard: the back button is right before the heading');
 await key('Enter');
 await until('document.querySelector("#content").innerText.includes("Recent sessions")', 'back by keyboard');
-check(await tabTo('Relaxed'), 'keyboard: the profile cards can be reached');
+check(await tabTo('Casual'), 'keyboard: the choice of a level can be reached');
 await key('ArrowRight');
 await until('document.querySelector("#toasts").innerText.includes("Saved: Developer")', 'arrow keys to choose a profile');
 await shot('keyboard-focus-1280-light');
@@ -281,7 +301,7 @@ await shot('review-what-it-read-1280-light');
 
 // A site typed but not added with "Add" is not lost on Save.
 await open('fine');
-await js('document.querySelector("details.adv summary").click()');
+await click('Adjust the rules');
 await js('(() => { const i = document.querySelector("#gd-sites"); i.value = "docs.example.org"; i.dispatchEvent(new Event("input", { bubbles: true })); })()');
 await click('Save changes');
 await until('document.querySelector("#toasts").innerText.includes("Your rules are saved")', 'the rules to be saved');
@@ -319,7 +339,75 @@ await open('fine');
 await fetch(`${BASE}/mock/changed?n=72&noted=1`);
 await until(undoOffered(72), 'the undo button after a command that took long', 9000);
 
+// --- the page after the polish round -------------------------------------------------------
+// The light and the emergency row count the protected tools from one source: when a request failed,
+// one said "checking 1 AI tool" and the other "No AI tool outside a sandbox is protected".
+await open('fine', { query: '&flaky=1' });
+let agree = true, on = false;
+for (let i = 0; i < 25; i++) {
+  t = await text();
+  on = on || t.includes('Protection is on');
+  agree = agree && !/No AI tool (outside a sandbox )?is protected/.test(t);
+  await sleep(400);
+}
+check(on && agree, 'light and lockdown agree on the protected tools, also when a request fails');
+
+// First start: one big button, and the rules, local AI and emergency are one line each.
+await open('first');
+t = await text();
+check(await js('[...document.querySelectorAll("#content .btn-primary")].filter(e => e.offsetParent).length') === 1 && t.includes('Protect 3 AI tools'), 'first start: exactly one green button, "Protect 3 AI tools"');
+check(!t.includes('Adjust the rules') && !t.includes('What it cannot stop'), 'first start: levels and emergency are one line each');
+await click('Protect 3 AI tools');
+await until('document.querySelector("#dlg").open && document.querySelector("#dlg").innerText.includes("Show every line")', 'the Protect dialog');
+check((await js('document.querySelector("#dlg").innerText')).includes('takes exactly these lines out again') && !(await js('[...document.querySelectorAll("#dlg details")].some(d => d.open)')), 'the Protect dialog starts with plain sentences, the lines are one click away');
+await key('Escape');
+
+// Trouble: one card, one row each, one green button in it, nothing about AgentWarden's own port.
+await open('trouble');
+t = await text();
+check(/Needs your decision \(\d\)/.test(t) && await js('[...document.querySelectorAll("#content .btn-primary")].filter(e => e.offsetParent && getComputedStyle(e).backgroundColor === getComputedStyle(document.querySelector("#content .gd-list .btn-primary")).backgroundColor).length') === 1, 'trouble: one card for decisions with one green button');
+check(await js('(() => { const l = [...document.querySelectorAll("#content .gd-list")][0].getBoundingClientRect(); return l.top < 500; })()'), 'trouble: the first decision is visible without scrolling');
+check(!t.includes('127.0.0.1'), "AgentWarden's own port is not listed as a connection that stands out");
+
+// A quiet day: finished sessions say so, and the copies for Undo are one line.
+await open('quiet');
+t = await text();
+check(t.includes('Copies for Undo use 614 MB. The oldest are removed at 2 GB.'), 'the space of the copies is one line under the sessions');
+check(/Finished /.test(t) && !t.includes('Active now'), 'a session that has ended shows its time, not "Active now"');
+await open('quiet', { query: '&old=1' });
+check(!(await text()).includes('Copies for Undo') && !errors.length, 'without the new fields nothing is claimed and nothing breaks');
+
+// What an AI tool read is shown as text, never as part of the page.
+await open('injection');
+await click('See what it read');
+await until('document.querySelector("#content").innerText.includes("What it says to the AI:")', 'the excerpts');
+check(await js('document.querySelector("#content").innerText.includes("<img src=x onerror=alert(1)>") && !document.querySelector("#content img")'), 'hidden instructions are shown as text');
+check(await js('[...document.querySelectorAll("#content .callout")].some(c => c.innerText.includes("What it says to the AI:") && [...c.querySelectorAll("button")].some(b => b.textContent.includes("Clear the warning")))'), 'they stand next to "Clear the warning"');
+
+// Lost connection: the page says what to do in the words of the tray icon and the Start menu.
+await open('fine');
+await fetch(`${BASE}/mock/link?s=down`);
+await until('document.querySelector("#content").innerText.includes("AgentWarden is not running")', 'the light to say that AgentWarden is not running', 12000);
+check(/Start menu > AgentWarden/.test(await text()) && !(await text()).includes('Protection is on'), 'without the service the light does not claim protection, and says how to start it');
+await fetch(`${BASE}/mock/link?s=up`);
+await open('fine');
+await fetch(`${BASE}/mock/link?s=out`);
+await until('document.querySelector("#content").innerText.includes("Not connected")', 'the light to say that this tab is not connected', 12000);
+check(/icon next to the clock/.test(await text()) && !(await text()).includes('Protection is on'), 'after a restart the open tab says how to get back in');
+await fetch(`${BASE}/mock/link?s=up`);
+
+// The Local AI page: model and switch, second opinion, and what it can never do.
+await open('fine', { query: '&ai=second' });
+await js('AW.goPage("review")');
+await until('document.querySelector("#content").innerText.includes("Step 2")', 'the Local AI page');
+t = await text();
+check(t.startsWith('Local AI') && t.includes('It can never allow anything.') && t.indexOf('Step 1') < t.indexOf('Step 2') && t.indexOf('Step 2') < t.indexOf('What it did lately'), 'the Local AI page has the model, the second opinion and what it did, in this order');
+await open('fine');
+check(/Local AI\s+Off\. Reads your task/.test(await text()), 'Protection has one line about the local AI');
+await click('Set up');
+await until('document.querySelector("#content").innerText.includes("Step 1")', '"Set up" to open the Local AI page');
+
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 await send('Browser.close');
 ws.close();
-setTimeout(() => { try { edge.kill(); } catch { /* already gone */ } process.exit(failures ? 1 : 0); }, 500);
+setTimeout(() => process.exit(failures ? 1 : 0), 500);
