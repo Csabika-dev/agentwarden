@@ -155,8 +155,9 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   id, AgentWarden's own files). The daemon looks every two seconds whether both
   files are there and puts them back if something removed them (`guard.config`
   problem `hook_file` with `repaired`). Whatever goes wrong, it prints nothing and
-  exits with 0, which every tool reads as "no opinion", so a problem in
-  AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
+  exits with 0, which the tools read as "no opinion", so a problem in
+  AgentWarden never makes the AI tool unusable. (Cursor can stop a step whose
+  hook prints nothing, so it is told to go on.) One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the
   answer never came back; nobody said yes to that action. When the daemon took
   the call but gave no usable answer, the program runs the same rules itself and
