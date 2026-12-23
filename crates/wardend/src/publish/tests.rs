@@ -27,7 +27,17 @@ fn shell(cmd: &str) -> Action {
 
 /// A session that started a minute after the settings were last written.
 fn started(sh: &Arc<Shared>, v: &SessionView) {
-    begin(sh, &v.key, v.project.clone(), SystemTime::now() + Duration::from_secs(60));
+    started_at(sh, v, SystemTime::now() + Duration::from_secs(60));
+}
+
+/// Starts a session and waits until its settings were read: on a busy PC that can take longer
+/// than a push waits for it, and then the push would ask for that reason.
+fn started_at(sh: &Arc<Shared>, v: &SessionView, at: SystemTime) {
+    begin(sh, &v.key, v.project.clone(), at);
+    let sessions = sh.sessions.lock().unwrap();
+    let pending = |ss: &mut Sessions| ss.map.get(&v.key).is_some_and(|s| matches!(s.snap, Snap::Pending));
+    let (_, waited) = sh.read.wait_timeout_while(sessions, Duration::from_secs(60), pending).unwrap();
+    assert!(!waited.timed_out(), "the settings were never read");
 }
 
 fn ask(app: &AppRef, v: &SessionView, cmd: &str) -> Option<Advice> {
@@ -88,7 +98,7 @@ fn settings_the_session_changed_are_not_known_destinations() {
     // The file was written after the session started (a restart of the daemon in the middle
     // of a session, or the session wrote it): its remotes are not used.
     let v = view("late", &p);
-    begin(&sh, &v.key, v.project.clone(), SystemTime::now() - Duration::from_secs(3600));
+    started_at(&sh, &v, SystemTime::now() - Duration::from_secs(3600));
     let a = ask(&app, &v, "git push").expect("asks");
     assert!(a.reason.contains("were changed after the session started"), "{}", a.reason);
 
