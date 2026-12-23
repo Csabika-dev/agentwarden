@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { win, isProgram } from './system.mjs';
+import { win } from './system.mjs';
 
 const rest = process.argv.slice(2);
 const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 && i + 1 < rest.length ? rest[i + 1] : dflt; };
@@ -155,7 +155,8 @@ try {
   check(a4 && a4.some(b => b.notice), 'the warning reached the model after the failed command', a4 && a4.filter(b => b.notice).map(b => b.text.slice(0, 60)).join(' | '));
   const inResult = blocks.filter(b => b.type === 'tool_result' && b.notice);
   check(inResult.length === 0, 'the tool results themselves are passed on unchanged');
-  const exit = evs.find(e => e.action === 'process.exit' && isProgram(e.process?.image, 'warden-bridge'));
+  // The agent's first process: the bridge, or the shell that runs it and ends with its exit code.
+  const exit = evs.find(e => e.action === 'process.exit' && e.process?.pid === evs.find(x => x.action === 'sandbox.start')?.details.pid);
   check(exit && exit.details.exit_code === 0, 'Claude Code exited cleanly', exit && `exit ${exit.details.exit_code}`);
 } catch (e) {
   console.log(`FAIL  ${e.message}`);
