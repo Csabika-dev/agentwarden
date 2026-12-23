@@ -73,9 +73,11 @@ refused; the publish guard never lets through what another rule stops.
    changed and takes in where its remotes lead now; that can only add questions.
 3. **Destinations you said yes to.** When you say yes to a question about a new address, that address is
    known for this project from then on, also in later sessions. **Settings → Where your projects are sent**
-   lists them per project; **Ask again** forgets one. A yes to a forced push, a publish, a copy or a delete
-   covers that same command in that session only: the same words, run in the same folder. Another
-   database, stack, folder or branch asks again.
+   lists them per project; **Ask again** forgets one. A no teaches nothing: the next push there asks again.
+   (Up to version 0.2.1 a no in Guard mode was saved like a yes. The first start after the update forgets
+   the addresses saved that way, and each is asked about once more.) A yes to a forced push, a publish, a
+   copy or a delete covers that same command in that session only: the same words, run in the same folder.
+   Another database, stack, folder or branch asks again.
 
 This is kept in memory for the 500 sessions that sent something last. In a session that is no longer among
 them, AgentWarden no longer knows where the project went before, so every push asks. Sessions of the
@@ -138,6 +140,8 @@ which decide which sites they can reach at all.
 - `publish.learned` when a yes makes an address known: the project folder, `destination`, `from`
   (`guard` or `sandbox`).
 - `publish.forgotten` when you choose **Ask again** on the Settings page.
+- `publish.asks_again` once, after an update from version 0.2.1 or older: how many saved addresses were
+  forgotten because that version could have saved them after a no.
 
 Only addresses in the spelling above are recorded (never a password from an address: `user:password@host`
 and `me:password@host:/path` are recorded without it), and the names of the steps; no text of the AI tool's.
