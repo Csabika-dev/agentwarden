@@ -274,7 +274,8 @@ replaces them. See `docs/API.md` for the rest of the API.
   hook interface that AgentWarden uses yet. For them, AgentWarden enforces the network, the
   gateway and the folders, but does not see their individual tool calls. The Agent tab says so.
 - **Only the native Claude Code build.** The npm build (`claude.cmd` running Node) is detected
-  but not launchable as a Claude Code agent. Install the native build.
+  but not launchable as a Claude Code agent. Install the native build. On Linux and macOS the same goes
+  for a `claude` that is a script or leads to another program (Volta, mise, snap).
 - **Programs in Program Files.** A program whose folder does not allow "ALL APPLICATION
   PACKAGES" cannot be started in any sandbox, and AgentWarden cannot change that without an
   administrator. Node.js is handled with the copy described above. Other such programs, as

@@ -42,7 +42,8 @@ is a hash of that number and the port that only somebody with the hook token can
 ([guard.md](features/guard.md#how-it-works)). It says nothing else.
 
 Dashboard sign-in: wardend prints `Dashboard: http://127.0.0.1:<port>/auth?t=<API token>` at startup
-(`--open`, which the launcher uses, opens that URL). `GET /auth?t=<API token>` sets
+(on Linux and macOS only in a terminal, because a log or the system's journal keeps it; `--open`, which
+the launcher uses, opens that URL). `GET /auth?t=<API token>` sets
 `warden_session=<token>; HttpOnly; SameSite=Strict; Path=/` and redirects (303) to `/`. A program's
 arguments can be read by other users of a Linux or macOS computer, so there `--open` and `setup.sh`
 start the browser with `GET /auth?c=<code>` instead. `POST /api/dashboard/link` (API token only,
@@ -102,7 +103,7 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/api/status` | | `{version, os, capabilities:[{area,name,status,detail}], api_key_configured, analyzer:{online,last_seen,ai_available,calls_last_hour,last_error,config}, audit:{seq,head_hash,bytes,state,checked}, damaged_sandboxes:[{id,name,folder,reason,ts}], data_dir}` — `status` ∈ `working, partial, needs_admin, unsupported`. `audit.state`: `intact`, `checking` (not read through yet since the start) or `changed` (also while new entries do not reach the disk); `checked`: when all of the record was last read, or null. `damaged_sandboxes`: found at the start but not opened; nothing of them was deleted. macOS only, and only while the saved key cannot be read: `api_key_problem`, a sentence for the person |
-| GET | `/api/agents/detect` | | `[{id, name, kind, path, launchable, note}]` installed AI agents/runtimes found on this PC |
+| GET | `/api/agents/detect` | | `[{id, name, kind, path, launchable, note}]` installed AI agents/runtimes found on this PC (Linux and macOS: Claude Code only) |
 | GET | `/api/sandboxes` | | `[Sandbox]` |
 | POST | `/api/sandboxes` | `CreateSandbox` | `Sandbox` |
 | GET | `/api/sandboxes/:id` | | `Sandbox` |

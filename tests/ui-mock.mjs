@@ -317,6 +317,13 @@ function scenario(name) {
       Object.assign(st.today, { checked: 1240, asked: 4 });
       break;
     }
+    case 'deleted': {
+      const s = everyday(session('d3l3t3d7hj', 'claude-code', 'webshop', 'Tidy up my old photos', 20, 4));
+      sessions = [s];
+      Object.assign(st.today, { checked: 12, asked: 1 });
+      st.last = { seq: 5, ts: ago(4), tone: 'neutral', session: s.key, summary: 'Claude Code wanted to run a command: rm -rf "C:/Users/samantha/OneDrive - University/Pictures/2019/old-photos" ~/Documents/work/drafts/2019/unused. This would delete 11 files in Pictures. You allowed it. AgentWarden saved the files first, so Undo can put them back.' };
+      break;
+    }
     case 'long': {
       const longName = 'a-really-long-project-name-that-someone-chose-for-their-thesis-about-distributed-systems-and-consensus';
       const s = session('l0n9g8n7am', 'claude-code', longName, 'Please go through every single chapter of my thesis and fix the citations, then regenerate the bibliography, rebuild the PDF with latexmk, compare it with the previous version and write a summary of every change into CHANGES.md, keeping the formatting exactly as it is in the university template which you can find in the template folder'.repeat(2), 60, 4);
@@ -387,10 +394,10 @@ const AI_EVENTS = [
 const SYSTEMS = {
   linux: { name: 'Linux', home: '/home/sam', data: '/home/sam/.local/share/agentwarden',
     no_notify: 'The program that shows notifications (notify-send) is not installed. On Ubuntu and Debian it is in the package libnotify-bin, on Fedora in libnotify.',
-    system: ['Services, programs that start when you log in, scheduled jobs, firewall, files of the system, user accounts.', 'crontab -r'] },
+    system: ['Services, programs that start when you log in, scheduled jobs, firewall, system files, user accounts.', 'crontab -r'] },
   macos: { name: 'macOS', home: '/Users/sam', data: '/Users/sam/Library/Application Support/AgentWarden',
     no_notify: "macOS's own program for this (/usr/bin/osascript) is not there.",
-    system: ['Services, programs that start when you log in, scheduled jobs, firewall, the protections of macOS, user accounts.', 'launchctl load ~/Library/LaunchAgents/x.plist'] },
+    system: ['Services, programs that start when you log in, scheduled jobs, firewall, system files, user accounts.', 'launchctl load ~/Library/LaunchAgents/x.plist'] },
 };
 const categories = () => !SYSTEMS[os] ? CATEGORIES : CATEGORIES.map(c => ({ ...c, ...({
   secrets: { example: 'read ~/.ssh/id_rsa' }, system: { name: 'System settings', plain: SYSTEMS[os].system[0], example: SYSTEMS[os].system[1] },
