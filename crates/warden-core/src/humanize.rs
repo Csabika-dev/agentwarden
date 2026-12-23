@@ -319,6 +319,10 @@ fn sentence(e: &Event) -> String {
                 None => format!("The agent started a program: {name}."),
             }
         }
+        "process.left_group" => {
+            let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
+            format!("{} moved itself out of the agent's group of programs. AgentWarden still watches it, and can still pause and stop it.", program_name(&image))
+        }
         "process.exit" => {
             let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
             let name = program_name(&image);
@@ -550,6 +554,14 @@ mod tests {
         let mut c = ev("network.close");
         c.network = Some(NetInfo { host: "example.com".into(), port: 443, ip: None, protocol: "https".into(), bytes_out: Some(1879), bytes_in: Some(6325) });
         assert!(describe(&c).summary.contains("1.8 KB"));
+    }
+
+    #[test]
+    fn left_the_group() {
+        let mut e = ev("process.left_group");
+        e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("/usr/bin/perl".into()), cmdline: None });
+        e.severity = Severity::Medium;
+        assert!(describe(&e).summary.contains("moved itself out") && describe(&e).summary.contains("still pause and stop it"), "{}", describe(&e).summary);
     }
 
     #[test]

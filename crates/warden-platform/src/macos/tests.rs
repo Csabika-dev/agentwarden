@@ -276,6 +276,30 @@ fn loopback_ports_only_after_they_are_turned_on() {
 
 const PERL_LEAVER: &str = r#"/usr/bin/perl -e 'setpgrp(0,0); while (1) { open(my $f, ">>", "$ENV{W}/b.txt"); print $f "b\n"; close $f; select(undef,undef,undef,0.05) }'"#;
 
+/// A child that is in the group when it is first seen and leaves it a second later: the
+/// log says so, once.
+#[test]
+fn a_child_that_leaves_the_group_after_it_was_seen_is_reported_once() {
+    require_seatbelt();
+    let ws = tmp("leave-later");
+    let iso = MacIsolator::new();
+    let id = iso.create_identity("t-leave").unwrap();
+    iso.grant(&id, &ws, Access::Write).unwrap();
+    let cmd = "/usr/bin/perl -e 'sleep 1; setpgrp(0,0); sleep 20' & wait";
+    let run = launch(&iso, &id, cmd, &ws, &[], limits());
+    let started = |left: bool| run.with("process.start").iter().any(|d| d.details["name"].as_str().is_some_and(|n| n.starts_with("perl")) && d.details["left_group"] == left);
+    assert!(wait_for(10, || started(false)), "perl was not seen in the group: {}", run.output());
+    assert!(wait_for(10, || !run.with("process.left_group").is_empty()), "leaving the group was not reported");
+    std::thread::sleep(Duration::from_millis(500));
+    let left = run.with("process.left_group");
+    assert_eq!((left.len(), left[0].severity), (1, Severity::Medium), "{:?}", left.iter().map(|d| &d.details).collect::<Vec<_>>());
+    assert!(left[0].details["name"].as_str().unwrap().starts_with("perl"));
+    let pids = run.pids();
+    run.agent.terminate().unwrap();
+    assert!(wait_for(5, || pids.iter().all(|p| gone(*p))), "processes survived terminate");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
 #[test]
 fn pause_freezes_the_group_and_a_child_that_left_it_and_kill_ends_them() {
     require_seatbelt();
@@ -287,9 +311,9 @@ fn pause_freezes_the_group_and_a_child_that_left_it_and_kill_ends_them() {
     let run = launch(&iso, &id, &cmd, &ws, &[("W", ws.display().to_string())], limits());
     let (a, b) = (ws.join("a.txt"), ws.join("b.txt"));
     assert!(wait_for(10, || size(&a) > 20 && size(&b) > 20), "the writers did not start: {}", run.output());
-    assert!(wait_for(5, || run.with("process.start").iter().any(|d| d.details["left_group"] == true)), "the child that left the process group was not reported");
-    let leaver = run.with("process.start").into_iter().find(|d| d.details["left_group"] == true).unwrap();
-    assert_eq!(leaver.severity, Severity::Medium);
+    // Said at its start, or on its own when it was first seen before it left.
+    let leaver = || run.with("process.start").into_iter().chain(run.with("process.left_group")).find(|d| (d.action == "process.left_group" || d.details["left_group"] == true) && d.severity == Severity::Medium);
+    assert!(wait_for(5, || leaver().is_some()), "the child that left the process group was not reported");
 
     run.agent.pause().unwrap();
     run.agent.pause().unwrap(); // idempotent
