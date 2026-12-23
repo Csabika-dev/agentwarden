@@ -62,7 +62,7 @@ pub fn verify(q: &Value) -> Result<Value, String> {
 fn name(l: &Ledger, s: &Subject) -> String {
     match s.kind.as_str() {
         "tool" => guard::tool_name(&s.id).to_string(),
-        _ => l.session_tool(s).map_or("Guard mode session".into(), |t| format!("{} session", guard::tool_name(t))),
+        _ => l.session_tool(s).map_or("Session of an AI tool".into(), |t| format!("{} session", guard::tool_name(t))),
     }
 }
 

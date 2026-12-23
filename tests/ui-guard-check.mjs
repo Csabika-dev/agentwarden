@@ -369,7 +369,7 @@ check(on && agree, 'light and lockdown agree on the protected tools, also when a
 // A long latest event is cut in the middle, never at the end: that says how it ended.
 await open('long');
 t = await js('document.querySelector("#content .gd-latest").innerText');
-check(t.includes('…') && t.includes("Nobody answered AgentWarden's question in time, so it was blocked."), 'a long latest event keeps how it ended');
+check(t.includes('…') && t.includes('Nobody answered in time, so it was blocked.'), 'a long latest event keeps how it ended');
 check(!t.includes('Undo'), 'no Undo next to something that was blocked');
 
 // The light speaks in the service's sentences, which the icon next to the clock uses too.

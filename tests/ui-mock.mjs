@@ -83,22 +83,22 @@ function preview(t, body) {
 }
 
 let n = 0;
-const DOING = { shell: 'run a command', read: 'read', write: 'change a file', delete: 'delete', web: 'open a web page', mcp: 'use a connected tool' };
+const DOING = { shell: 'run a command', read: 'read a file', write: 'change a file', delete: 'delete a file or folder', web: 'open a web page', mcp: 'use a connected tool' };
 /** The service's own sentence for a checked action (warden-core/src/hz_guard.rs). */
 function sentence(who, kind, target, rule, by, what) {
   const doing = `${DOING[kind]}: ${target}`, because = what ? `This would ${what}` : 'This looked risky';
   if (rule === 'block') {
     if (by === 'you') return `${who} wanted to ${doing}. ${because}. You said no, so it was blocked.`;
-    if (by === 'no_answer') return `${who} wanted to ${doing}. ${because}. Nobody answered AgentWarden's question in time, so it was blocked.`;
+    if (by === 'no_answer') return `${who} wanted to ${doing}. ${because}. Nobody answered in time, so it was blocked.`;
     if (by === 'self_protect') return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}. This is always blocked.`;
     if (by === 'lockdown') return `Lockdown was on, so AgentWarden refused it: ${who} wanted to ${doing}.`;
     if (by === 'late') return `${who} wanted to ${doing}. ${because}. AgentWarden did not answer in time and could not check it, so it was not allowed.`;
     if (by === 'copy_failed') return `${who} wanted to ${doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If ${who} tries again, the question says what cannot be undone.`;
-    return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}, and your rules block that.`;
+    return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}. Your rules block that.`;
   }
-  if (rule === 'ask') return `${who} wanted to ${doing}. ${because}, so AgentWarden had ${who} ask you first.`;
+  if (rule === 'ask') return `${who} asked you first: it wanted to ${doing}. ${because}.`;
   if (by === 'you') return `${who} wanted to ${doing}. ${because}. You allowed it.`;
-  return what ? `${who} wanted to ${doing}. AgentWarden noticed this would ${what}; your rules allow that.` : `${who} wanted to ${doing}. Nothing risky was found.`;
+  return what ? `${who} wanted to ${doing}. This would ${what}. Your rules allow that.` : `${who} wanted to ${doing}. Allowed: nothing risky found.`;
 }
 /** One checked action, `what`: what the check found. */
 const act = (min, kind, target, rule = 'allow', by = 'rule', what = '', who = 'Claude Code') => ({
@@ -109,7 +109,7 @@ const act = (min, kind, target, rule = 'allow', by = 'rule', what = '', who = 'C
 /** Something that was read and speaks to the AI, with the pieces that do. */
 const warning = (min, target, excerpts, who = 'Claude Code') => ({
   ts: ago(min), tool: 'Read', kind: 'injection', target, rule: 'allow', decided_by: 'rule', findings: [], signals: excerpts.map(excerpt => ({ kind: 'override', excerpt })), tone: 'danger',
-  summary: `Warning: "${target}", which ${who} just read, contains text that looks like hidden instructions for the AI (${excerpts.length === 1 ? '1 sign' : `${excerpts.length} signs`}). AgentWarden told ${who} not to follow it, and will now ask you before this session uploads, deletes, reads secrets or changes the system.`,
+  summary: `Warning: ${who} read "${target}". It looks like it has hidden instructions for the AI (${excerpts.length === 1 ? '1 sign' : `${excerpts.length} signs`}). AgentWarden told ${who} not to follow them. It now asks you before risky actions in this session.`,
 });
 const PLAN = { task: 1, kind: 'add', kind_words: 'adding something new', source: 'fixed', proposed: [], line: 'For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites, other folders, connected services.' };
 function session(key, toolId, project, task, startedMin, lastMin, extra = {}) {
@@ -235,7 +235,7 @@ function scenario(name) {
       Object.assign(st, alarmed('blocked', 'stop or remove AgentWarden', s.key, 2));
       Object.assign(st.today, { checked: 72, asked: 1, blocked: 3 });
       // Long, with what happened at the end, as the service words it (warden-core/src/hz_guard.rs).
-      st.last = { seq: 78, ts: ago(1), tone: 'blocked', summary: 'Claude Code wanted to run a command: Remove-Item -Recurse -Force "$HOME\\Documents\\old-notes", "$HOME\\Documents\\drafts". This deletes files outside the project. Nobody answered AgentWarden\'s question in time, so it was blocked.', session: s.key };
+      st.last = { seq: 78, ts: ago(1), tone: 'blocked', summary: 'Claude Code wanted to run a command: Remove-Item -Recurse -Force "$HOME\\Documents\\old-notes", "$HOME\\Documents\\drafts". This deletes files outside the project. Nobody answered in time, so it was blocked.', session: s.key };
       break;
     }
     case 'injection': {
