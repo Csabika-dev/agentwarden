@@ -463,6 +463,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .approval .ap-detail { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono, ui-monospace, Consolas, monospace); background: var(--bg-2, rgba(0,0,0,.25)); border-radius: 6px; padding: 6px 8px; }
 
 /* sandbox pages */
+.unfinished { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; } .unfinished > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .sb-cols .card > .kv { margin: 0; } .sb-cols .card > .kv > dd:last-child { margin-bottom: 0; }
 .fold > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 0; color: var(--muted); font-size: 13px; border-radius: var(--radius-sm); }
 .fold > summary::-webkit-details-marker { display: none; }
@@ -2458,6 +2459,8 @@ function networkPolicyEditor(sb) {
       h('label', { class: 'check' }, bp, BLOCK_PRIVATE),
       h('div', { class: 'row' }, h('span', { class: 'spacer' }),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+          const taken = [allowEd._take(), blockEd._take()];
+          if (taken.includes(false)) { c.querySelector('[aria-invalid="true"]').focus(); return; }
           // PUT /policy replaces the whole network policy: merge in the latest server state first,
           // so remembered approvals are not dropped by a save from an older copy.
           await refreshSandboxes();
@@ -2512,6 +2515,8 @@ function chipEditor({ label, values, suggestions, id, hint }) {
     h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, h('button', { type: 'button', class: 'btn', onclick: () => addVal(inp.value) }, 'Add')),
     err, hint ? h('div', { class: 'hint' }, hint) : null, sugg);
   field._redraw = draw;
+  // Somebody who types a name and goes straight to the save button means it: false when it is no website name.
+  field._take = () => { addVal(inp.value); return !err.textContent; };
   return field;
 }
 
@@ -2553,18 +2558,18 @@ VIEWS.usage = {
 function gatewayEditor(sb) {
   const g = sb.gateway || {};
   const draft = { budget: g.budget_usd ?? 5, models: [...(g.allowed_models || [])], redact: g.redact !== false, cap: g.max_tokens_cap ?? 32000 };
-  const err = h('div', { class: 'err' });
+  const err = h('div', { class: 'err' }), models = modelChips('gw-models', draft.models);
   return card('Rules for AI requests', 'policy', null, h('div', { class: 'stack', style: 'gap:14px' },
     h('div', { class: 'form-grid' },
       h('div', { class: 'field' }, h('label', { for: 'gw-budget' }, 'Spending limit (USD)'), h('input', { class: 'input', id: 'gw-budget', type: 'number', min: '0', step: '0.5', value: String(draft.budget), oninput: ev => { draft.budget = ev.target.value; } }), h('div', { class: 'hint' }, '0 means no limit.')),
       h('div', { class: 'field' }, h('label', { for: 'gw-cap' }, LONGEST_ANSWER), h('input', { class: 'input', id: 'gw-cap', type: 'number', min: '1', step: '1000', value: String(draft.cap), oninput: ev => { draft.cap = ev.target.value; } }))),
-    modelChips('gw-models', draft.models),
+    models,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.redact, onchange: ev => { draft.redact = ev.target.checked; } }), REMOVE_KEYS),
     err,
     h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
       const budget = Number(draft.budget), cap = Number(draft.cap);
       if (!(budget >= 0) || !(cap >= 1)) { err.textContent = 'Enter a spending limit of 0 or more, and at least 1 token for an answer.'; return; }
-      err.textContent = '';
+      err.textContent = ''; models._take();
       const cur = (selected() || sb).gateway || {};
       const body = { gateway: { enabled: cur.enabled !== false, allowed_models: draft.models, max_tokens_cap: Math.round(cap), budget_usd: budget, redact: draft.redact } };
       const r = await act('save the rules for AI requests', () => api('PUT', `/api/sandboxes/${encodeURIComponent(sb.id)}/policy`, body), 'Rules for AI requests saved');
@@ -2582,9 +2587,9 @@ function modelChips(id, values) {
     if (!values.length) chips.append(h('span', { class: 'faint', style: 'font-size:12.5px' }, 'Any model. Add one to allow only that one.'));
   }
   draw();
-  return h('div', { class: 'field' }, h('label', { for: id }, 'Allowed AI models'), chips,
+  return Object.assign(h('div', { class: 'field' }, h('label', { for: id }, 'Allowed AI models'), chips,
     h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp, h('button', { type: 'button', class: 'btn', onclick: addM }, 'Add model')),
-    h('datalist', { id: id + '-dl' }, MODELS.map(m => h('option', { value: m }))));
+    h('datalist', { id: id + '-dl' }, MODELS.map(m => h('option', { value: m })))), { _take: addM });
 }
 
 // ---- Alerts (+ analyzer health/config)
@@ -3113,18 +3118,25 @@ async function loadAgents() {
   catch (_) { S.agents = S.agents || []; }
 }
 function quoteCmd(p) { p = String(p || ''); return /\s/.test(p) && !/^".*"$/.test(p) ? `"${p}"` : p; }
-async function openNewSandbox() {
+// What somebody typed into this form and closed without creating a sandbox. Offered the next time; only in memory.
+let sandboxDraft = null;
+function unfinished(task, go) {
+  return h('div', { class: 'callout unfinished' }, h('span', {}, task ? `You did not finish this one: “${trunc(task, 90)}”` : 'You did not finish the last one.'),
+    h('button', { type: 'button', class: 'btn btn-sm', autofocus: true, 'data-first': '', onclick: go }, 'Continue where you stopped'));
+}
+/** from: values to start with. Then nothing unfinished is offered. Resolves to true when a sandbox was created. */
+async function openNewSandbox(from) {
   if (S.agents == null) await loadAgents();
-  const n = S.sandboxes.length + 1;
-  const d = {
+  const n = S.sandboxes.length + 1, offer = from ? null : sandboxDraft;
+  const d = Object.assign({
     name: `Sandbox ${n}`, agentKey: 'reference', command: '', model: DEFAULT_MODEL, task: '',
     grants: [], mode: 'ask', allow: [], block: [], block_private: true,
     budget: 5, models: [], redact: true, cap: 32000, memory: 2048, cpu: 50, procs: 64,
-  };
+  }, from);
   const options = [{ key: 'reference', label: 'Reference agent (Claude)', desc: 'Built in. Works with Claude through AgentWarden, with your API key from Settings.', kind: 'reference' }]
     .concat((S.agents || []).map(a => ({ key: 'det:' + a.id, label: a.name || a.id, desc: a.launchable === false ? (a.note || 'Found, but cannot be launched in a sandbox yet.') : (a.note || a.path || ''), kind: a.launch && a.launch.kind ? a.launch.kind : (a.kind === 'reference' ? 'reference' : 'command'), command: a.launch && a.launch.command != null ? a.launch.command : quoteCmd(a.path), disabled: a.launchable === false, detected: a })))
     .concat([{ key: 'custom', label: 'Custom command', desc: 'Run any program or script inside the sandbox.', kind: 'command', command: '' }]);
-  await openDialog(close => {
+  const made = await openDialog(close => {
     const errs = {};
     const fieldErr = k => (errs[k] = h('div', { class: 'err', id: 'nd-err-' + k, role: 'alert' }));
     const setErr = (k, inp, msg) => { errs[k].textContent = msg || ''; if (inp) { if (msg) inp.setAttribute('aria-invalid', 'true'); else inp.removeAttribute('aria-invalid'); } return !msg; };
@@ -3168,13 +3180,17 @@ async function openNewSandbox() {
     const budgetF = num('nd-budget', 'Spending limit (USD)', 'budget', { min: '0', step: '0.5' }, '0 means no limit.');
     const capF = num('nd-cap', LONGEST_ANSWER, 'cap', { min: '1', step: '1000' });
     const memF = num('nd-mem', 'Memory limit (MB)', 'memory', { min: '64', step: '256' });
-    const cpuF = num('nd-cpu', 'CPU limit (%)', 'cpu', { min: '1', max: '100', step: '5' });
-    const procF = num('nd-procs', 'Max processes', 'procs', { min: '1', step: '1' });
+    const cpuF = num('nd-cpu', 'Processor limit (%)', 'cpu', { min: '1', max: '100', step: '5' });
+    const procF = num('nd-procs', 'Programs at the same time', 'procs', { min: '1', step: '1' });
+    const allowF = chipEditor({ label: 'Allowed websites', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: ALLOW_HINT });
+    const blockF = chipEditor({ label: 'Blocked websites', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' });
+    const modelF = modelChips('nd-models', d.models);
 
     let busy = false;
     const submit = async start => {
       if (busy) return;
-      const checks = [vName(), vCmd(), ...[budgetF, capF, memF, cpuF, procF].map(f => { const inp = f.querySelector('input'); return vNum(inp.getAttribute('aria-describedby').replace('nd-err-', ''), inp, inp._attrs); })];
+      modelF._take();
+      const checks = [vName(), vCmd(), allowF._take(), blockF._take(), ...[budgetF, capF, memF, cpuF, procF].map(f => { const inp = f.querySelector('input'); return vNum(inp.getAttribute('aria-describedby').replace('nd-err-', ''), inp, inp._attrs); })];
       const grantInputs = [...grantsBox.querySelectorAll('input')];
       let badGrant = null;
       d.grants.forEach((g, i) => {
@@ -3221,26 +3237,25 @@ async function openNewSandbox() {
     const extra = AW.hooks.newSandboxFields.map(f => { try { return f(d, () => options.find(o => o.key === d.agentKey) || options[0]); } catch (err) { console.error(err); return null; } }).filter(Boolean);
     const form = h('form', { class: 'dlg-body', novalidate: true, onsubmit: ev => { ev.preventDefault(); submit(true); } },
       h('div', {}, h('h2', {}, 'New sandbox'), h('p', { class: 'muted', style: 'margin-top:4px' }, 'The defaults are safe: the agent gets its own empty workspace, no access to your files, and must ask before reaching any website.')),
+      offer ? unfinished(offer.task.trim(), () => { close('again'); openNewSandbox(offer); }) : null,
       h('fieldset', {}, h('legend', {}, 'Agent'), agentOpts,
         unusable.length ? h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:6px' }, `Found, but cannot run in a sandbox yet: ${unusable.join(', ')}.`) : null),
       hint, cmdField, ...extra.filter(x => x.at === 'agent'),
       h('div', { class: 'field' }, h('label', { for: 'nd-task' }, 'Task'),
-        h('textarea', { class: 'input', id: 'nd-task', rows: 4, placeholder: 'For example: Summarise the PDFs in the project folder into notes.md', oninput: ev => { d.task = ev.target.value; } }),
+        h('textarea', { class: 'input', id: 'nd-task', rows: 4, placeholder: 'For example: Summarise the PDFs in the project folder into notes.md', oninput: ev => { d.task = ev.target.value; } }, d.task),
         h('div', { class: 'hint' }, 'Describe what the agent should do. You can leave this empty for agents that do not need it.')),
       h('fieldset', {}, h('legend', {}, 'Folder access'), h('p', { class: 'hint muted', style: 'font-size:12.5px' }, 'Optional. Grant folders the agent may read or change. Nothing else on your PC is visible to it.'), grantsBox, grantsErr),
       h('details', { class: 'adv', id: 'nd-adv' }, h('summary', {}, icon('chevron'), 'Advanced settings: name, websites, connected tools, spending limit'),
         h('div', { class: 'adv-body' },
           h('div', { class: 'field' }, h('label', { for: 'nd-name' }, 'Name'), nameInp, fieldErr('name')),
-          h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp,
-            chipEditor({ label: 'Allowed websites', values: d.allow, suggestions: ALLOW_SUGGEST, id: 'nd-allow', hint: ALLOW_HINT })),
-          chipEditor({ label: 'Blocked websites', values: d.block, suggestions: BLOCK_SUGGEST, id: 'nd-block' }),
+          h('div', { class: 'stack', style: 'gap:10px' }, modeSeg('nd-mode', d, modeHelp), modeHelp, allowF), blockF,
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.block_private, onchange: ev => { d.block_private = ev.target.checked; } }), BLOCK_PRIVATE),
           ...extra.filter(x => x.at !== 'agent'),
           h('h4', {}, 'AI requests'),
           h('div', { class: 'form-grid' },
             h('div', { class: 'field' }, h('label', { for: 'nd-model' }, 'Model for the agent'), h('input', { class: 'input mono', id: 'nd-model', list: 'nd-model-dl', value: d.model, oninput: ev => { d.model = ev.target.value; } }), h('datalist', { id: 'nd-model-dl' }, MODELS.map(m => h('option', { value: m })))),
             budgetF, capF),
-          modelChips('nd-models', d.models),
+          modelF,
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.redact, onchange: ev => { d.redact = ev.target.checked; } }), REMOVE_KEYS),
           h('h4', {}, 'Resource limits'),
           h('div', { class: 'form-grid' }, memF, cpuF, procF))),
@@ -3250,6 +3265,9 @@ async function openNewSandbox() {
         h('button', { type: 'submit', class: 'btn btn-primary', 'data-submit': '' }, icon('play'), 'Create and start')));
     return form;
   }, true);
+  if (made === true) sandboxDraft = null;
+  else if (made !== 'again' && (d.task.trim() || String(d.aw_project || '').trim() || d.grants.some(g => g.path.trim()) || (d.mcpRows || []).some(r => r.command.trim()) || (d.agentKey === 'custom' && d.command.trim()))) sandboxDraft = d;
+  return made === true;
 }
 
 // ---------------------------------------------------------------- add-on API (static/ui-*.js)
@@ -3262,7 +3280,7 @@ const AW = window.AW = {
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
   question, focusAfter, announce, settingsSlot, goSettings, recordState, recordFacts, verifyAudit,
-  tabHead, factRow,
+  tabHead, factRow, unfinished,
   hooks: {
     overviewCards: [],      // (sb) => element | null, shown at the end of the Overview tab
     newSandboxFields: [],   // (draft, currentOption) => element | null, added to the New sandbox form
