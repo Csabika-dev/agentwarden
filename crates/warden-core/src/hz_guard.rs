@@ -71,6 +71,7 @@ fn check(e: &Event) -> String {
         ("block", "late") => format!("{who} wanted to {doing}. {because}. AgentWarden did not answer in time and could not check it, so it was not allowed."),
         ("block", "lockdown") => format!("Lockdown was on, so AgentWarden refused it: {who} wanted to {doing}."),
         ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and the second opinion (the local AI) advised against it."),
+        ("block", "copy_failed") => format!("{who} wanted to {doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If {who} tries again, the question says what cannot be undone."),
         ("block", "copy_slow") => format!("{who} wanted to {doing}. AgentWarden copies the files an action changes first, and that took longer than {who} could wait, so it was not allowed."),
         ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and your rules block that."),
         ("ask", "test") => format!("{who} wanted to {doing}. {because}, so AgentWarden would have asked you first."),
@@ -183,6 +184,8 @@ pub fn sentence(e: &Event) -> Option<String> {
             match ds(e, "skipped").as_deref() {
                 None => format!("AgentWarden kept a copy of \"{path}\" ({}) before {who} changed it, so you can put it back.", bytes(du(e, "size").unwrap_or(0))),
                 Some("too_big") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: the file is larger than 20 MB."),
+                Some("disk_full") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: there was not enough free disk space."),
+                Some("no_folder") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: the folder it keeps copies in cannot be written."),
                 Some("session_full") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: this session's copies already take 500 MB."),
                 Some("secret") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it holds secrets and those are never copied."),
                 Some("too_many") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: the folder holds too many files. Only the first 300 can be put back."),
@@ -298,6 +301,7 @@ mod tests {
         let review = sentence(&check_ev("block", "review", f.clone())).unwrap();
         assert!(review.contains("the second opinion (the local AI) advised against it") && !review.contains("your rules"), "{review}");
         assert!(sentence(&check_ev("block", "copy_slow", f.clone())).unwrap().contains("took longer than Claude Code could wait"));
+        assert!(sentence(&check_ev("block", "copy_failed", f.clone())).unwrap().contains("You said yes, but AgentWarden could not save the files first"));
         assert!(sentence(&check_ev("allow", "you", f.clone())).unwrap().ends_with("You allowed it."));
         let paused = check_ev("allow", "paused", f.clone());
         assert!(sentence(&paused).unwrap().contains("Guard mode is paused"));
@@ -380,7 +384,7 @@ mod tests {
 
         let s = sentence(&ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "C:\\proj\\a.txt", "size": 2048 }))).unwrap();
         assert!(s.starts_with("AgentWarden kept a copy of \"C:\\proj\\a.txt\" (") && s.ends_with("before Claude Code changed it, so you can put it back."), "{s}");
-        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("too_many", "too many files"), ("error", "could not keep a copy")] {
+        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("too_many", "too many files"), ("disk_full", "free disk space"), ("no_folder", "cannot be written"), ("error", "could not keep a copy")] {
             let e = ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "a", "skipped": why }));
             assert!(sentence(&e).unwrap().contains(text), "{why}");
             assert_eq!(tone(&e), Some("warning"));

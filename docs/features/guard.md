@@ -84,8 +84,9 @@ The light: **red** when something was blocked or hidden instructions were found
 in the last 15 minutes and you have not looked yet; **yellow** when a question
 waits for you, when actions went unchecked, when something keeps Guard mode
 from working as you set it (your settings could not be read, the hook program
-could not be set up), when Guard mode is paused, or when a protected tool needs
-attention; **green** otherwise.
+could not be set up, copies of changed files could not be kept, the activity
+record cannot be written), when Guard mode is paused, or when a protected tool
+needs attention; **green** otherwise.
 
 ## How it works
 
@@ -213,7 +214,9 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
 - **Records** (`decided_by`): `rule`, `you` (the person, in AgentWarden or with a
   `yes` in the tool, which carries `asked` = the question's record), `tool`
   (asked in the tool), `no_answer`, `self_protect`, `lockdown`, `review`,
-  `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy took longer than the tool waits). `guard.check` also carries `cwd`, `categories`, `tainted`,
+  `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy
+  took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
+  its files could not be saved). `guard.check` also carries `cwd`, `categories`, `tainted`,
   `advice` (source and key of each adviser's opinion) and `lab` when true.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
@@ -304,8 +307,10 @@ tool ask about because no answer came in time).
   script or a build is copied only if the command names it. At most 300 files of
   a deleted folder are copied. Copies are short-lived (the 20 newest sessions
   with copies, 200 sessions in all): many short or scripted sessions push out
-  older ones. There is no check for free disk space; a copy that fails is
-  listed as "no copy". Copying waits no longer than the tool waits for its
+  older ones. A delete is asked about when its files cannot be saved
+  ([deletes.md](deletes.md)); an edit goes ahead, is listed as "no copy", and
+  turns the light yellow when the disk is full or AgentWarden's own folder
+  cannot be written. Copying waits no longer than the tool waits for its
   hook (20 seconds for Claude Code; files that a cloud folder has to download
   first can take longer); after that the action is refused (`copy_slow`).
   Files on a network drive or share are not copied and their paths are not

@@ -1408,6 +1408,117 @@ async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
     assert!(r.contains("AgentWarden cannot undo this: it stopped counting after 10 files and folders."), "{r}");
 }
 
+/// Keeps a file from being read (by a copy) while the answer lives. None: not possible here
+/// (a test that runs as root).
+fn unreadable(p: &Path) -> Option<impl Drop> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        struct Held(#[allow(dead_code)] std::fs::File);
+        impl Drop for Held {
+            fn drop(&mut self) {}
+        }
+        // As a program that has the file open for itself alone; it may still be deleted.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0x4).open(p).unwrap();
+        Some(Held(held))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        struct Held(PathBuf);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0)).unwrap();
+        let held = Held(p.to_path_buf());
+        std::fs::read(p).is_err().then_some(held)
+    }
+}
+
+#[tokio::test]
+async fn where_no_copy_can_be_kept_a_delete_asks_and_an_edit_shows_on_the_light() {
+    let (app, proj) = setup("g-nocopies");
+    for n in ["one.txt", "two.txt", "three.txt", "four.txt"] {
+        write(proj.join(n), n);
+    }
+    hook(&app, "SessionStart", json!({ "session_id": "s1", "cwd": proj })).await;
+    let key = key_of(&app, "s1");
+    let light = |app: AppRef| async move {
+        let s = call(&app, "GET", "/api/guard/state", None).await.1;
+        (s["light"].as_str().unwrap().to_string(), s["light_reason"].as_str().unwrap().to_string(), s["problem"].clone())
+    };
+    // The folder for the copies cannot be written (here a file is in its place).
+    let folder = of(&app).session_dir(&key).join("backup");
+    write(folder.clone(), "in the way");
+    let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm one.txt" }))).await);
+    assert!(r.contains("AgentWarden cannot undo this: the folder it keeps copies in cannot be written."), "{r}");
+    assert_eq!(newest_check(&app).details["deletes"]["can_undo"], false);
+    assert_eq!(light(app.clone()).await.0, "yellow");
+    call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+    // An edit goes ahead, and the light says that Undo will not work for it.
+    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Write", new_text(&proj.join("two.txt")))).await));
+    let (tone, why, problem) = light(app.clone()).await;
+    assert_eq!((tone.as_str(), problem.as_str()), ("yellow", Some("copies")));
+    assert_eq!(why, "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.");
+    let skipped = events(&app, "guard.backup").pop().unwrap();
+    assert_eq!(skipped.details["skipped"], "no_folder");
+    // The person looks; the next file without a copy brings it back.
+    call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
+    assert_eq!(light(app.clone()).await.0, "green");
+    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Write", new_text(&proj.join("three.txt")))).await));
+    assert_eq!(light(app.clone()).await.0, "yellow");
+    // It can be written again: the next copy says so.
+    std::fs::remove_file(&folder).unwrap();
+    assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Write", new_text(&proj.join("four.txt")))).await));
+    assert_eq!(light(app.clone()).await.0, "green");
+    let list = changes(&app, &key).await;
+    let two = list.iter().find(|c| c["path"].as_str().unwrap().ends_with("two.txt"));
+    assert!(two.is_none_or(|c| c["can_restore"] == false), "{list:?}");
+}
+
+#[tokio::test]
+async fn a_file_whose_copy_fails_is_not_deleted_without_a_question() {
+    let (app, proj) = setup("g-copyfails");
+    let (a, b) = (proj.join("a.txt"), proj.join("b.txt"));
+    write(a.clone(), "A");
+    write(b.clone(), "B");
+    let Some(held) = unreadable(&a) else { return };
+    // Casual lets this delete pass because its files are saved. One of them is not.
+    let rm = json!({ "command": "rm a.txt b.txt" });
+    let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", rm.clone())).await);
+    assert!(r.contains("It deletes 2 files (2 bytes) in this project, and AgentWarden cannot undo this: 1 file could not be copied. It saves the other 1 first."), "{r}");
+    let e = newest_check(&app);
+    assert_eq!((e.details["rule"].as_str(), e.details["deletes"]["can_undo"].as_bool(), e.details["deletes"]["saved"].as_u64()), (Some("ask"), Some(false), Some(1)));
+    assert_eq!(call(&app, "GET", "/api/guard/state", None).await.1["light"], "green", "one file another program holds is no trouble of AgentWarden's");
+    // Where AgentWarden asks itself, the yes was to a delete that can be undone: it is refused,
+    // and the next question says what cannot.
+    let ask = |text: &'static str| {
+        let (app, proj) = (app.clone(), proj.clone());
+        async move {
+            let mut msg = message("s2", &proj, "Bash", json!({ "command": "rm -rf ." }));
+            msg["permission_mode"] = json!("bypassPermissions");
+            let r = hook(&app, "PreToolUse", msg).await;
+            let id = r["hold"]["id"].as_str().unwrap_or_else(|| panic!("no hold: {r}")).to_string();
+            let a2 = app.clone();
+            let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+            let shown = card(&key_of(&app, "s2")).await;
+            let detail = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap()["detail"].as_str().unwrap().to_string();
+            assert!(detail.contains(text), "{detail}");
+            assert!(crate::asks::decide(&app, &shown, true, false));
+            waiting.await.unwrap()
+        }
+    };
+    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
+    let r = printed(&ask("AgentWarden saves them first, so Undo can put them back.").await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny", "{r}");
+    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("The user said yes, but AgentWarden could not save the files first, so it was not allowed."), "{r}");
+    assert_eq!(newest_check(&app).details["decided_by"], "copy_failed");
+    assert!(silent(&ask("AgentWarden cannot undo this: 1 file could not be copied.").await));
+    drop(held);
+}
+
 #[tokio::test]
 async fn a_delete_whose_targets_are_unclear_says_so_on_the_question() {
     let (app, proj) = setup("g-del-unclear");
