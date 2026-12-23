@@ -131,8 +131,7 @@ async function play(story) {
     P.fresh();
     const key = P.open();
     log.replaceChildren();
-    const home = frame.contentWindow.location;
-    if (home.hash !== '#protection') home.hash = '#protection';
+    P.home();
     if (story.examples) return typing(me, key, story);
     say('Watch the AI work. AgentWarden checks every step.');
     const end = await story.play(hands(me, key));

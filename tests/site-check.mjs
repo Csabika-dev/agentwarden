@@ -52,10 +52,11 @@ async function visit({ name, width, height, theme, yes }) {
   const shot = async what => { if (shots) fs.writeFileSync(path.join(shots, `${name}-${what}.png`), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64')); };
   const wait = (expr, what, ms = 15000) => until(page, expr, what, ms);
   const hint = () => js(`document.querySelector('#hint').textContent`);
-  /** The middle of an element on the screen (in the dashboard: `inApp`), or null. */
+  /** The middle of an element (in the dashboard: `inApp`), and whether a click there would hit it; or null. */
   const place = (selector, inApp) => js(`(() => { const e = [...${inApp ? APP : 'document'}.querySelectorAll(${JSON.stringify(selector)})].find(x => x.checkVisibility({ visibilityProperty: true })); if (!e) return null;
     const r = e.getBoundingClientRect(), f = ${inApp ? `document.querySelector('#app').getBoundingClientRect()` : '{ x: 0, y: 0 }'}; const x = f.x + r.x + r.width / 2, y = f.y + r.y + r.height / 2;
-    return { x, y, on: y > 0 && y < innerHeight && x > 0 && x < innerWidth }; })()`);
+    const top = e.ownerDocument.elementFromPoint(x - f.x, y - f.y);
+    return { x, y, on: y > 0 && y < innerHeight && x > 0 && x < innerWidth && !!top && (e.contains(top) || top.contains(e)) }; })()`);
   const click = async (selector, inApp = false) => {
     let at = null;
     for (let i = 0; i < 60 && !(at && at.on); i++) { if (at) await js(`${inApp ? APP : 'document'}.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center' })`); await sleep(50); at = await place(selector, inApp); }
