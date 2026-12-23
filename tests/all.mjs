@@ -50,7 +50,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---- the tests. `minutes` is only a guess that decides the order: long ones start first.
 // t.service(...) starts wardend on t.port, t.node(...) a helper, t.run(...) the test itself.
-// `windows` is the reason why a test runs on Windows only; `guard` marks those about Guard mode;
+// `windows` is the reason why a test runs on Windows only, `macos` why on macOS only; `guard` marks those about Guard mode;
 // `packages` those that need the built-in agent's npm packages.
 const TESTS = [
   { name: 'pages', guard: true, minutes: 7, run: t => t.run('ui-pages-check.mjs', [t.bin, '--port', t.port, '--out', t.dir, '--shots', '0']) },
@@ -119,6 +119,7 @@ const TESTS = [
     await t.post('/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
     return t.run('e2e-agents.mjs', ['builtin', '--port', t.port, '--data', t.data, '--mock-log', log]);
   } },
+  { name: 'mac-key', macos: 'only macOS asks the person before a program may read a saved key', minutes: 2, run: t => t.run('mac-key-e2e.mjs', [t.bin, '--port', t.port, '--data', t.data]) },
   // Each of these copies the programs and starts its own service.
   ...['codex', 'copilot', 'gemini'].map(name => {
     const real = `AW_${name.toUpperCase()}`;
@@ -273,7 +274,7 @@ const open = port => new Promise(done => {
 const only = words('only'), skip = words('skip');
 const has = (t, w) => t.name.includes(w) || (w === 'claude' && t.claude);
 const chosen = TESTS.filter(t => (!only.length || only.some(w => has(t, w))) && !skip.some(w => has(t, w)));
-if (LIST) { for (const t of chosen) console.log(`${t.name}${t.claude ? '  (needs Claude Code)' : t.real ? `  (needs ${t.real})` : ''}${t.windows ? '  (Windows only)' : ''}`); process.exit(0); }
+if (LIST) { for (const t of chosen) console.log(`${t.name}${t.claude ? '  (needs Claude Code)' : t.real ? `  (needs ${t.real})` : ''}${t.windows ? '  (Windows only)' : t.macos ? '  (macOS only)' : ''}`); process.exit(0); }
 if (!fs.existsSync(path.join(binArg, exe('wardend')))) { console.error(`not found: ${path.join(binArg, exe('wardend'))}`); process.exit(2); }
 fs.mkdirSync(out, { recursive: true });
 fs.mkdirSync(scratch, { recursive: true });
@@ -283,7 +284,7 @@ const results = new Map(), running = new Set();
 const count = log => (log.match(/^\s*(ok|PASS)\b/gm) || []).length || Number((log.match(/(\d+) (?:checks )?passed/) || [])[1] || 0);
 // Only a debug build of the hook program contains the names of its test variables.
 const debugBuild = () => { try { return fs.readFileSync(path.join(binArg, exe('warden-guard'))).includes('WARDEN_GUARD_DATA'); } catch { return false; } };
-const why = t => (t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.windows && !win ? t.windows
+const why = t => (t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.windows && !win ? t.windows : t.macos && !mac ? t.macos
   : t.guard && !win ? `Guard mode does not work on ${SYSTEM} yet` : t.claude && !fs.existsSync(CLAUDE) ? 'Claude Code is not installed'
     : t.real && !process.env[t.real] ? `${t.real} does not say where the program is`
       : t.debug && !debugBuild() ? 'needs a debug build of warden-guard' : t.release && debugBuild() ? 'needs a release build'
@@ -313,7 +314,7 @@ for (const s of ['SIGINT', 'SIGTERM']) process.on(s, async () => { for (const t 
 
 const began = Date.now();
 const queue = [...chosen].sort((a, b) => b.minutes - a.minutes);
-await Promise.all(Array.from({ length: LANES }, async () => { while (queue.length) { const t = queue.shift(); await one(t, TESTS.indexOf(t)); } }));
+await Promise.all(Array.from({ length: LANES }, async () => { while (queue.length) { const t = queue.shift(); await one(t, chosen.indexOf(t)); } }));
 
 // ---- the table
 let bad = 0, checks = 0;

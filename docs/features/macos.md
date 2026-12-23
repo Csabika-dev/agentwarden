@@ -139,6 +139,11 @@ user of the Mac can change, and files of other users, are reported and left unch
 - **AI API key**: kept in your login Keychain as a generic password (service `AgentWarden`),
   written through Security.framework, so the key never appears on a command line. The data
   folder holds only the item's random account name. Sandboxes cannot reach the Keychain.
+  macOS gives a saved key without a question only to the very program that saved it. So only
+  `wardend` reads it, once, and keeps it in memory; the alert watcher gets it through a pipe that
+  only these two hold. **After an update macOS asks you in a window** whether the new `wardend` may read
+  it: choose **Always Allow**. Until then everything that needs no key works, and the pages say
+  what they wait for. If you choose Deny, or do not want to answer, save the key again under Settings.
 - **macOS log**: high and critical events go to Unified Logging through `syslog`. See them in
   Console, or with `log show --predicate 'process == "wardend"' --last 1h`.
 - **Connections view**: programs from libproc, TCP connections from `lsof` (part of macOS). No
@@ -226,4 +231,5 @@ layout and its length check, the daemon's LaunchAgent install and removal with a
 `launchctl`, the folder refusal list) are tested on every OS. On CI (`.github/workflows/test.yml`)
 the end-to-end tests run in a step of their own on `macos-latest`, one at a time and with their
 output (`cargo test -p warden-platform --lib macos:: -- --nocapture --test-threads=1`). The Keychain test writes to the real login Keychain and runs only with
-`WARDEN_TEST_KEYCHAIN=1`.
+`WARDEN_TEST_KEYCHAIN=1`. `tests/mac-key-e2e.mjs` does the same with the real programs and a Keychain of its own,
+on CI's Mac: save, replace and remove the key, restart, and the window after an update. Nobody answers that window there.

@@ -355,6 +355,17 @@ sandbox_note() {
   esac
 }
 
+# macOS: before it gives the saved AI key to a program that has changed, it asks the person in a
+# window. AgentWarden says so once it has waited for two seconds.
+key_note() {   # key_note yes|no: whether AgentWarden was started just now
+  local said
+  [ "$OS" = Darwin ] && [ -f "$DATA/secrets/anthropic.keychain" ] || return 0
+  [ "$1" = no ] || sleep 3
+  running || return 0
+  said=$(printf '%s' "$API_BODY" | json_pairs | awk -F '\t' '$1 == 1 && $2 == "api_key_problem" { print $3 }')
+  [ -z "$said" ] || { say ""; say "$said"; }
+}
+
 # ---- start at login
 
 # The file that starts this installation at login, if there is one. wardend writes the entries and
@@ -866,6 +877,7 @@ install() {
   fi
   show_dashboard
   sandbox_note
+  key_note $changed
   if [ ! -d "$BIN/agent/node_modules" ]; then
     say "The built-in agent (optional) needs Node.js 20 or newer and one npm package."
     say "  For it, run: (cd '$HERE/agent' && npm ci) and then setup again."

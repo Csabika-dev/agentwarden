@@ -2,6 +2,7 @@
 //! proxy and AI API gateway, keeps the audit log and serves the dashboard.
 mod agents;
 mod api;
+mod apikey;
 // Windows: Setup.ps1 handles start at login; the module's tests still run there.
 #[cfg(any(not(windows), test))]
 // macOS uses only its LaunchAgent part, Linux only the systemd/XDG part.
@@ -222,11 +223,14 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
     // The analyzer's stdin is a pipe that only this process holds. If wardend exits for
     // any reason (even when it is killed), the OS closes the pipe and the analyzer stops,
     // so a leftover analyzer never attaches to a later daemon and duplicates its alerts.
-    std::process::Command::new(exe)
+    let watcher = std::process::Command::new(exe)
         .args(["--daemon", &format!("http://127.0.0.1:{port}"), "--data", &data.display().to_string(), "--exit-with-parent"])
         .stdin(std::process::Stdio::piped())
         .spawn()
-        .ok()
+        .ok()?;
+    #[cfg(target_os = "macos")]
+    let watcher = apikey::tell_watcher(data, watcher);
+    Some(watcher)
 }
 
 /// Ctrl+C or, on Linux and macOS, SIGTERM: what setup.sh, systemd and launchd stop it with.

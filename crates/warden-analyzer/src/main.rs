@@ -6,6 +6,9 @@
 //! alerts back to the daemon and, if configured, pauses or terminates sandboxes.
 //! Without an API key it keeps working in rule-only mode.
 //!
+//! It reads the key from the user's store itself, except on macOS: there only wardend may read it
+//! without a question of macOS's, and tells it through the pipe that is this program's stdin.
+//!
 //! It authenticates to the daemon with the token in <data>/secrets/analyzer.token
 //! and remembers the last event seq it processed in <data>/analyzer.state, so a
 //! restart or a dropped stream is caught up from the audit log, not lost.
@@ -71,6 +74,8 @@ struct Shared {
     /// judged with the built-in alert_only default instead of the user's mode.
     cfg_loaded: watch::Sender<bool>,
     data_dir: PathBuf,
+    /// macOS: the key as wardend last told it.
+    told: Option<watch::Receiver<Option<String>>>,
 }
 
 impl Shared {
@@ -186,6 +191,24 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(Args { daemon, data: data.unwrap_or_else(default_data_dir), exit_with_parent })
 }
 
+/// Reads what wardend sends until the pipe ends. Anything that is not a line about the key means
+/// nothing, however long it is.
+fn follow_parent(mut pipe: impl std::io::Read, told: impl Fn(Option<String>)) {
+    let (mut chunk, mut line) = ([0u8; 64], Vec::new());
+    while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+        for &b in &chunk[..n] {
+            if b == b'\n' {
+                if let Some(key) = warden_secrets::from_key_line(&line) {
+                    told(key);
+                }
+                line.clear();
+            } else if line.len() <= warden_secrets::KEY_LINE_MAX {
+                line.push(b); // one more than fits marks the line as too long
+            }
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -196,13 +219,14 @@ async fn main() {
             std::process::exit(if msg.starts_with("usage") || msg.starts_with("warden-analyzer ") { 0 } else { 2 });
         }
     };
+    let (tell, told) = watch::channel(None);
     if args.exit_with_parent {
         // Started by wardend: stdin is a pipe only wardend holds. End of input means
         // wardend is gone, so stop instead of attaching to some later daemon.
-        std::thread::spawn(|| {
-            let mut sink = [0u8; 64];
-            let mut stdin = std::io::stdin();
-            while matches!(std::io::Read::read(&mut stdin, &mut sink), Ok(n) if n > 0) {}
+        std::thread::spawn(move || {
+            follow_parent(std::io::stdin(), |key| {
+                tell.send_replace(key);
+            });
             eprintln!("warden-analyzer: AgentWarden daemon exited; stopping");
             std::process::exit(0);
         });
@@ -227,6 +251,7 @@ async fn main() {
         rearm_tx,
         cfg_loaded: watch::channel(false).0,
         data_dir: args.data,
+        told: (cfg!(target_os = "macos") && args.exit_with_parent).then_some(told),
     });
     log!("v{} starting; daemon {}, data dir {}", env!("CARGO_PKG_VERSION"), args.daemon, sh.data_dir.display());
     refresh_key(&sh).await;
@@ -240,6 +265,14 @@ async fn main() {
     );
     let mut cfg_rx = sh.cfg_loaded.subscribe();
     tokio::spawn(control_loop(sh.clone()));
+    if let Some(mut told) = sh.told.clone() {
+        let sh = sh.clone();
+        tokio::spawn(async move {
+            while told.changed().await.is_ok() {
+                refresh_key(&sh).await;
+            }
+        });
+    }
 
     let state_file = state_path(&sh.data_dir);
     let mut processed = load_state(&state_file);
@@ -708,8 +741,12 @@ async fn post(sh: &Shared, a: Alert) {
 }
 
 async fn refresh_key(sh: &Shared) {
-    let dir = sh.data_dir.clone();
-    let key = tokio::task::spawn_blocking(move || warden_secrets::load_api_key(&dir)).await.ok().flatten();
+    let key = if let Some(told) = &sh.told {
+        told.borrow().clone()
+    } else {
+        let dir = sh.data_dir.clone();
+        tokio::task::spawn_blocking(move || warden_secrets::load_api_key(&dir)).await.ok().flatten()
+    };
     let has = key.is_some();
     if sh.ai.set_key(key) {
         log!("{}", if has { "API key is now available" } else { "API key removed; rule-only mode" });
@@ -763,6 +800,16 @@ mod tests {
 
     fn args(v: &[&str]) -> Result<Args, String> {
         parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    /// The key comes in a line of one form; whatever else is in the pipe is left alone.
+    #[test]
+    fn only_a_line_about_the_key_counts() {
+        let long = format!("api-key {}\n", "x".repeat(5000));
+        let text = format!("hello\n{}{long}api-key a b\n{}\n{}api-key sk-without-an-end", warden_secrets::key_line(Some("sk-one")), "api-key", warden_secrets::key_line(Some("sk-two")));
+        let told = Mutex::new(vec![]);
+        follow_parent(text.as_bytes(), |k| told.lock().unwrap().push(k));
+        assert_eq!(*told.lock().unwrap(), [Some("sk-one".to_string()), None, Some("sk-two".to_string())]);
     }
 
     #[test]
