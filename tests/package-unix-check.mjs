@@ -169,7 +169,8 @@ try {
   const sdk = run(process.execPath, ['--input-type=module', '-e', "const m = await import('@anthropic-ai/sdk'); console.log(typeof m.default)"], { cwd: path.join(bin, 'agent') });
   check(sdk.out.trim() === 'function', "the built-in agent's npm package is installed and loads", sdk.out);
 
-  if (!/^Sandboxes: this system can run them/m.test(first.out)) {
+  // (Only Linux can have that switched off, so only there setup says a word about it.)
+  if (!mac && !/^Sandboxes: this system can run them/m.test(first.out)) {
     const said = first.out.split('\n').filter(l => l.startsWith('  ')).map(l => l.slice(2)).join('\n');
     console.log(`     this system cannot run sandboxes yet; setup says:\n${said.replace(/^/gm, '       ')}`);
     if (sudoFix) {
