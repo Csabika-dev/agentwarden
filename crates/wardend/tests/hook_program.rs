@@ -341,7 +341,7 @@ fn a_daemon_that_is_gone_is_not_asked() {
 }
 
 /// As a session starts, the person hears that AgentWarden is off, in the tools that show them a
-/// message then (docs/tool-facts). The others are told nothing, and none is held up.
+/// message then (docs/tool-facts). The others show none, so they get none. No session is held up.
 #[test]
 fn a_session_that_starts_while_agentwarden_is_off_is_told_so() {
     let (place, _listener) = Place::new("start");
@@ -362,7 +362,9 @@ fn a_session_that_starts_while_agentwarden_is_off_is_told_so() {
         assert_eq!(start(tool, "SessionStart", "compact"), "", "{tool}: this session has heard it");
     }
     for (tool, event) in [("copilot", "sessionStart"), ("cursor", "sessionStart"), ("antigravity", "SessionStart"), ("grok", "SessionStart")] {
-        assert_eq!(start(tool, event, "startup"), "", "{tool}");
+        // (An empty answer says nothing either, and Cursor may need one.)
+        let said = start(tool, event, "startup");
+        assert!(said.is_empty() || said == "{}", "{tool}: {said}");
     }
     assert_eq!(place.noted(), "", "no action went ahead unchecked");
 }
