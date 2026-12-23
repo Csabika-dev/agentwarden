@@ -167,6 +167,9 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   200 actions per session are kept. A copy is on record before the tool goes
   on; counters are saved within two seconds. Settings that cannot be read are
   kept as `guard.json.bad`, the standard settings apply, and the light says so.
+  A session whose `session.json` is missing or damaged is moved to
+  `guard\unreadable\<day>_<key>` (its file copies are still in it), said once on
+  the light and in the record, and removed after 30 days.
 - **Copies**: one per file and session, taken before the first change. Never
   copied: links, files that count as secrets (also behind a link), files over
   20 MB, anything beyond 500 MB per session, and folders *inside the project*
