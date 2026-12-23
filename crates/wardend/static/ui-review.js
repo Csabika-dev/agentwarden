@@ -142,7 +142,7 @@ function lately() {
   return [
     second ? numbers(i) : null,
     st.events.length ? h('ul', { class: 'aw-rv-log' }, st.events.map(e => h('li', { key: 'e-' + e.seq },
-      h('time', { datetime: e.ts, title: AW.fmtDateTime ? AW.fmtDateTime(e.ts) : null }, AW.fmtAgo ? AW.fmtAgo(e.ts) : e.ts), h('span', { class: AW.toneClass ? AW.toneClass(e) : '' }, e.summary))))
+      AW.when(e.ts, AW.fmtAgo), h('span', { class: AW.toneClass ? AW.toneClass(e) : '' }, e.summary))))
       : second ? null : h('p', { class: 'muted' }, 'Nothing yet. The next time you ask a protected AI tool for something, you see here what the local AI made of it.'),
   ];
 }

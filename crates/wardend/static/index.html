@@ -338,19 +338,19 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .rec-list > li { border-bottom: 1px solid var(--border); }
 .rec-list > li:last-child { border-bottom: 0; }
 .rec-list .day { padding: 6px 16px; background: var(--panel-2); color: var(--muted); font-size: 13px; font-weight: 600; }
-.rec-row { width: 100%; display: grid; grid-template-columns: 72px 18px minmax(0,1fr) auto 16px; gap: 10px; align-items: start; padding: 8px 12px 8px 16px; background: none; border: 0; text-align: left; cursor: pointer; }
+.rec-row { width: 100%; display: grid; grid-template-columns: 64px 18px minmax(0,1fr) auto 16px; gap: 10px; align-items: start; padding: 8px 12px 8px 16px; background: none; border: 0; text-align: left; cursor: pointer; }
 .rec-row:hover { background: var(--hover); }
 .rec-row:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-strong); border-radius: 0; outline-offset: -3px; }
-.rec-row .t { color: var(--faint); font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec-row .t { color: var(--faint); font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
 .rec-row .said { min-width: 0; line-height: 20px; overflow-wrap: anywhere; }
 .rec-row .said .tone-danger { font-weight: 400; }
 .rec-row .in { display: block; font-size: 13px; line-height: 18px; color: var(--muted); }
 .rec-row .marks { display: flex; gap: 4px; }
 .rec-row > svg.i { margin-top: 2px; color: var(--faint); transition: transform .15s; }
 .rec-row[aria-expanded="true"] > svg.i { transform: rotate(90deg); }
-.rec-more { padding: 2px 16px 14px 116px; } .rec-more p { margin: 0 0 6px; font-size: 13px; }
+.rec-more { padding: 2px 16px 14px 108px; } .rec-more p { margin: 0 0 6px; font-size: 13px; }
 /* the entries of a row that stands for several */
-.rec-each { padding: 0 0 10px 100px; } .ones { list-style: none; margin: 0; padding: 0; } .rec-each > .btn { margin: 6px 0 0 16px; }
+.rec-each { padding: 0 0 10px 92px; } .ones { list-style: none; margin: 0; padding: 0; } .rec-each > .btn { margin: 6px 0 0 16px; }
 .rec-each .rec-row { grid-template-columns: auto minmax(0,1fr) 16px; padding-top: 4px; padding-bottom: 4px; } .rec-each .said { font-size: 13px; }
 .rec-each .rec-more { padding: 2px 12px 10px 16px; }
 .cat { color: var(--muted); display: inline-flex; }
@@ -372,7 +372,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .tl-min > h4 { position: sticky; top: 0; background: var(--bg); padding: 6px 0; z-index: 1; font-variant-numeric: tabular-nums; }
 .tl-list { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--border); }
 .tl-item { position: relative; border-radius: var(--radius-sm); }
-.tl-item > .rec-row { padding: 4px 8px; border-radius: var(--radius-sm); } .tl-item > .rec-row .said { font-size: 13px; }
+.tl-item > .rec-row { grid-template-columns: 72px 18px minmax(0,1fr) auto 16px; padding: 4px 8px; border-radius: var(--radius-sm); } .tl-item > .rec-row .said { font-size: 13px; }
 .tl-item > .rec-more { padding-left: 108px; } .tl-item > .rec-each { padding-left: 92px; }
 .tl-item::before { content: ""; position: absolute; left: -20px; top: 12px; width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
 .tl-item.sev-dot-medium::before { background: var(--sev-medium); } .tl-item.sev-dot-high::before { background: var(--sev-high); } .tl-item.sev-dot-critical::before { background: var(--sev-critical); }
@@ -856,8 +856,31 @@ function fmtBytes(n) {
 }
 const fmtCost = n => { n = Number(n) || 0; return '$' + n.toFixed(n && n < 0.1 ? 4 : 2); }; // a request can cost less than a cent
 const fmtNum = n => (Number(n) || 0).toLocaleString();
-function fmtTime(ts) { const d = new Date(ts); return isNaN(d) ? '—' : d.toLocaleTimeString(); }
-function fmtDateTime(ts) { const d = new Date(ts); return isNaN(d) ? '—' : d.toLocaleString(); }
+// ---- Dates and times, the same on every page: today "1:26 PM" (or "13:26", as the browser's language has it), on another
+// day of this year "Dec 23, 1:26 PM", and older ones with the year. when() puts the full date and time on hover.
+const MONTH = { month: 'short', day: 'numeric' };
+const CLOCK = { hour: 'numeric', minute: '2-digit', hourCycle: /^h1/.test(new Intl.DateTimeFormat([], { hour: 'numeric' }).resolvedOptions().hourCycle) ? 'h12' : 'h23' };
+// The page is in English, so its months are too. A formatter is slow to make and quick to use: each is made once.
+const dated = o => { const f = new Intl.DateTimeFormat('en-US', o); return ts => { const d = new Date(ts); return isNaN(d) ? '—' : f.format(d).replace(/\s(?=[AP]M$)/, '\u00a0'); }; };
+const fmtTime = dated(CLOCK), fmtSeconds = dated({ ...CLOCK, second: '2-digit' }), fmtFull = dated({ weekday: 'short', ...MONTH, year: 'numeric', ...CLOCK, second: '2-digit' });
+const inYear = dated(MONTH), withYear = dated({ ...MONTH, year: 'numeric' });
+const fmtDate = ts => (new Date(ts).getFullYear() === new Date().getFullYear() ? inYear : withYear)(ts);
+/** Days from today: 0 today, 1 tomorrow, -1 yesterday. */
+const daysAway = ts => Math.round((new Date(ts).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+function fmtDateTime(ts) {
+  const n = daysAway(ts);
+  return isNaN(n) || n === 0 ? fmtTime(ts) : n === 1 ? `tomorrow at ${fmtTime(ts)}` : `${fmtDate(ts)}, ${fmtTime(ts)}`;
+}
+/** The same inside a sentence: "at 1:26 PM", "on Dec 21, 1:26 PM". */
+const fmtAt = ts => ({ 0: 'at ', 1: '' }[daysAway(ts)] ?? 'on ') + fmtDateTime(ts);
+/** The heading of a day in a list: "Today", "Yesterday", "Monday, Dec 21". */
+function fmtDay(ts) {
+  const n = daysAway(ts);
+  return isNaN(n) ? 'No date' : n === 0 ? 'Today' : n === -1 ? 'Yesterday' : `${weekday(ts)}, ${fmtDate(ts)}`;
+}
+const weekday = dated({ weekday: 'long' });
+/** A date or time in a text, with the full one on hover. words: how it is written there. */
+const when = (ts, words = fmtDateTime) => h('time', { datetime: ts, title: fmtFull(ts) }, words(ts));
 function fmtDur(ms) {
   if (ms == null || ms === '') return '—'; ms = Number(ms);
   if (!isFinite(ms)) return '—';
@@ -866,11 +889,13 @@ function fmtDur(ms) {
   const m = Math.floor(ms / 60000); return m + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
 }
 function fmtAgo(ts) {
-  const d = new Date(ts); if (isNaN(d)) return '—';
-  const s = Math.round((Date.now() - d) / 1000);
+  const s = Math.round((Date.now() - new Date(ts)) / 1000);
+  if (isNaN(s)) return '—';
   if (s < 5) return 'just now'; if (s < 60) return s + ' s ago'; if (s < 3600) return Math.round(s / 60) + ' min ago';
-  if (s < 86400) return Math.round(s / 3600) + ' h ago'; return d.toLocaleDateString();
+  if (s < 86400) return Math.round(s / 3600) + ' h ago'; return fmtDateTime(ts);
 }
+/** The same inside a sentence: "5 min ago", "on Dec 21, 1:26 PM". */
+const fmtWas = ts => { const s = fmtAgo(ts); return /ago$|now$/.test(s) ? s : 'on ' + s; };
 function base(p) { if (!p) return ''; const s = String(p); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return s.slice(i + 1) || s; }
 function trunc(s, n) { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 function qs(o) { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== '' && v != null) p.set(k, v); return p.toString(); }
@@ -1221,7 +1246,7 @@ function recordProblem() {
 /** Its size and the last check in words: "200,000 entries (189 MB), checked 2 minutes ago". */
 function recordFacts() {
   const r = recordState();
-  const ago = String(fmtAgo(r.checked)).replace(/^(\d+) (s|min|h) ago$/, (_, n, u) => `${n} ${{ s: 'second', min: 'minute', h: 'hour' }[u]}${n === '1' ? '' : 's'} ago`);
+  const ago = fmtWas(r.checked).replace(/^(\d+) (s|min|h) ago$/, (_, n, u) => `${n} ${{ s: 'second', min: 'minute', h: 'hour' }[u]}${n === '1' ? '' : 's'} ago`);
   return [recordSize(r), r.state === 'checking' ? 'being checked' : r.checked ? 'checked ' + ago : 'not checked yet'].filter(Boolean).join(', ');
 }
 const recordSize = r => (r.entries == null ? '' : `${fmtNum(r.entries)} ${r.entries === 1 ? 'entry' : 'entries'}${r.bytes ? ` (${fmtBytes(r.bytes)})` : ''}`);
@@ -1985,7 +2010,7 @@ VIEWS.overview = {
     const snaps = sb.snapshots || [];
     slot(el, 'snaps', card('Snapshots', 'camera', h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-snap', onclick: () => snapshot(sb) }, icon('camera'), 'Take snapshot'),
       snaps.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Label'), h('th', {}, 'Taken'), h('th', { class: 'num' }, 'Files'), h('th', { class: 'num' }, 'Size'), h('th', {}, h('span', { class: 'sr-only' }, 'Actions')))),
-        h('tbody', {}, snaps.slice().reverse().map(s => h('tr', {}, h('td', {}, s.label || h('span', { class: 'faint' }, 'Untitled')), h('td', { class: 'nowrap' }, fmtDateTime(s.created)), h('td', { class: 'num' }, fmtNum(s.files)), h('td', { class: 'num' }, fmtBytes(s.bytes)),
+        h('tbody', {}, snaps.slice().reverse().map(s => h('tr', {}, h('td', {}, s.label || h('span', { class: 'faint' }, 'Untitled')), h('td', { class: 'nowrap' }, when(s.created)), h('td', { class: 'num' }, fmtNum(s.files)), h('td', { class: 'num' }, fmtBytes(s.bytes)),
           h('td', {}, h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'restore-' + s.id, onclick: () => restore(sb, s) }, icon('restore'), 'Restore')))))))
         : h('p', { class: 'muted' }, 'No snapshots yet. A snapshot saves the workspace folder so you can roll back what the agent changed.')));
     // [feature A] bridged agents reach the proxy and gateway without the loopback exemption, and so does the built-in one
@@ -1996,7 +2021,7 @@ VIEWS.overview = {
     slot(el, 'tech', h('section', { class: 'card' }, fold('tech-' + sb.id, 'Technical details', h('dl', { class: 'kv' },
       h('dt', {}, 'ID'), h('dd', {}, h('code', {}, sb.id)),
       sb.pid ? [h('dt', {}, 'Process ID'), h('dd', {}, h('code', {}, String(sb.pid)))] : null,
-      sb.created ? [h('dt', {}, 'Created'), h('dd', {}, fmtDateTime(sb.created))] : null,
+      sb.created ? [h('dt', {}, 'Created'), h('dd', {}, when(sb.created))] : null,
       h('dt', {}, 'Identity'), h('dd', {}, sb.identity ? [h('code', {}, sb.identity.name), h('div', { class: 'faint mono' }, sb.identity.sid)] : '—'),
       loop))));
     // Cards added by feature scripts (static/ui-*.js) through AW.hooks.overviewCards; "at" names the place of some.
@@ -2096,11 +2121,11 @@ function factRow(e, facts, under) {
   const id = 'fact-' + e.seq, open = openFolds.has(id), more = open ? facts(e, details(e)).filter(f => f[1] != null && f[1] !== '') : [];
   return h('li', { key: id },
     h('button', { type: 'button', class: 'rec-row', 'data-fkey': id, 'aria-expanded': String(open), onclick: () => { if (open) openFolds.delete(id); else openFolds.add(id); updateMounted(); } },
-      h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)), catIcon(e.category),
+      h('span', { class: 't' }, when(e.ts)), catIcon(e.category),
       h('span', { class: 'said' }, h('span', { class: toneClass(e) }, describe(e)), under ? h('span', { class: 'in' }, under) : null),
       h('span', { class: 'marks' }, SEV_RANK[e.severity] > 0 ? sevBadge(e.severity) : null), // blocked or failed: the sentence says it
       icon('chevron')),
-    open ? h('div', { class: 'rec-more' }, h('dl', { class: 'kv' }, h('dt', {}, 'When'), h('dd', {}, fmtDateTime(e.ts)), more.map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]), h('dt', {}, 'Entry'), h('dd', {}, '#' + e.seq))) : null);
+    open ? h('div', { class: 'rec-more' }, h('dl', { class: 'kv' }, h('dt', {}, 'When'), h('dd', {}, fmtFull(e.ts)), more.map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]), h('dt', {}, 'Entry'), h('dd', {}, '#' + e.seq))) : null);
 }
 // Shown while there is no sandbox. Its steps are the steps of the wizard that the button opens.
 function welcome() {
@@ -2223,8 +2248,8 @@ VIEWS.processes = {
           p.cmdline ? h('span', { class: 'cmd', title: p.cmdline }, p.cmdline) : null),
         h('span', { role: 'cell', class: 'mono' }, String(p.pid)),
         h('span', { role: 'cell', class: 'mono faint c-ppid' }, p.ppid != null ? String(p.ppid) : '—'),
-        h('span', { role: 'cell', class: 'faint c-start', title: p.started ? fmtDateTime(p.started) : '' }, p.started ? fmtTime(p.started) : '—'),
-        h('span', { role: 'cell' }, h('span', { class: 'badge' + (on ? ' status-running' : failed(p) ? ' res-error' : ''), title: p.ended ? 'Ended ' + fmtDateTime(p.ended) : !on ? 'Stopped together with the sandbox' : '' }, state))));
+        h('span', { role: 'cell', class: 'faint c-start' }, p.started ? when(p.started) : '—'),
+        h('span', { role: 'cell' }, h('span', { class: 'badge' + (on ? ' status-running' : failed(p) ? ' res-error' : ''), title: p.ended ? 'Ended ' + fmtFull(p.ended) : !on ? 'Stopped together with the sandbox' : '' }, state))));
       (kids.get(p.pid) || []).sort(order).forEach(k => walk(k, depth + 1));
     };
     roots.sort(order).forEach(r => walk(r, 0));
@@ -2253,7 +2278,7 @@ VIEWS.terminal = {
     for (const e of c.term) {
       if (e.seq <= pre._last) continue;
       // stdout and stderr share one pipe (windows.rs), so lines carry no stream label.
-      frag.append(h('span', { class: 'ln' }, h('span', { class: 'ts' }, fmtTime(e.ts)), String(details(e).line ?? '')));
+      frag.append(h('span', { class: 'ln' }, h('span', { class: 'ts', title: fmtFull(e.ts) }, fmtSeconds(e.ts)), String(details(e).line ?? '')));
       pre._last = e.seq;
     }
     if (frag.childNodes.length) {
@@ -2308,7 +2333,7 @@ VIEWS.files = {
           icon(e.dir ? 'folder' : 'file'),
           e.dir ? h('button', { type: 'button', class: 'link', 'data-fkey': 'fe-' + i, onclick: () => browse(sb.id, (f.path ? f.path + '/' : '') + e.name) }, e.name) : h('span', { class: 'name' }, e.name),
           h('span', { class: 'faint size' }, e.dir ? '' : fmtBytes(e.size)),
-          h('span', { class: 'faint when' }, e.modified ? fmtDateTime(e.modified) : ''))))
+          h('span', { class: 'faint when' }, e.modified ? when(e.modified) : null))))
           : h('p', { class: 'muted', style: 'margin-top:8px' }, 'This folder is empty.'));
       }
     }
@@ -2317,7 +2342,7 @@ VIEWS.files = {
     slot(el, 'fact', c.files.length ? h('div', { class: 'table-wrap', style: 'max-height:640px;overflow:auto' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'What'), h('th', { style: 'width:70%' }, 'File'))),
       h('tbody', {}, c.files.slice(0, 400).map(e => h('tr', {},
-        h('td', { class: 'nowrap faint' }, fmtTime(e.ts)),
+        h('td', { class: 'nowrap faint' }, when(e.ts)),
         h('td', { class: 'nowrap' }, FILE_WORD[e.action] || String(e.action || '').replace('file.', '')),
         h('td', { class: 'mono wrap', title: e.action === 'file.rename' ? describe(e) : e.resource || '' }, e.action === 'file.rename' ? describe(e).replace(/^Renamed /, '') : inWorkspace(sb, e.resource || ''),
           e.permission === 'read' || details(e).by_agent === false ? [' ', h('span', { class: 'badge', title: 'The agent may only read this folder.' }, 'Not the agent')] : null,
@@ -2660,7 +2685,7 @@ VIEWS.alerts = {
     if (!sb) return;
     const an = S.status && S.status.analyzer;
     slot(el, 'health', card('Alert watcher', 'eye', null, an ? h('dl', { class: 'kv' },
-      h('dt', {}, 'State'), h('dd', {}, h('span', { class: an.online ? 'verify-ok' : 'verify-bad' }, an.online ? 'Running' : 'Not running'), an.last_seen ? h('span', { class: 'faint' }, ` · last seen ${fmtAgo(an.last_seen)}`) : null),
+      h('dt', {}, 'State'), h('dd', {}, h('span', { class: an.online ? 'verify-ok' : 'verify-bad' }, an.online ? 'Running' : 'Not running'), an.last_seen ? h('span', { class: 'faint' }, ' · last seen ', when(an.last_seen, fmtWas)) : null),
       h('dt', {}, 'Looks with'), h('dd', {}, an.ai_available ? 'Fixed rules and AI' : 'Fixed rules only'),
       an.ai_available ? [h('dt', {}, 'AI calls, last hour'), h('dd', {}, fmtNum(an.calls_last_hour))] : null,
       an.last_error ? [h('dt', {}, 'Last error'), h('dd', {}, h('span', { class: 'verify-bad' }, an.last_error))] : null)
@@ -2708,7 +2733,7 @@ function alertCard(a) {
     h('div', { class: 'strip sev-bg-' + sev }),
     h('div', { class: 'body' },
       h('div', { class: 'row' }, sevBadge(sev), d.ai ? h('span', { class: 'badge badge-ai', title: 'Found by AI analysis' }, 'AI') : null,
-        h('span', { class: 'title grow' }, String(d.title || 'Security alert')), h('span', { class: 'faint nowrap', style: 'font-size:12px', title: fmtDateTime(a.ts) }, fmtAgo(a.ts))),
+        h('span', { class: 'title grow' }, String(d.title || 'Security alert')), h('span', { class: 'faint nowrap', style: 'font-size:12px' }, when(a.ts, fmtAgo))),
       p.happened ? h('div', { class: 'expl' }, p.happened) : null,
       p.why ? h('div', { class: 'rec muted' }, p.why) : null,
       p.todo ? h('div', { class: 'rec' }, p.done ? null : h('b', {}, 'What to do: '), p.todo) : null,
@@ -2784,8 +2809,7 @@ VIEWS.timeline = {
     const groups = [];
     let cur = null;
     for (const e of t.events) {
-      const d = new Date(e.ts);
-      const key = isNaN(d) ? 'No date' : `${fmtDay(e.ts)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const key = `${fmtDay(e.ts)}, ${fmtTime(e.ts)}`;
       if (!cur || cur.key !== key) { cur = { key, items: [] }; groups.push(cur); }
       cur.items.push(e);
     }
@@ -2793,7 +2817,7 @@ VIEWS.timeline = {
     const left = t.older && groups.length > 1 ? groups.shift().items.length : 0;
     const self = e => !!t.alert && e.seq === t.alert.seq, marked = e => self(e) || t.evidence.has(e.seq);
     let firstHl = null;
-    const on = { open: t.open, changed: () => { t.version++; updateMounted(); }, under: e => (marked(e) ? `Entry #${e.seq}, ${self(e) ? 'the alert itself' : 'led to the alert'}` : '') };
+    const on = { time: fmtSeconds, open: t.open, changed: () => { t.version++; updateMounted(); }, under: e => (marked(e) ? `Entry #${e.seq}, ${self(e) ? 'the alert itself' : 'led to the alert'}` : '') };
     // For an alert only what lies around its evidence is loaded: nothing can be counted there, so every entry has its row.
     const nodes = groups.map(g => h('section', { class: 'tl-min' }, h('h4', {}, g.key, h('span', { class: 'faint', style: 'font-weight:400' }, ` · ${g.items.length} ${g.items.length === 1 ? 'entry' : 'entries'}`)),
       h('ol', { class: 'tl-list' }, joinRepeats(g.items, { joins: e => !t.alert && ordinary(e), cut: t.older && !left && g.items[0] }).map(r => {
@@ -2920,7 +2944,7 @@ function howOften(r) {
   const [from, to] = [r[0].ts, r[r.length - 1].ts].sort().map(fmtTime);
   return [`${r.atLeast ? 'at least ' : ''}${fmtNum(r.length)} times`, from === to ? '' : `${from} to ${to}`];
 }
-/** One row of a list of entries. on: { open: what is open in this list, changed: draws the list again, under: (entry) => a second line }. */
+/** One row of a list of entries. on: { open: what is open in this list, changed: draws the list again, under: (entry) => a second line, time: how the time is written }. */
 function entryRow(r, on) {
   const { open, changed } = on, a = r[0], z = r[r.length - 1], many = r.length > 1, first = a.seq < z.seq ? a : z, [times, span] = many ? howOften(r) : [];
   const shown = many ? shownOf(r, open) : Number(open.has(a.seq));
@@ -2936,7 +2960,7 @@ function entryRow(r, on) {
   const under = [span, on.under && on.under(a)].filter(Boolean).join(', ');
   return h('li', { key: id },
     h('button', { type: 'button', class: 'rec-row', 'data-fkey': id, 'aria-expanded': String(!!shown), onclick: toggle },
-      h('span', { class: 't', title: fmtDateTime(a.ts) }, fmtTime(a.ts)),
+      h('span', { class: 't' }, when(a.ts, on.time || fmtTime)),
       catIcon(a.category),
       h('span', { class: 'said' }, h('span', { class: toneClass(a) }, many && IN_ALL[a.action] ? IN_ALL[a.action](r) : describe(a)), under ? h('span', { class: 'in' }, under) : null),
       h('span', { class: 'marks' }, many ? h('span', { class: 'badge' }, times) : null,
@@ -2945,7 +2969,7 @@ function entryRow(r, on) {
     !shown ? null : !many ? entryMore(a) : h('div', { class: 'rec-each' },
       h('ul', { class: 'ones' }, r.slice(0, shown).map(e => h('li', { key: 'one-' + e.seq },
         h('button', { type: 'button', class: 'rec-row', 'data-fkey': 'one-' + e.seq, 'aria-expanded': String(open.has(e.seq)), onclick: () => one(e) },
-          h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
+          h('span', { class: 't' }, when(e.ts, fmtSeconds)),
           h('span', { class: 'said' }, IN_ALL[e.action] ? describe(e) : 'Entry #' + e.seq),
           icon('chevron')),
         open.has(e.seq) ? entryMore(e) : null))),
@@ -2953,7 +2977,7 @@ function entryRow(r, on) {
 }
 /** The entry as it was recorded. */
 const entryMore = e => h('div', { class: 'rec-more' },
-  h('p', { class: 'muted' }, `Entry #${e.seq}, ${fmtDateTime(e.ts)}. Kind: ${KIND_NAME[e.category] || e.category || 'other'}.`),
+  h('p', { class: 'muted' }, `Entry #${e.seq}, ${fmtFull(e.ts)}. Kind: ${KIND_NAME[e.category] || e.category || 'other'}.`),
   h('pre', { class: 'json', tabindex: '0' }, JSON.stringify(e, null, 2)));
 /** A list of entries, with a heading for each day. */
 function entryList(label, rows, on) {
@@ -3026,10 +3050,6 @@ const recordView = tab => ({
 VIEWS.record = recordView(false);
 VIEWS.audit = recordView(true);
 PAGES.push({ id: 'record', label: 'Activity', icon: 'activity', main: false, order: 1 });
-function fmtDay(ts) {
-  const d = new Date(ts), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
-  return isNaN(d) ? 'No date' : days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-}
 /** Is the record unchanged? With the buttons to check it and to take it along: all of it, or the part of one sandbox. */
 function recordCheck() {
   const r = recordState(), wrong = recordProblem(), only = S.record.only, busy = S.checking || r.state === 'checking';
@@ -3039,7 +3059,7 @@ function recordCheck() {
   return h('div', { class: 'callout rec-check' + (wrong ? ' bad' : r.state === 'unchanged' ? '' : ' plain') },
     h('div', { class: 'grow' }, h('strong', { class: cls }, icon(ic), ' ', says),
       wrong ? h('p', { class: 'rec-wrong' }, `${wrong.text} ${wrong.todo}`) : null,
-      r.state === 'unknown' ? null : h('p', {}, r.state === 'checking' ? `AgentWarden reads all ${recordSize(r)} once after every start, and goes on recording meanwhile.`
+      r.state === 'unknown' ? null : h('p', { title: r.checked ? 'Checked ' + fmtFull(r.checked) : null }, r.state === 'checking' ? `AgentWarden reads all ${recordSize(r)} once after every start, and goes on recording meanwhile.`
         : `${only ? 'The check reads the whole record, also of your AI tools and other sandboxes: ' + recordFacts() : capital(recordFacts())}.${wrong ? '' : ' If somebody changes an entry later, this check shows it.'}`),
       wrong && wrong.why ? fold('rec-why', 'Details', h('p', {}, wrong.why)) : null),
     h('div', { class: 'row' },
@@ -3168,8 +3188,8 @@ function aboutCard(st) {
   return card('About this installation', 'settings', null, h('dl', { class: 'kv' },
     line('AgentWarden', off ? h('span', { class: 'verify-bad' }, 'Not running') : 'Running', `, version ${st.version || 'unknown'}`),
     line('Live updates', off ? 'Stopped' : S.sse === 'live' ? 'On' : 'Connecting…'),
-    line('Alerts', an.online ? (an.ai_available ? 'On, with AI explanations' : 'On, with fixed rules only') : an.last_seen ? h('span', { class: 'verify-bad' }, 'Off. The part that watches sandboxes stopped ' + fmtAgo(an.last_seen)) : 'Off. The part that watches sandboxes is not running'),
-    line('Activity record', recordFacts(), h('div', { class: 'row', style: 'margin-top:4px' }, wrong ? h('span', { class: 'verify-bad' }, wrong.title) : recordState().state === 'unchanged' ? h('span', { class: 'verify-ok' }, 'Unchanged') : null,
+    line('Alerts', an.online ? (an.ai_available ? 'On, with AI explanations' : 'On, with fixed rules only') : an.last_seen ? h('span', { class: 'verify-bad' }, 'Off. The part that watches sandboxes stopped ', when(an.last_seen, fmtWas)) : 'Off. The part that watches sandboxes is not running'),
+    line('Activity record', h('span', { title: recordState().checked ? 'Checked ' + fmtFull(recordState().checked) : null }, recordFacts()), h('div', { class: 'row', style: 'margin-top:4px' }, wrong ? h('span', { class: 'verify-bad' }, wrong.title) : recordState().state === 'unchanged' ? h('span', { class: 'verify-ok' }, 'Unchanged') : null,
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-record', onclick: () => goPage('record') }, 'Open Activity')))),
   fold('about', 'Details', h('dl', { class: 'kv' },
     line('Operating system', { windows: 'Windows', macos: 'macOS', linux: 'Linux' }[st.os] || String(st.os || 'unknown')),
@@ -3216,13 +3236,13 @@ async function revoke(sb) {
   if (r) refreshSandboxes();
 }
 async function snapshot(sb) {
-  const label = await promptDialog({ title: `Take a snapshot of ${quoted(sb)}`, label: 'Label', value: 'Snapshot ' + new Date().toLocaleString(), confirm: 'Take snapshot', hint: 'Saves a copy of the workspace folder so you can restore it later.' });
+  const label = await promptDialog({ title: `Take a snapshot of ${quoted(sb)}`, label: 'Label', value: `Snapshot ${fmtDate(Date.now())}, ${fmtTime(Date.now())}`, confirm: 'Take snapshot', hint: 'Saves a copy of the workspace folder so you can restore it later.' });
   if (label == null) return;
   const r = await act('take a snapshot', () => api('POST', sbPath(sb, '/snapshot'), { label: label.trim() }), 'Snapshot saved');
   if (r) refreshSandboxes();
 }
 async function restore(sb, snap) {
-  if (!await confirmDialog({ title: `Restore ${quoted(sb)} to “${snap.label || snap.id}”?`, body: [`The workspace is replaced with the snapshot taken ${fmtDateTime(snap.created)}. Changes made since then are lost. Take a snapshot first if you may need them.`], confirm: 'Restore snapshot' })) return;
+  if (!await confirmDialog({ title: `Restore ${quoted(sb)} to “${snap.label || snap.id}”?`, body: [`The workspace is replaced with the snapshot taken ${fmtAt(snap.created)}. Changes made since then are lost. Take a snapshot first if you may need them.`], confirm: 'Restore snapshot' })) return;
   const r = await act('restore the snapshot', () => api('POST', sbPath(sb, '/restore'), { snapshot_id: snap.id }), 'Snapshot restored');
   if (r) { refreshSandboxes(); if (S.files[sb.id]) browse(sb.id, S.files[sb.id].path); }
 }
@@ -3439,7 +3459,9 @@ async function openNewSandbox(from) {
 // Feature scripts load after this one and extend the dashboard only through AW.
 const AW = window.AW = {
   S, $, h, api, act, toast, icon, card, slot, slotDiv, patch, openDialog, confirmDialog, promptDialog,
-  fmtBytes, fmtTime, fmtDateTime, fmtAgo, trunc, base, qs, sbById, sbName, describe, toneClass, details,
+  // when: a date or time with the full one on hover. The others give words: fmtAt and fmtWas are for the middle of a sentence.
+  when, fmtDateTime, fmtAt, fmtAgo, fmtWas, fmtTime, fmtSeconds, fmtDate, fmtFull,
+  fmtBytes, trunc, base, qs, sbById, sbName, describe, toneClass, details,
   goTab, selectSandbox, selected, refreshSandboxes, updateMounted, remount, renderChrome, renderApprovals,
   chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, loadAgents, quoteCmd, VIEWS, TABS,
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.

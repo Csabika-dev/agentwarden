@@ -302,6 +302,14 @@ async function look(state, page, { want = [], not = [] } = {}) {
     check(!errors.length, `${tag}: no script errors ${errors.join(' | ')}`);
     const raw = /.{0,60}(\[object |\bundefined\b|\bNaN\b).{0,30}/.exec(t);
     check(!raw, `${tag}: no raw data ${raw ? raw[0] : ''}`);
+    // Dates and times come from one place (AW.when and its relatives): none as 12/23/2026 or 2026-12-23T14:05, on hover neither.
+    const odd = await js(`(${() => {
+      const c = document.querySelector('#content');
+      const all = [...c.querySelectorAll('[title]')].map(x => x.title).concat([...c.querySelectorAll('pre')].reduce((t, p) => t.replace(p.innerText, ''), c.innerText)).join('\n');
+      const bad = [...c.querySelectorAll('time')].find(t => !/^\d{4}-\d\d-\d\dT/.test(t.dateTime) || !/^\w{3}, \w{3} \d{1,2}, \d{4}, \d{1,2}:\d\d:\d\d/.test(t.title));
+      return (/.{0,40}(\b\d{1,2}[/.]\d{1,2}[/.]\d{4}\b|\b\d{4}-\d\d-\d\d[T ]\d).{0,20}/.exec(all) || [])[0] || (bad ? `${bad.dateTime} "${bad.title}"` : '');
+    }})()`);
+    check(!odd, `${tag}: dates and times in one style ${odd}`);
     await shot(`${state}-${page}-${width}-${dark ? 'dark' : 'light'}`);
   }
 }
@@ -1317,9 +1325,9 @@ try {
     // of each; what was refused or asked about keeps a line of its own.
     const left = 300000 - Date.now() % 300000;
     if (left < 20000) await sleep(left + 200); // all of them in the same five minutes
-    await hook('claude-code', 'UserPromptSubmit', { session_id: 'again', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Run the tests until they pass' });
-    for (let i = 0; i < 6; i++) await toolDoes('again', 'Bash', { command: 'npm test' });
-    for (let i = 0; i < 5; i++) await hook('claude-code', 'PreToolUse', msg('again', 'Read', { file_path: path.join(home, '.ssh', 'id_rsa') }));
+    await hook('claude-code', 'UserPromptSubmit', { session_id: 'repeat', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Run the tests until they pass' });
+    for (let i = 0; i < 6; i++) await toolDoes('repeat', 'Bash', { command: 'npm test' });
+    for (let i = 0; i < 5; i++) await hook('claude-code', 'PreToolUse', msg('repeat', 'Read', { file_path: path.join(home, '.ssh', 'id_rsa') }));
     await openOne((((await api('GET', '/api/guard/sessions')).json || []).find(x => x.task === 'Run the tests until they pass') || {}).key, 'the session with the same step again and again');
     await js('document.querySelector("[data-fkey=gd-all-true]").click()');
     await sleep(200);
@@ -1385,6 +1393,29 @@ try {
       if (made) await api('DELETE', `/api/sandboxes/${made.id}`);
     }
     check(!errors.length, `forms: no script errors ${errors.join(' | ')}`);
+
+    // One style for dates and times, with the clock of the browser's language; the full date and time on hover.
+    console.log('\n== 3h. dates and times ==');
+    for (const [locale, noon, night, old, full] of [['en-US', '1:26 PM', '12:05 AM', 'Mar 5, 2025, 9:05 AM', 'Wed, Mar 5, 2025, 9:05:03 AM'], ['de-DE', '13:26', '00:05', 'Mar 5, 2025, 09:05', 'Wed, Mar 5, 2025, 09:05:03']]) {
+      await send('Emulation.setLocaleOverride', { locale });
+      await reload();
+      errors.length = 0;
+      const said = await js(`(${() => {
+        const at = (days, h, m) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, m, 3, 0); return d; }, old = new Date(2025, 2, 5, 9, 5, 3);
+        return { today: AW.fmtDateTime(at(0, 13, 26)), at: AW.fmtAt(at(0, 13, 26)), night: AW.fmtDateTime(at(0, 0, 5)), yesterday: AW.fmtDateTime(at(-1, 13, 26)), tomorrow: AW.fmtAt(at(1, 13, 26)),
+          old: AW.fmtDateTime(old), on: AW.fmtAt(old), was: AW.fmtWas(old), ago: AW.fmtWas(Date.now() - 300000), full: AW.when(old).title, day: AW.fmtDate(old), none: AW.fmtDateTime('') };
+      }})()`) || {};
+      const plain = Object.fromEntries(Object.entries(said).map(([k, v]) => [k, v.replace(/\u00a0/g, ' ')]));
+      const { yesterday, ...rest } = plain;
+      const want = { today: noon, at: 'at ' + noon, night, tomorrow: 'tomorrow at ' + noon, old, on: 'on ' + old, was: 'on ' + old, ago: '5 min ago', full, day: 'Mar 5, 2025', none: '—' };
+      check(JSON.stringify(rest) === JSON.stringify(want), `${locale}: dates and times read as one style (${JSON.stringify(rest)})`);
+      check(new RegExp(`^[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?, ${noon}$`).test(yesterday), `${locale}: another day has its date (${yesterday})`);
+      await goTo('record');
+      const rows = await js('[...document.querySelectorAll(".rec-row .t")].map(x => x.textContent.replace(/\\u00a0/g, " "))') || [];
+      check(rows.length > 5 && rows.every(t => (locale === 'de-DE' ? /^\d\d:\d\d$/ : /^\d{1,2}:\d\d [AP]M$/).test(t)), `${locale}: the times in Activity follow the browser's language (${rows[0]})`);
+      check(!errors.length, `${locale}: no script errors ${errors.join(' | ')}`);
+    }
+    await send('Emulation.setLocaleOverride', {});
     await reload();
   }
 

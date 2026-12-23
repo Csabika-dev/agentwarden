@@ -583,7 +583,7 @@
           h('dt', {}, 'Folders'), h('dd', {}, (rec.folders || []).length ? h('ul', { style: 'margin:0;padding-left:18px' }, rec.folders.map(f => h('li', {}, `${f.label} (${access(f.access).toLowerCase()})`))) : 'None, only its own workspace'),
           h('dt', {}, 'Websites'), h('dd', {}, (rec.allow || []).length ? rec.allow.map(domainLabel).join(', ') : 'None in advance'),
           h('dt', {}, 'Suggested by'), h('dd', {}, rec.source === 'ai' ? 'Claude, then checked by AgentWarden' : rec.source === 'rules' ? 'AgentWarden’s built-in rules' : 'You'),
-          rec.approved_at ? [h('dt', {}, 'Approved'), h('dd', {}, AW.fmtDateTime ? AW.fmtDateTime(rec.approved_at) : rec.approved_at)] : null,
+          rec.approved_at ? [h('dt', {}, 'Approved'), h('dd', {}, AW.when(rec.approved_at))] : null,
         ] : null),
       h('p', { class: 'faint', style: 'font-size:12.5px;margin-top:8px' }, 'Folders can be changed on the Files tab, websites on the Network tab and the spending limit on the API usage tab. Computer-use limits are fixed when the sandbox is created.'));
   });

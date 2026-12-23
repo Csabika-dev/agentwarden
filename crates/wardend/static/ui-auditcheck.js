@@ -6,7 +6,7 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, card, icon, confirmDialog, fmtAgo, fmtDateTime } = AW;
+const { h, api, act, card, icon, confirmDialog, when, fmtAt, fmtWas } = AW;
 const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
 
 let data = null;      // the last answer of GET /api/auditcheck
@@ -65,7 +65,7 @@ function result(v, known) {
   const [box, cls, word] = LOOK[v.state] || LOOK.unconfirmed;
   return h('div', { class: ('callout ' + box).trim(), role: 'status', style: 'overflow-wrap:anywhere' },
     word ? h('span', { class: cls, style: 'font-weight:600' }, word + ': ') : null, String(v.sentence || ''),
-    known ? h('div', { class: 'muted', style: 'margin-top:4px' }, `You said ${v.known ? `on ${fmtDateTime(v.known)} ` : ''}that you know about this. If that was not you, export the record and keep the file.`) : null);
+    known ? h('div', { class: 'muted', style: 'margin-top:4px' }, 'You said ', v.known ? [when(v.known, fmtAt), ' '] : null, 'that you know about this. If that was not you, export the record and keep the file.') : null);
 }
 
 const quote = s => '"' + String(s).replace(/"/g, '') + '"';
@@ -109,7 +109,7 @@ function cardEl() {
     if (checking) body.push(h('p', { class: 'muted', role: 'status' }, v ? 'Checking the record again…' : 'Checking the record…'));
     if (v) body.push(result(v, data.known));
     else if (!checking && !data.error) body.push(h('p', { class: 'muted' }, 'Not checked yet.'));
-    if (v && data.finished && !checking) body.push(h('p', { class: 'muted', style: 'font-size:13px;margin:6px 0 0', title: fmtDateTime(data.finished) }, `Checked ${fmtAgo(data.finished)}: ${count(v.records, 'entry', 'entries')}, ${count(v.matched, 'matching fingerprint', 'matching fingerprints')}.`));
+    if (v && data.finished && !checking) body.push(h('p', { class: 'muted', style: 'font-size:13px;margin:6px 0 0' }, 'Checked ', when(data.finished, fmtWas), `: ${count(v.records, 'entry', 'entries')}, ${count(v.matched, 'matching fingerprint', 'matching fingerprints')}.`));
   }
   body.push(h('div', { class: 'row', style: 'margin:12px 0 8px' },
     found && v.key ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'ac-known', onclick: () => iKnow(v) }, 'I know about this') : null,

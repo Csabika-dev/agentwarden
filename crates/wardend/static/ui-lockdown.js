@@ -46,11 +46,6 @@ const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
 const nameOf = id => { const sb = st && (st.sandboxes || []).find(s => s.id === id); return (sb && sb.name) || id; };
 const problems = () => ((st && st.steps) || []).filter(s => !s.ok);
 const lostKey = () => (st && st.lost ? `${st.lost.seq}@${st.lost.at}` : '');
-/** "09:39", with the day when it was not today. */
-function clock(ts) {
-  const d = new Date(ts), today = d.toDateString() === new Date().toDateString();
-  return isNaN(d) ? '' : today ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
 
 async function load() {
   if (AW.S.unauth || AW.S.online === false) return;
@@ -155,7 +150,7 @@ function banner() {
   if (st.on) {
     const refused = (st.refused && st.refused.actions) || 0;
     return bar('lock', [
-      said('Lockdown is on', st.since ? ` since ${clock(st.since)}` : null, '.'),
+      said('Lockdown is on', st.since ? [' since ', AW.when(st.since)] : null, '.'),
       ` ${meaning()}`, refused ? ` ${many(refused, 'action of an AI tool was', 'actions of AI tools were')} refused so far.` : null,
       st.found ? ' AgentWarden found a lockdown file when it started; its own records do not show that you started this lockdown.' : null,
       problems().length ? h('div', { class: 'tone-danger' }, problems().map(s => (s.sandbox ? nameOf(s.sandbox) + ': ' : '') + s.note).join(' ')) : null],
