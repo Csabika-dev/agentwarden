@@ -222,6 +222,17 @@ async fn a_task_that_calls_for_installs_still_asks_about_another_place() {
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
+        // A place the project's list named before the session is the person's own choice.
+        let list = LIST.replace("\"next\"", "\"lib\": \"github:acme/lib\", \"next\"");
+        write(&proj.join("package.json"), &list);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        task(&app, &proj, "own", "Install the packages you need for the table").await;
+        for (new, from) in [("\"zod\": \"^4\", \"next\"", ""), ("\"zod\": \"evil/zod\", \"next\"", "github.com/evil/zod")] {
+            let (p, text) = (proj.join("package.json"), list.replace("\"next\"", new));
+            tool_does(&app, "own", &proj, "Write", json!({ "file_path": p, "content": text }), || write(&p, &text)).await;
+            let q = asked(&app, &proj, "own", "npm install").await;
+            assert!(q.is_empty() == from.is_empty() && q.contains(from) && !q.contains("acme/lib"), "{level}: {new}: {q}");
+        }
     }
 }
 
