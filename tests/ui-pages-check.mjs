@@ -907,7 +907,8 @@ try {
   await look('trouble', 'connections', { not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
   // (Badges are drawn in capitals, which innerText repeats: the words are found in the text itself.)
   check(await js('document.querySelector("#content").textContent.includes("Flagged before it acted (1×)")'), 'the Connections page counts the flags, not questions');
-  for (const p of ['record', 'chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
+  await look('trouble', 'record', { want: ['in Page check agent', 'in shop'], not: ['in guard:', 'wants to You'] });
+  for (const p of ['chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
 
   // After its first moment a question takes the answer. What had the focus is gone then: it moves
   // to the next question or to the page's title, never to the top of the page.

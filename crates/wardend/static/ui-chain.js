@@ -123,13 +123,13 @@
     const where = (TOOLS[f.tool] || 'An AI tool') + (f.project ? ', project ' + AW.base(f.project) : ', your own settings');
     return h('div', { class: 'callout' + (f.ignored ? '' : f.severity === 'high' ? ' bad' : f.severity === 'medium' ? ' warn' : ''), key: f.id },
       h('div', { class: 'stack' },
-        h('div', { class: 'row' }, h('span', { class: 'badge sev ' + cls }, label),
+        h('div', { class: 'row', style: 'align-items:baseline' }, h('span', { class: 'badge sev ' + cls }, label),
           f.change ? h('span', { class: 'badge' }, f.change === 'new' ? 'New since the last check' : 'Changed since the last check') : null,
-          h('strong', {}, f.plain)),
+          h('strong', { style: 'flex:1 1 320px' }, f.plain)), // beside the badge where there is room, else below it
         h('div', { class: 'muted' }, f.why),
         h('div', {}, h('strong', {}, 'What you can do: '), f.do),
         f.excerpt ? h('pre', { class: 'json', 'aria-label': 'From the file' }, f.excerpt) : null,
-        h('div', { class: 'path' }, where + ' · ' + f.file),
+        h('div', { class: 'muted' }, where + ': ', h('span', { class: 'path' }, f.file)),
         f.ignored ? h('div', { class: 'muted' }, 'You ignored this ' + fmtAgo(f.ignored.ts) + ': ' + f.ignored.reason) : null,
         h('div', { class: 'row' },
           h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ch-show-' + f.id, onclick: () => showFile(f) }, icon('eye'), 'Show the file\'s text'),

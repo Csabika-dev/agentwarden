@@ -2881,9 +2881,16 @@ function recordCheck() {
       h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-report', ...link('report', 'agentwarden-report.txt'), title: 'Everything that happened, in plain language' }, icon('file'), 'Save a readable report'),
       h('a', { class: 'btn btn-sm', 'data-fkey': 'rec-export', ...link('', 'agentwarden-record.ndjson'), title: 'Every entry with its fingerprints, to keep or to check elsewhere' }, icon('download'), 'Export the record')));
 }
+/** Where an entry happened: the name of its sandbox, or the folder an AI tool worked in. Never an id, which says nothing to a person. */
+function recordPlace(e) {
+  const id = String(e.sandbox_id || '');
+  if (!id) return base(String(details(e).cwd || '').replace(/[\\/]+$/, ''));
+  if (id.startsWith('guard:')) return ''; // a session of an AI tool: its other entries name the folder
+  const sb = sbById(id) || ((S.status || {}).damaged_sandboxes || []).find(d => d.id === id);
+  return sb ? sb.name || 'a sandbox without a name' : S.sbLoaded ? 'a deleted sandbox' : '';
+}
 function recordRow(e) {
-  const open = S.record.open.has(e.seq), d = details(e);
-  const where = S.record.only ? '' : e.sandbox_id ? sbName(e.sandbox_id) : base(String(d.cwd || '').replace(/[\\/]+$/, ''));
+  const open = S.record.open.has(e.seq), where = S.record.only ? '' : recordPlace(e);
   return h('li', { key: 'rec-' + e.seq },
     h('button', { type: 'button', class: 'rec-row', 'data-fkey': 'rec-' + e.seq, 'aria-expanded': String(open), onclick: () => { if (open) S.record.open.delete(e.seq); else S.record.open.add(e.seq); S.record.version++; updateMounted(); } },
       h('span', { class: 't', title: fmtDateTime(e.ts) }, fmtTime(e.ts)),
