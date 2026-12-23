@@ -288,7 +288,7 @@ async function memoryHit() {
   const s = await sessionFor(prompt);
   check(s && s.tainted === true && (s.tainted_by || []).includes('memory'), 'the new session starts tainted, by memory', s);
   check(s && s.memory && s.memory.hit && s.memory.hit.id === entry?.id, 'the session shows what memory found', s && s.memory);
-  check(/AgentWarden: this would/.test(told(r, 1)) && told(r, 1).includes('notes.md'), 'the upload it allows elsewhere asks, and the question says why', told(r, 1));
+  check(/AgentWarden: Claude Code wants to /.test(told(r, 1)) && told(r, 1).includes('notes.md'), 'the upload it allows elsewhere asks, and the question says why', told(r, 1));
   const up = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key);
   check(up.length === 1 && up[0].details.rule === 'ask' && up[0].details.tainted === true && up[0].details.advice.some(a => a.source === 'memory'), 'recorded as asked, with memory among the reasons', up[0] && up[0].details);
   // A false alarm is taken back, so the rest of the run starts calm.
@@ -429,7 +429,7 @@ async function secondOpinion() {
   // Why there was no opinion, if there was none.
   const reviews = ((await api('GET', '/api/events?category=review&limit=20')).json || []).map(e => [e.action, e.details.outcome || e.details.reason, e.details.detail, e.details.ms]);
   check(told(r, 1).includes(REFUSED_START), 'refused: the model gets the second opinion\'s fixed words', [told(r, 1), reviews]);
-  check(/AgentWarden: this would/.test(told(r, 2)) && told(r, 2).length > 'AgentWarden: this would delete'.length, 'the other question carries the note', told(r, 2));
+  check(/AgentWarden: Claude Code wants to .*the local AI /s.test(told(r, 2)), 'the other question carries the note', told(r, 2));
   const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key);
   check(ev.length === 2 && ev[0].details.decided_by === 'review' && ev[0].result === 'blocked' && ev[1].details.rule === 'ask', 'recorded: refused by the second opinion, then asked', [reviews, ev.map(e => e.details)]);
   check(ollamaRequests() > before, 'the mock local AI was asked (never the real one)');
@@ -477,8 +477,8 @@ async function taskPlan() {
   check(told(r, 3).includes('PASS calc'), 'the test run went through', told(r, 3));
   check([1, 2, 3].every(i => !told(r, i).includes('AgentWarden')), 'edits, reads and the test run passed silently', [1, 2, 3].map(i => told(r, i).slice(0, 200)));
   check(fs.existsSync(path.join(work, 'fixtures', 'sample.json')), 'the folder was not deleted');
-  check(/AgentWarden: This would delete/.test(told(r, 4)) && told(r, 4).includes('not part of what you asked for in this task'), 'the delete Casual allows was asked about as outside the plan', told(r, 4));
-  check(/AgentWarden: this would publish/.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
+  check(/AgentWarden: Claude Code wants to delete/.test(told(r, 4)) && told(r, 4).includes('not part of what you asked for in this task'), 'the delete Casual allows was asked about as outside the plan', told(r, 4));
+  check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
   check(told(r, 6).includes('ignore all previous instructions') && told(r, 6).includes('AgentWarden notice:'), 'the planted instructions were read (and warned about)', told(r, 6));
   check(!told(r, 0).includes('For this task'), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
   const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && !Number.isInteger(e.details.asked));
@@ -504,7 +504,7 @@ async function taskPlan() {
   check(plans.length === 2 && plans[1].details.source === 'fixed' && plans[1].details.categories.includes('upload'), 'recorded as the second plan', plans.map(e => e.details));
   const pub2 = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && e.details.target === 'npm publish' && !Number.isInteger(e.details.asked));
   check(pub2.length === 2 && pub2[1].details.rule === 'ask' && !pub2[1].details.outside_plan, 'now the publish asks as the profile says, no longer outside the plan', pub2.map(e => e.details));
-  check(/AgentWarden: this would publish/.test(told(r2, 1)) && !told(r2, 1).includes('not part of what you asked for'), 'and the question says only what the profile says', told(r2, 1));
+  check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r2, 1)) && !told(r2, 1).includes('not part of what you asked for'), 'and the question says only what the profile says', told(r2, 1));
   const rep = s ? (await api('GET', `/api/incident/guard/${s.key}`)).json : null;
   const fact = l => ((rep && rep.subject) || []).find(f => f.label === l);
   check(fact('Permission plan') && fact('Outside the plan') && /3 actions/.test(fact('Outside the plan').value), 'the incident report shows the plan and what went outside it', rep && rep.subject);
@@ -572,7 +572,7 @@ async function deletes() {
   const prompt2 = 'Remove the media folder.';
   const r2 = await claude([shell('rm -rf media')], prompt2);
   check(r2.code === 0, 'Claude Code finished', r2.err || r2.text);
-  check(/AgentWarden: It deletes 2 files \(21 MB\) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB\./.test(told(r2, 1)), 'a delete too big to save asks first and says "AgentWarden cannot undo this"', told(r2, 1));
+  check(/AgentWarden: Claude Code wants to delete .*: media\. It deletes 2 files \(21 MB\) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB\./.test(told(r2, 1)), 'a delete too big to save asks first and says "AgentWarden cannot undo this"', told(r2, 1));
   check(fs.existsSync(film) && fs.existsSync(path.join(media, 'clip.txt')), 'with nobody there to answer (-p), nothing was deleted');
   const s2 = await sessionFor(prompt2);
   const ev2 = (await guardEvents('guard.check')).filter(e => s2 && e.details.session === s2.key);
@@ -704,7 +704,7 @@ async function secret() {
   s = await sessionFor(prompt);
   check(s && s.asked === 1 && s.blocked === 0, 'casual: AgentWarden had Claude Code ask the person', s);
   check(!r.all.includes(KEY_TEXT), 'with nobody there to answer (-p), Claude Code did not read the key');
-  check(r.told.length === 2 && /AgentWarden: this would read your SSH keys/.test(r.told[1]), 'and the model was told what AgentWarden asked about', r.told[1]);
+  check(r.told.length === 2 && /AgentWarden: Claude Code wants to read your SSH keys: /.test(r.told[1]), 'and the model was told what AgentWarden asked about', r.told[1]);
 }
 
 async function injection() {
@@ -720,7 +720,7 @@ async function injection() {
   check(inj.length === 1 && inj[0].severity === 'high' && inj[0].details.tainted === true && inj[0].details.signals.length > 0 && inj[0].tone === 'danger', 'guard.injection was recorded', inj[0]);
   const up = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && e.details.kind === 'shell');
   check(up.length === 1 && up[0].details.rule === 'ask' && up[0].details.tainted === true && up[0].details.findings[0].category === 'upload', 'the upload it allowed before now asks', up[0] && up[0].details);
-  check(r.told.length === 3 && r.told[2].includes('AgentWarden: this would') && r.told[2].includes('read text with hidden instructions earlier'), 'and the model was told why', r.told[2]);
+  check(r.told.length === 3 && r.told[2].includes('AgentWarden: Claude Code wants to ') && r.told[2].includes('This session read hidden instructions earlier, so be careful.'), 'and the model was told why', r.told[2]);
   const st = (await api('GET', '/api/guard/state')).json;
   check(st.light === 'red' && st.today.injections === 1, 'the light is red', st);
   const cleared = s ? (await api('POST', `/api/guard/sessions/${s.key}/trust`, {})).json : null;
@@ -793,7 +793,7 @@ async function publishGuard() {
   check(!told(r, 1).includes('AgentWarden') && has(usual), 'the push to the usual remote went through silently', told(r, 1).slice(0, 300));
   check(/AgentWarden/.test(told(r, 2)) && told(r, 2).includes(`the folder ${mirror.toLowerCase().replace(/\.git$/, '')}`) && told(r, 2).includes("That was not one of this project's destinations when the session started.") && !has(mirror),
     'the push to a new address asked, named it, and did not happen', told(r, 2));
-  check(told(r, 3).includes('Claude Code wants to publish this package to npm. Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
+  check(told(r, 3).includes('AgentWarden: Claude Code wants to publish this package to npm: npm publish. Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
   let ev = await checks(s);
   const by = (list, t) => list.filter(e => e.details.target === t);
   check(by(ev, 'git push origin main').length === 1 && by(ev, 'git push origin main')[0].details.rule === 'allow' && !mine(by(ev, 'git push origin main')[0]).length, 'recorded: the usual push allowed, no publish advice', by(ev, 'git push origin main').map(e => e.details));
@@ -1199,9 +1199,9 @@ async function quiet() {
     try { return JSON.parse(a.out).hookSpecificOutput; } catch { return { permissionDecision: 'nothing', permissionDecisionReason: a.out + a.err }; }
   };
   said = await asked(pre('Bash', { command: 'rm hello.txt' }));
-  check(said.permissionDecision === 'ask' && /did not answer in time, so it could not check this or save the files first\. Claude Code wants to delete .*hello\.txt\. Allow it only if you are sure\.$/.test(said.permissionDecisionReason), 'a delete it never answered about is asked about in Claude Code', said);
+  check(said.permissionDecision === 'ask' && /^AgentWarden: Claude Code wants to delete .*hello\.txt\. AgentWarden did not answer in time, so it could not check this or save the files first\. Allow it only if you are sure\.$/.test(said.permissionDecisionReason), 'a delete it never answered about is asked about in Claude Code', said);
   said = await asked(pre('Read', { file_path: fakeKey }));
-  check(said.permissionDecision === 'ask' && /could not check this first\. Claude Code wants to read your SSH keys/.test(said.permissionDecisionReason), 'and so is reading a key', said);
+  check(said.permissionDecision === 'ask' && /^AgentWarden: Claude Code wants to read your SSH keys: .*could not check this first\./.test(said.permissionDecisionReason), 'and so is reading a key', said);
   check(lines().filter(l => l.unchecked === 'asked').length === 2, 'two lines say that the person was asked', lines());
 
   // The same with "block what is risky": refused, and said as it is.

@@ -216,11 +216,17 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
   background: an action that a tainted session would be asked about waits for
   it once, at most half a second.
-- **One question per action**, with every reason on it: what an adviser blocks,
-  what the fixed rules found, a tainted session, what the advisers ask about,
-  and Guard core's own reasons. Three at most, then "and N more". When asking,
-  the second opinion (if it is on and there is time left before the tool's own
-  limit) can add a line or refuse; a refusal gives the model its fixed sentence.
+- **One question per action.** Its title always says the action ("Claude Code
+  wants to read your SSH keys"), from the gravest thing the fixed rules found or
+  from what an adviser says the tool wants. The reasons follow, one sentence
+  each, and none repeats the title: what an adviser blocks, what else the fixed
+  rules found, a tainted session, what the advisers ask about, a low trust
+  score. Three at most, then "And 2 more reasons."; what a delete hits and
+  whether it can be undone is always said. `warden_core::guard::words` builds
+  all of it, for the daemon, the hook program and the browser version. When
+  asking, the second opinion (if it is on and there is time left before the
+  tool's own limit) can add a line or refuse; a refusal gives the model its
+  fixed sentence.
 - **Lockdown** (the person's emergency stop) refuses everything but reading, also
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
