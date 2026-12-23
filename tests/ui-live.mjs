@@ -31,7 +31,7 @@ http.createServer((q, s) => {
     const page = pathname === '/' && r.statusCode === 200;
     const h = { ...r.headers };
     if (page) { delete h['content-length']; delete h['content-encoding']; }
-    s.writeHead(r.statusCode, h);
+    s.writeHead(r.statusCode, h); s.flushHeaders();
     if (page) { r.resume(); s.end(fs.readFileSync(path.join(STATIC, 'index.html'))); } else r.pipe(s);
   });
   up.on('error', () => { if (!s.headersSent) s.writeHead(502); s.end(); });
