@@ -160,7 +160,9 @@ try {
     check(tools.filter(t => t !== 'codex').every(t => rowOf(t).hook === 'in_place' && rowOf(t).message === 'ok'), `${profile}: each protected tool's own message format got the right answers`, r.tools);
     // Codex runs no hook its person has not approved, which nobody did in this scratch home.
     check(rowOf('codex').hook === 'problem' && r.tone === 'warning' && r.detail.includes('Look at Codex in the list'), `${profile}: a tool that may not ask is said: "${rowOf('codex').plain}"`, [r.tone, r.detail]);
-    const evs = (await events(since)).filter(e => e.category !== 'guard' || e.action !== 'guard.config');
+    // Started from an AI tool, this script is that tool's program: its own requests to AgentWarden
+    // are then recorded as connections to AgentWarden's port. They say nothing about the check.
+    const evs = (await events(since)).filter(e => (e.category !== 'guard' || e.action !== 'guard.config') && !(e.category === 'netwatch' && [(e.details || {}).flag, e.resource].includes('own_port')));
     const odd = evs.filter(e => e.category !== 'lab' && !(e.details || {}).lab);
     check(evs.length > 20 && !odd.length, `${profile}: all ${evs.length} audit records of the run say it was a test`, odd.map(e => [e.action, e.details]));
     check(r.checks.filter(c => c.seq).every(c => evs.some(e => e.seq === c.seq && e.details.lab === true)), `${profile}: each result names its audit record`);
@@ -254,13 +256,23 @@ try {
   }
 
   console.log('\n== 6. no way through ==');
+  // The small file that leads the hook program to this daemon is wrong: the daemon puts it right
+  // again within seconds. Not when it leads to another AgentWarden that runs from the same folder;
+  // here something answers there that is none.
   const link = path.join(bin, 'warden-guard.json'), linked = fs.readFileSync(link, 'utf8');
+  const leadsTo = () => { try { return JSON.parse(fs.readFileSync(link, 'utf8')).port; } catch { return 0; /* being written */ } };
+  fs.writeFileSync(link, linked.replace(String(PORT), '9'));
+  for (let i = 0; i < 100 && leadsTo() !== PORT; i++) await sleep(100);
+  check(leadsTo() === PORT, 'a small file with a wrong port is put right while the daemon runs');
+  const deaf = net.createServer(s => { s.on('error', () => {}); s.destroy(); });
+  await new Promise(ok => deaf.listen(0, '127.0.0.1', ok));
   const going = run();
   await sleep(150);
-  fs.writeFileSync(link, linked.replace(String(PORT), '9'));
+  fs.writeFileSync(link, JSON.stringify({ ...JSON.parse(linked), data: path.join(scratch, 'other-data'), port: deaf.address().port }));
   r = await going;
   fs.writeFileSync(link, linked);
-  check(r.tone === 'danger' && /did not answer/.test(r.headline) && r.checks.some(x => x.verdict === 'not_tried'), `the hook program cannot reach the daemon: "${r.headline}" ${r.detail}`, notOk(r));
+  deaf.close();
+  check(r.tone === 'danger' && r.headline === 'AgentWarden did not answer, so your AI tools\' actions may not be checked.' && r.checks.some(x => x.verdict === 'not_tried'), `the hook program cannot reach the daemon: "${r.headline}" ${r.detail}`, notOk(r));
   fs.renameSync(GUARD, GUARD + '.gone');
   const gone = await api('POST', '/api/testlab/guard', {});
   fs.renameSync(GUARD + '.gone', GUARD);
