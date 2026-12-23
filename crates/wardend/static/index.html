@@ -1642,15 +1642,18 @@ const deciding = new Set();
 async function decide(a, allow, remember) {
   if (deciding.has(a.id)) return;
   deciding.add(a.id);
-  const net = isNetAsk(a), who = askWho(a), wish = trunc(askWish(a), 120);
+  const net = isNetAsk(a), who = askWho(a), kept = 'AgentWarden will remember this choice.';
   const ok = await act(net ? (allow ? 'allow the connection' : 'block the connection') : 'send your answer', () => api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow, remember }));
   deciding.delete(a.id);
   if (!ok) return pollApprovals();
-  const until = { task: ', until this task ends', session: ', in this session' }[a.scope] || '';
-  const said = net
-    ? (remember ? `${askSite(a)} is now on the list of ${allow ? 'allowed' : 'blocked'} sites of ${sbName(a.sandbox_id)}.` : allow ? `${sbName(a.sandbox_id)} may connect to ${askSite(a)} this time.` : `${sbName(a.sandbox_id)} was not connected to ${askSite(a)}.`)
-    : (allow ? `${who} may now ${wish || 'go on'}${until}.` : `${who} was told no.`) + (remember ? ' AgentWarden will remember this choice.' : '');
-  toast('ok', allow ? 'Allowed' : 'Blocked', said);
+  const done = allow ? 'Allowed' : 'Blocked';
+  if (net) {
+    toast('ok', done, remember ? `${askSite(a)} is now on the list of ${allow ? 'allowed' : 'blocked'} sites of ${sbName(a.sandbox_id)}.` : allow ? `${sbName(a.sandbox_id)} may connect to ${askSite(a)} this time.` : `${sbName(a.sandbox_id)} was not connected to ${askSite(a)}.`);
+  } else {
+    // The title stands as it is, after a colon: one says what the tool wants ("read your SSH keys"), another is a whole sentence.
+    const holds = { task: 'until this task ends', session: 'in this session' }[a.scope] || 'once';
+    toast('ok', a.title ? `${done}: ${trunc(String(a.title).trim(), 160)}` : done, allow ? (remember ? kept : `${who} may do this ${holds}.`) : `${who} was told no.${remember ? ' ' + kept : ''}`);
+  }
   S.approvals = S.approvals.filter(x => x.id !== a.id);
   renderApprovals(); renderPills(); renderTitle();
   if (remember) refreshSandboxes();

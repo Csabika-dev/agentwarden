@@ -852,6 +852,21 @@ try {
     await sleep(200);
     check(await js('document.activeElement !== document.body && !!document.activeElement.closest("#approvals, #content")'), 'after the answer the focus is on the next question or on the page');
   }
+  // The note about an answer repeats the question's own title, after a colon.
+  await hook('codex', 'SessionStart', { session_id: 'cx2', cwd: lab, hook_event_name: 'SessionStart', source: 'startup' });
+  const asked2 = (await hook('codex', 'PreToolUse', { session_id: 'cx2', cwd: lab, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: UPLOAD.replace('drop', 'drop2') }, turn_id: 't2' }));
+  keepAsking(asked2);
+  let last = null;
+  for (let i = 0; i < 40 && !last; i++) { last = ((await api('GET', '/api/approvals')).json || []).find(a => a.kind === 'guard' && a.detail.includes('drop2')); if (!last) await sleep(150); }
+  if (check(!!last, 'another question of the protected tool waits')) {
+    const no = `[...document.querySelectorAll('[data-aid="${last.id}"] button')].find(x => x.textContent.trim() === 'Block')`;
+    await until(`!!${no}`, 'the second question of the protected tool');
+    await sleep(900);
+    await js(`document.querySelector('#toasts').replaceChildren(), ${no}.click()`);
+    await until('!!document.querySelector("#toasts .toast")', 'the note about the answer');
+    const note = await js('(t => [t.querySelector("strong").textContent, t.querySelector(".msg").textContent])(document.querySelector("#toasts .toast"))') || [];
+    check(note[0] === 'Blocked: ' + last.title && note[1] === 'Codex was told no.', `the note says what was answered (${note.join(' | ')})`);
+  }
 
   // One session at a time, as a person opens them from the list. Who decided, in plain words.
   const sessions = (await api('GET', '/api/guard/sessions')).json || [];
