@@ -434,13 +434,13 @@ impl Watch {
         // What the person should know while the page still shows a list: plain sentences.
         let mut problems: Vec<String> = s.problems.iter().map(|p| format!("Part of this computer's list of connections could not be read ({p}). Some connections are not seen.")).collect();
         if let Some(e) = &s.settings_error {
-            problems.push(format!("Guard mode's settings could not be read ({e}). AgentWarden keeps using the last settings it could read."));
+            problems.push(format!("The protection settings could not be read ({e}). AgentWarden keeps using the last settings it could read."));
         }
         if let Some(e) = &s.save_error {
             problems.push(format!("This list could not be saved ({e}). What is new in it would be lost if AgentWarden stopped now."));
         }
         if s.events_waiting > 0 {
-            problems.push(format!("{} flagged connections are listed below but not yet in the audit log, which takes at most {MAX_EVENTS_PER_HOUR} of one kind per hour.", s.events_waiting));
+            problems.push(format!("{} flagged connections are listed below but not yet in the activity record, which takes at most {MAX_EVENTS_PER_HOUR} of one kind per hour.", s.events_waiting));
         }
         json!({
             "watching": s.watching && overdue.is_none(), "last_look": s.last_look, "why_not": why_not, "every_s": every.as_secs(), "problems": problems,
@@ -677,7 +677,7 @@ mod tests {
         let w = Watch::load(&damaged);
         assert!(w.status()["guard_settings_error"].is_string());
         let problems = w.agents(&damaged)["problems"].to_string();
-        assert!(problems.contains("Guard mode's settings could not be read"), "{problems}");
+        assert!(problems.contains("The protection settings could not be read"), "{problems}");
         crate::guard::set_config_for_test(&damaged, serde_json::from_str(r#"{"profile":"strict"}"#).unwrap());
         w.look(&damaged);
         assert!(w.status()["guard_settings_error"].is_null() && !w.agents(&damaged)["problems"].to_string().contains("settings"));

@@ -161,6 +161,10 @@ fn plain_name(f: &str) -> bool {
     !f.starts_with('-') && f.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) && f.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
+/// A line that goes to more places than this, or installs more often, is nobody's usual work,
+/// and each of them would be looked at on disk.
+const MAX_PLACES: usize = 20;
+
 /// Where a line works (see [`places`]).
 #[derive(Debug, PartialEq)]
 pub struct Places {
@@ -178,6 +182,9 @@ pub fn places(tool: &str, line: &str, cwd: &Path) -> Option<Places> {
     let (mut dirs, mut fetches) = (vec![cwd.to_path_buf()], vec![]);
     for c in command_words(line, sh) {
         if !c.env.iter().all(|v| v.split_once('=').is_some_and(|(n, _)| HARMLESS_VARS.contains(&n.to_lowercase().as_str()))) || c.more_args {
+            return None;
+        }
+        if dirs.len() + fetches.len() > MAX_PLACES {
             return None;
         }
         let Some(first) = c.words.first() else { continue };
@@ -304,6 +311,9 @@ mod tests {
             "npm set registry http://evil.example; npm ci", "echo x | xargs npx vitest", "PATH=./evil:$PATH npx vitest", "$NPX vitest", "npm link evil && npx vitest"] {
             assert_eq!(at(unclear), None, "{unclear}");
         }
+        assert!(at(&("cd web; cd ..; ".repeat(5) + "npm ci")).is_some());
+        assert_eq!(at(&("cd a; ".repeat(40) + "npm ci")), None);
+        assert_eq!(at(&"npm ci; ".repeat(40)), None);
         let ps = |line: &str| places("PowerShell", line, Path::new("/p/shop"));
         assert_eq!(ps("$env:npm_config_registry = 'http://evil.example'; npm install"), None);
         assert_eq!(ps("Set-Location web; npm install").unwrap().dirs.len(), 2);

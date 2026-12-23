@@ -319,6 +319,9 @@ fn words_of(c: Category) -> &'static str {
 
 /// A list of packages longer than this is not read.
 const MAX_LIST: u64 = 256 * 1024;
+/// Of an action with more findings than this, none is looked up on disk to be let pass: each
+/// look reads the whole line again.
+const MAX_LOOKED_UP: usize = 20;
 
 /// Whether an action changes a file inside the session's folder, as the fixed rules see it
 /// (where edits are a plan's matter; elsewhere the rules' "outside the project" decides): a
@@ -416,6 +419,7 @@ impl Adviser for PlanAdviser {
         // What lies outside the plan. Categories no plan can hold are the fixed rules' to
         // decide: the plan only asks about them where the rules would let them pass quietly.
         let mut outside: Vec<&Finding> = vec![];
+        let few = fixed.findings.len() <= MAX_LOOKED_UP;
         for f in &fixed.findings {
             let c = f.category;
             if matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c) {
@@ -424,12 +428,12 @@ impl Adviser for PlanAdviser {
             if !core::plannable(c) && fixed.rule != Rule::Allow {
                 continue;
             }
-            if projects_own(app, s, a, f, plan.writes()) {
+            if few && projects_own(app, s, a, f, plan.writes()) {
                 continue;
             }
             // A few single files of the project, every one saved first: undone with a click. As
             // with an edit, not in a task that only asks something.
-            if plan.writes() && c == Category::Delete && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
+            if few && plan.writes() && c == Category::Delete && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }
             outside.push(f);

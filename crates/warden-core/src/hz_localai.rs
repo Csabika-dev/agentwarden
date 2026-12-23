@@ -31,7 +31,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         }
         "expect.failed" => {
             let why = ds(e, "error").map(|s| format!(" {}", clip(&s, 240))).unwrap_or_default();
-            Some(format!("The local AI{model} could not read the task.{why} Guard mode keeps checking as usual without it."))
+            Some(format!("The local AI{model} could not read the task.{why} AgentWarden keeps checking as usual without it."))
         }
         _ => None,
     }
@@ -78,7 +78,7 @@ mod tests {
     fn failed() {
         let e = ev("expect.failed", json!({ "model": "gemma4:12b", "error": "Ollama is not running on this PC." }));
         let h = describe(&e);
-        assert_eq!(h.summary, "The local AI (gemma4:12b) could not read the task. Ollama is not running on this PC. Guard mode keeps checking as usual without it.");
+        assert_eq!(h.summary, "The local AI (gemma4:12b) could not read the task. Ollama is not running on this PC. AgentWarden keeps checking as usual without it.");
         assert_eq!(h.tone, "warning");
         let long = describe(&ev("expect.failed", json!({ "error": "x\n".repeat(400) }))).summary;
         assert!(long.contains('…') && !long.contains('\n'), "{long}");
