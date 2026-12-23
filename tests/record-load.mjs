@@ -7,11 +7,16 @@
 // (WARDEN_HOME), AgentWarden's data and Claude Code's settings (CLAUDE_CONFIG_DIR). Only the service
 // that this script started is stopped, by its own handle. Takes about a minute.
 //
+// One thing stays behind, as after every start of AgentWarden: entries in the system's own log
+// (Windows: Application, source AgentWarden). Each start leaves a fingerprint of the test record
+// there, and part 5 four critical entries that say a record was changed. They mean the test record.
+//
 // What it shows:
 //   1. the service answers before the record has been read: until then it says "checking", and its
 //      own start entry claims nothing about the record;
-//   2. while the whole record is read again and again, actions are answered in under 200 ms, and
-//      reading a key is still a question. Also through warden-guard.exe, when it is in the folder;
+//   2. while the whole record is read again and again, the service answers 95 of 100 actions in
+//      under 200 ms, and reading a key is still a question. When warden-guard.exe is in the folder,
+//      also through it: half of them in under 200 ms, because starting a program takes its own time;
 //   3. a full check reads every byte, a quick one only what is new;
 //   4. records that are no longer in memory are still found;
 //   5. one changed character in the first, middle or last third, or among the newest records, is
