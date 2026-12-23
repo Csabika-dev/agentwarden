@@ -1,0 +1,15 @@
+[package]
+name = "warden-try"
+version.workspace = true
+edition.workspace = true
+description = "AgentWarden's rule engine for the browser: the same code as in the service, compiled to WebAssembly."
+
+# Build it with the profile `try` (see the workspace's Cargo.toml): demo/build-site.mjs does.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+warden-core = { path = "../warden-core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
