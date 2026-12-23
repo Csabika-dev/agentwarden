@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # setup.sh for real on Linux or macOS: builds AgentWarden, installs it into a temporary home,
 # checks that the dashboard answers, that a second run changes nothing, that stopping ends a
-# running agent too, and that uninstall gives a protected AI tool its settings back and leaves only
-# the kept data. CI runs it; nothing in your own home folder is used, and nothing starts at login.
+# running agent too, that another program on its port is not taken for it, and that uninstall gives a
+# protected AI tool its settings back and leaves only the kept data. CI runs it; nothing in your own
+# home folder is used, and nothing starts at login.
 # Needs curl and Node.js.
 #
 #   bash tests/setup-unix-real.sh NEW_FOLDER PORT     (also uses the port after PORT)
@@ -49,6 +50,9 @@ done
 ok "the programs are in $root/bin"
 [ -z "$(ls "$HOME/Library/LaunchAgents" "$XDG_CONFIG_HOME/systemd/user" "$XDG_CONFIG_HOME/autostart" 2>/dev/null)" ] || bad "something was set to start at login"
 ok "nothing starts at login"
+grep -q '^AgentWarden does not start again after a restart\. Until you start it, nothing your AI tools do is checked\.$' "$top/install.txt" &&
+  grep -qF "To start it when you log in: '$repo/setup.sh' --autostart" "$top/install.txt" || bad "setup.sh does not say so, or not how to change it"
+ok "and setup.sh says what that means"
 
 link=$(sed -n 's/^Dashboard: //p' "$top/install.txt")
 page=$(curl -sS -L -m 30 -c "$top/cookies" -b "$top/cookies" "$link") || bad "the dashboard does not answer at the printed address"
@@ -107,7 +111,24 @@ if [ "$(uname -s)" = Linux ]; then
   ok "also with a data folder of its own"
 fi
 
-echo "=== 5. uninstall while an AI tool is protected"
+echo "=== 5. another program on its port"
+# It says yes to everything and keeps what it was sent.
+node -e '
+  const fs = require("fs"), [port, file] = process.argv.slice(1);
+  require("http").createServer((q, r) => { fs.appendFileSync(file, `${q.method} ${q.url} ${q.headers.authorization ? "with a key" : ""}\n`); r.end("[]"); }).listen(+port, "127.0.0.1");
+' "$port" "$top/stranger.txt" &
+stranger=$!
+for _ in $(seq 1 100); do curl -s "$base/hello" > /dev/null && break; sleep 0.2; done
+said=$("$BASH" "$root/bin/setup.sh" --open --no-browser 2>&1) && bad "--open took it for AgentWarden: $said"
+case $said in *"AgentWarden did not start"*"cannot listen on 127.0.0.1:$port"*) ;; *) bad "--open does not say why it failed: $said" ;; esac
+said=$("$BASH" "$root/bin/setup.sh" --uninstall 2>&1) && bad "--uninstall took its word about the AI tools: $said"
+[ -x "$root/bin/wardend" ] || bad "--uninstall removed the programs: $said"
+got=$(grep -v '^GET /hello ' "$top/stranger.txt")
+[ -z "$got" ] || bad "setup.sh sent it something: $got"
+kill "$stranger"; wait "$stranger" 2>/dev/null
+ok "it is not taken for AgentWarden, and it was sent nothing"
+
+echo "=== 6. uninstall while an AI tool is protected"
 # Settings as a person has them: a hook of their own, an order and an indentation of their own.
 settings="$HOME/.claude/settings.json" skill="$HOME/.claude/skills/agentwarden-safety/SKILL.md"
 mkdir "$HOME/.claude"
@@ -143,7 +164,7 @@ protect
 "$BASH" "$root/bin/setup.sh" --uninstall || bad "the uninstall failed"
 given_back
 
-echo "=== 6. installed again, and uninstalled while it is stopped"
+echo "=== 7. installed again, and uninstalled while it is stopped"
 # Only AgentWarden itself takes its lines out of a tool's settings, so the uninstall starts it once more.
 "$BASH" "$repo/setup.sh" --port "$port" --no-browser > "$top/again.txt" 2>&1 || bad "it could not be installed again: $(cat "$top/again.txt")"
 protect
