@@ -12,9 +12,13 @@ on:
 permissions:
   contents: read
 
-# (e2e.yml says which older runs a newer one stops: its "workflow" is this one here.)
 jobs:
-  e2e:
+  macos:
+    name: macOS
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
     uses: ./.github/workflows/e2e.yml
     with:
-      system: macOS
+      os: ${{ matrix.os }}

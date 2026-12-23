@@ -12,7 +12,11 @@ permissions:
 
 jobs:
   lab:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -31,7 +35,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lab
+          name: lab-${{ matrix.os }}
           path: ${{ runner.temp }}/lab
           if-no-files-found: ignore
           retention-days: 3
