@@ -107,7 +107,7 @@ function toolCard(a) {
     h('div', { class: said.length ? 'nw-part' : null }, h('h3', { class: 'sub-title' }, 'Connections seen'),
       h('p', { class: 'muted' }, 'Seen on this PC after they were made. AgentWarden did not filter or stop them, and misses most that last only a moment.'
         + (seen.some(x => !x.flag && !site(x)) ? ' A row with only an address means: AgentWarden does not know this address. That alone is no warning.' : '')),
-      seen.length ? table([['Site, address and program'], ['Times', 'num'], ['Last']], seenRows)
+      seen.length ? table([['Site or address'], ['Times', 'num'], ['Last']], seenRows)
         : h('p', {}, 'None seen so far. That does not mean there were none.'),
       seen.length > shown.length ? h('button', { type: 'button', class: 'btn btn-sm', style: 'margin-top:8px', 'data-fkey': 'nw-all-' + a.name, onclick: () => { all.add(a.id || a.name); AW.updateMounted(); } }, `Show all ${num(seen.length)}`) : null),
     droppedLine(a));

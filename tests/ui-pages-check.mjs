@@ -1094,6 +1094,8 @@ try {
     'A site often used to pass data to strangers. Another site can share this address.', '52.10.20.30:443', 'AgentWarden does not know this address.'], not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
   // (Badges are drawn in capitals, which innerText repeats: the words are found in the text itself.)
   check(await js('document.querySelector("#content").textContent.includes("Flagged before it acted (1×)")'), 'the Connections page counts the flags, not questions');
+  // Rows from two days ago have the date written out, which is the widest they get.
+  check(await js('[...document.querySelectorAll("#content .table-wrap")].every(t => t.scrollWidth <= t.clientWidth)'), 'trouble connections 390: no table is wider than its card');
   await look('trouble', 'record', { want: ['in Page check agent'], not: ['in guard:', 'wants to You'] });
   // The busy sandbox can fill the newest hundred entries. Among the questions alone the one of an AI
   // tool is there: a sentence, and no "guard:<key>" as the place.
