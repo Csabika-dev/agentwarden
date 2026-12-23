@@ -195,7 +195,8 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   cannot be right is dropped at the next start.
 - **Only ever stricter**: a tainted session, a low trust score
   (`trust::is_risky`) and the local AI's expectation (`localai::expectation`)
-  can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow*.
+  can turn an *allow* into an *ask*. Nothing turns an *ask* into an *allow* but
+  the person's own yes.
   Until the trust scores are known (shortly after a start) every action that
   would go ahead is asked about, and the question says so.
 - **A part that fails** (an adviser, security memory, the local AI's
@@ -220,6 +221,15 @@ AI tool ── runs before/after each action ──> warden-guard.exe hook <tool
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
   background: an action that a tainted session would be asked about waits for
   it once, at most half a second.
+- **A project's own `.env`.** What the fixed rules ask about they ask about every
+  time, with one exception: a yes to reading a `.env` of the project holds for
+  that file for the rest of the session, and the question says so. It covers
+  showing the file (the tool's own Read, `cat .env | grep DB`), not a copy of it,
+  an upload, a program that gets it, or another file (`warden_core::envfile`
+  reads the command; what it does not know for certain is asked about). It holds
+  in *casual* and *developer* only, and neither after hidden instructions nor in
+  a project marked "not trusted". A low trust score still asks its own question.
+  The records of such a step carry `allowed_before`.
 - **One question per action.** Its title always says the action ("Claude Code
   wants to read your SSH keys"), from the gravest thing the fixed rules found or
   from what an adviser says the tool wants. The reasons follow, one sentence
