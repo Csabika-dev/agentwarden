@@ -212,16 +212,19 @@ const PAGES = {
 };
 // The other parts' cards say nothing while everything is fine.
 const QUIET = ['Connections that stand out', 'your AI tools load', 'Hidden instructions were found here before', 'questions get none right now', 'An update was refused'];
+/** The parts load their data when the page is shown, and say "Loading…" until it is there. Where it
+ *  never comes, that is for the test to say. */
+async function loaded() {
+  for (let t = 0; t < 10000 && await js('/Loading[^.]{0,30}…/.test(document.querySelector("#content").innerText)'); t += 150) await sleep(150);
+}
 async function goTo(page) {
   const p = PAGES[page];
   if (p.via) await goTo(p.via);
   await js(`(() => { const b = document.querySelector('[data-fkey="${p.open}"]') || document.getElementById('${p.open}'); if (b) b.click(); return !!b; })()`);
   await sleep(150);
   await until(`document.querySelector("#content").innerText.trim().length > 0 && !/^Loading/.test(document.querySelector("#content").innerText.trim())`, `${page} to draw`);
-  // The parts load their data when the page is shown, and say "Loading…" until it is there. Where it
-  // never comes, that is for the test to say.
   await sleep(1200);
-  for (let t = 0; t < 10000 && await js('/Loading[^.]{0,30}…/.test(document.querySelector("#content").innerText)'); t += 150) await sleep(150);
+  await loaded();
 }
 
 // The dashboard, with every script. Before that it has not gone back to the page it was on yet
@@ -1379,6 +1382,7 @@ try {
           await js(`AW.goTab('${t}')`);
           await until(`!/^Loading|Loading…$/.test(document.querySelector('#content').innerText.trim())`, `${t} to draw`);
           await sleep(350);
+          await loaded();
           const tag = `${state} ${t} ${w}`;
           const p = await js(`(() => {
             const c = document.querySelector('#content'), tab = document.querySelector('#tablist [aria-selected="true"]'), bar = document.querySelector('#tablist').getBoundingClientRect(), b = tab ? tab.getBoundingClientRect() : { left: -9, right: 0 };
@@ -1599,12 +1603,13 @@ try {
       check(f.open && f.task === task, `${what}: goes on with what was typed (${f.task})`);
       if (wizard) {
         await fill('#awp-proj', path.join(scratch, 'not-there'));
-        await press('Suggest permissions'); await sleep(1200);
+        // The button is off until the answer about the folder is there.
+        await press('Suggest permissions'); await until(`[...document.querySelectorAll('#dlg button')].some(b => b.textContent.trim() === 'Suggest permissions' && !b.disabled)`, 'the answer about the folder', 20000);
         check((await form()).task === task, 'openProtect: a folder that does not exist is not dropped silently');
         errors.length = 0; // the refusal is an answer with an error status, which the browser logs
         await fill('#awp-proj', ''); await press('Suggest permissions');
         await until('/Review the permissions/.test(document.querySelector("#dlg").innerText)', 'the review', 20000);
-        await fill('#awp-site', 'example.org'); await press('Create only'); await sleep(600);
+        await fill('#awp-site', 'example.org'); await press('Create only'); await until('/Added to the list/.test(document.querySelector("#dlg").innerText)', 'the website on the list'); await sleep(200);
         check((await form()).open && /Added to the list: example\.org/.test((await form()).text), 'openProtect: a website that was only typed is put on the list to be checked first');
         await press('Create only');
       } else {
