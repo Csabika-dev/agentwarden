@@ -5,7 +5,8 @@
 //! - The file maps names of the person's choosing to events; ours is `agentwarden`.
 //! - Field names are camelCase and time limits are in seconds (unlike Gemini CLI).
 //! - The command runs through cmd.exe: only the program's path is quoted, and a path
-//!   that holds one of cmd's own characters cannot be started at all.
+//!   that holds one of cmd's own characters cannot be started at all. Which shell runs it on
+//!   Linux and macOS is not documented; it is taken to be sh.
 //! - "Go on" is always said out loud (`{"decision":"allow"}`): older versions read `{}`
 //!   as a refusal. `auto_approve` is never sent; it would skip Antigravity's own question.
 //! - After an action there is no "add a note": a warning goes in front of the result.
@@ -18,6 +19,7 @@ use warden_core::guard::ActionKind;
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
 use super::payload::{action, answer, compact, file, folder, listing, object, reason, refused, search, text};
+use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -38,7 +40,11 @@ impl Tool for Antigravity {
 
     fn installed(&self, env: &Env) -> bool {
         let gemini = env.home.join(".gemini");
-        gemini.join("config").is_dir() || gemini.join("antigravity-cli").is_dir() || env.local_appdata.join("Programs").join("Antigravity").is_dir()
+        gemini.join("config").is_dir()
+            || gemini.join("antigravity-cli").is_dir()
+            || env.local_appdata.join("Programs").join("Antigravity").is_dir()
+            || (!cfg!(windows) && env.appdata.join("Antigravity").is_dir())
+            || places::found(env, &Traces { programs: &["antigravity", "agy"], apps: &["Antigravity"], ..Traces::default() })
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -50,7 +56,7 @@ impl Tool for Antigravity {
     }
 
     fn entries(&self, _env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        let command = |event: &str| shell::cmd(program, ID, event);
+        let command = |event: &str| if cfg!(windows) { shell::cmd(program, ID, event) } else { Ok(shell::posix(program, ID, event)) };
         Ok(vec![
             ("PreToolUse", group(Some("*"), command_entry(command("PreToolUse")?, [("timeout", ASK_TIMEOUT.into())]))),
             ("PostToolUse", group(Some("*"), command_entry(command("PostToolUse")?, [("timeout", SCAN_TIMEOUT.into())]))),
@@ -69,8 +75,8 @@ impl Tool for Antigravity {
         .collect()
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        let mut out = vec![
             "Workers started with /swarm are reported to run without checks.",
             "Calls to connected tools (MCP) are reported to skip the check in some versions.",
             "People report that checks do not run when you sign in with an API key or with Google's application default credentials.",
@@ -78,8 +84,11 @@ impl Tool for Antigravity {
             "If the check fails, is missing or takes too long, Antigravity goes on without it. Antigravity has no setting to make it stop instead.",
             "After an action AgentWarden can put a warning in front of what the AI reads, or replace it, but not undo the action.",
             "Needs Antigravity app 2.41.1 or newer, or agy 1.5.30 or newer.",
-            "AgentWarden must be installed in a folder without & ( ) < > @ ^ | % ; , = in its name (so not under \"Program Files (x86)\"), because Antigravity starts the check through the Windows command prompt.",
-        ]
+        ];
+        if cfg!(windows) {
+            out.push("AgentWarden must be installed in a folder without & ( ) < > @ ^ | % ; , = in its name (so not under \"Program Files (x86)\"), because Antigravity starts the check through the Windows command prompt.");
+        }
+        out
     }
 
     fn restart_hint(&self) -> &'static str {
@@ -172,7 +181,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, SPACED};
 
     const D: &AntigravityDialect = &AntigravityDialect;
 
@@ -239,8 +248,8 @@ mod tests {
     #[test]
     fn writes_the_block_of_the_fact_sheet_next_to_the_persons_hooks() {
         let s = scratch("antigravity-entries");
-        let entries = Antigravity.entries(&s.env, Path::new(r"C:\Program Files\AgentWarden\warden-guard.exe")).unwrap();
-        let command = |event: &str| format!(r#""C:\Program Files\AgentWarden\warden-guard.exe" hook antigravity {event}"#);
+        let entries = Antigravity.entries(&s.env, Path::new(SPACED)).unwrap();
+        let command = |event: &str| line(SPACED, &format!("hook antigravity {event}"), "\"{}\"");
         let ours = json!({
             "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": command("PreToolUse"), "timeout": 120 }] }],
             "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": command("PostToolUse"), "timeout": 30 }] }],
@@ -255,8 +264,8 @@ mod tests {
         assert_eq!(Antigravity.layout().remove(&added, &Antigravity.layout().absent(Some(original), &entries)).unwrap().text, original);
 
         // cmd.exe cannot start a program from such a folder: say so instead of writing a dead entry.
-        let err = Antigravity.entries(&s.env, Path::new(r"C:\Tools & More\warden-guard.exe")).unwrap_err().to_string();
-        assert!(err.contains("Move AgentWarden"), "{err}");
+        let odd = Antigravity.entries(&s.env, Path::new(r"C:\Tools & More\warden-guard.exe"));
+        assert_eq!(odd.is_err_and(|e| e.to_string().contains("Move AgentWarden")), cfg!(windows));
     }
 
     #[test]

@@ -263,6 +263,7 @@ pub fn router(app: AppRef) -> Router {
         .merge(crate::publish::routes())
         .merge(crate::auditcheck::routes())
         .merge(crate::signin::routes())
+        .merge(crate::notify::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }

@@ -169,6 +169,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             Some("settings") => "AgentWarden could not read your protection settings, so it uses the standard ones until you save again. Your old file is kept as guard.json.bad.".to_string(),
             Some("hook_file") if d(e, "repaired").is_some() => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.".to_string(),
             Some("hook_file") => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.".to_string(),
+            Some("no_start") => format!("Your AI tools are not being checked: they cannot start AgentWarden's helper program{}. The page AI tools says what helps.", ds(e, "error").map(|why| format!(" ({})", clip(&why, 300))).unwrap_or_default()),
             Some("failed") => "Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.".to_string(),
             Some("notes") => "AgentWarden could not save its notes about what your AI tools change. Until that works again, Undo may not work for it after a restart.".to_string(),
             _ => {
@@ -429,6 +430,7 @@ mod tests {
         assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the protection settings: the protection level, what happens while AgentWarden is not running.");
         assert!(sentence(&ev("guard.config", "user", json!({ "changed": [] }))).unwrap().contains("nothing changed"));
         // Something that keeps Guard mode from working as it is set.
+        assert_eq!(sentence(&ev("guard.config", "daemon", json!({ "problem": "no_start", "error": "warden-guard has no permission to run" }))).unwrap(), "Your AI tools are not being checked: they cannot start AgentWarden's helper program (warden-guard has no permission to run). The page AI tools says what helps.");
         for (problem, text) in [("settings", "kept as guard.json.bad"), ("hook_file", "are not being checked"), ("notes", "could not save its notes"), ("sessions", "its notes about 2 earlier sessions")] {
             let e = ev("guard.config", "daemon", json!({ "problem": problem, "count": 2 }));
             assert!(sentence(&e).unwrap().contains(text), "{problem}");
