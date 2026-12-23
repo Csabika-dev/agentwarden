@@ -82,6 +82,7 @@ impl Tool for Antigravity {
             "People report that checks do not run when you sign in with an API key or with Google's application default credentials.",
             "Whether the Antigravity IDE runs the checks at all is not confirmed.",
             "If the check fails, is missing or takes too long, Antigravity goes on without it. Antigravity has no setting to make it stop instead.",
+            "If AgentWarden is not running, Antigravity goes on without the check, and nothing in Antigravity tells you.",
             "After an action AgentWarden can put a warning in front of what the AI reads, or replace it, but not undo the action.",
             "Needs Antigravity app 2.41.1 or newer, or agy 1.5.30 or newer.",
         ];

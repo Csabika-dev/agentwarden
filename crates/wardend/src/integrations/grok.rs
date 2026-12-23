@@ -65,6 +65,7 @@ impl Tool for Grok {
         let mut out = vec![
             "Grok's documentation does not say how it names the file in a read or an edit. AgentWarden looks where the tool it grew out of put it; if the name is not there, it checks the whole request as text, which is less exact.",
             "If the check fails or takes too long, Grok goes on without it. The Strict profile asks Grok to stop instead, which older 2.x versions silently ignore.",
+            "If AgentWarden is not running, Grok goes on without the check, and nothing in Grok tells you.",
             "After an action AgentWarden can warn the AI about what it just read, but not take the text back. Whether Grok 2.x passes that warning on is not confirmed.",
             "Grok also runs the checks it finds in Claude Code's and Cursor's settings, so one action can be checked twice when those are protected too.",
             "If you moved Grok's settings folder (GROK_HOME), AgentWarden does not find it.",

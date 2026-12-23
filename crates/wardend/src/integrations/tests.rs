@@ -208,7 +208,11 @@ fn every_tool_can_be_protected_and_put_back() {
         let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), !tried);
         assert_eq!(checks.iter().any(|c| c.starts_with("Tested with the real program on Windows") && c.ends_with(&format!("not yet on {SYSTEM}."))), tried && !tool.tested_on().contains(&SYSTEM), "{checks:?}");
-        assert!(!entry["limits"].as_array().unwrap().is_empty());
+        // Every row says what happens while AgentWarden is off, and whether the tool tells the
+        // person (`tells_the_person` in the hook program).
+        let off: Vec<&str> = entry["limits"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|l| l.starts_with("If AgentWarden is not running, ")).collect();
+        let tells = ["claude-code", "codex", "gemini"].contains(&tool.id());
+        assert!(matches!(off[..], [l] if l.contains(if tells { " tells you so when " } else { ", and nothing in " })), "{}: {off:?}", tool.id());
         // What was written is what the dialect of that tool is registered for.
         let found = hooks_in(tool, &tool.hook_file(&s.env));
         assert!(!found.is_empty() && found.iter().all(|o| same_file(&o.program, &program)), "{}", tool.id());
