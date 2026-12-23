@@ -6,6 +6,7 @@ use serde_json::Value;
 use warden_core::guard::{Action, ActionKind, Rule};
 
 use crate::guard::{HookReply, Outcome};
+pub use crate::guard::{listing, search};
 
 /// What a tool wrote to the hook program, as a value. Cursor's wrapper puts a byte order
 /// mark in front; text that is not JSON is kept as text, so a dialect can still refuse it.
@@ -116,13 +117,6 @@ pub fn patch_kind(patch: &str) -> Option<ActionKind> {
 pub fn file(tool: &str, input: &Value, keys: &[&str], kind: impl FnOnce(Vec<String>) -> ActionKind) -> ActionKind {
     let found = paths(input, keys);
     if found.is_empty() { ActionKind::Shell { command: format!("{tool} {}", compact(input)) } } else { kind(found) }
-}
-
-/// A search (grep, glob, a folder listing) reads what it finds. Without a folder of its
-/// own it looks through the folder the tool is working in.
-pub fn search(input: &Value, keys: &[&str]) -> ActionKind {
-    let found = paths(input, keys);
-    ActionKind::Read { paths: if found.is_empty() { vec![".".into()] } else { found } }
 }
 
 /// The web addresses in a sentence, as the tool that fetches them will find them: anything
@@ -278,6 +272,30 @@ mod tests {
     }
 
     #[test]
+    fn a_search_is_read_by_every_place_and_filter_it_names() {
+        let read = |paths: &[&str]| ActionKind::Read { paths: paths.iter().map(|p| p.to_string()).collect() };
+        for (input, want) in [
+            (json!({ "pattern": "x" }), &["."][..]),
+            (json!({ "pattern": "x", "path": "C:\\Users\\me\\.ssh" }), &["C:\\Users\\me\\.ssh"]),
+            (json!({ "pattern": "/etc/*.env", "query": ".env", "type": "ts", "output_mode": "content", "head_limit": 5, "-A": 2, "FullPath": true, "Extensions": ["env"] }), &["."]),
+            (json!({ "paths": ["src", ""], "dir_path": " ", "glob": "" }), &["src"]),
+            (json!({ "glob": "*.ts,.env" }), &["**/*.ts", "**/.env"]),
+            (json!({ "path": "a\\", "include_pattern": "*.{ts,env}" }), &["a/**/*.{ts,env}"]),
+            (json!({ "TargetDirectories": ["a", "b"], "Includes": [".env"] }), &["a/**/.env", "b/**/.env"]),
+            (json!({ "SearchPath": "a", "Includes": ["!*.log"], "ExcludePattern": "*.ts", "ignore_file": "x" }), &["a"]),
+            (json!({ "includePattern": "**/.env", "includeIgnoredFiles": true }), &["**/.env"]),
+            (json!({ "target_file": ".env", "filePattern": "*.ts" }), &[".env/**/*.ts"]),
+            (json!("text"), &["."]),
+        ] {
+            assert_eq!(search(&input), read(want), "{input}");
+        }
+        // Names only: what the pattern takes is not opened.
+        assert_eq!(listing(&json!({ "glob_pattern": ".env", "target_directory": "src" })), read(&["src"]));
+        assert_eq!(listing(&json!({ "DirectoryPath": "C:\\x" })), read(&["C:\\x"]));
+        assert_eq!(listing(&json!({ "glob": ".env" })), read(&["."]));
+    }
+
+    #[test]
     fn reads_arguments_in_either_form() {
         assert_eq!(*arguments(&json!("{\"command\":\"git status\"}")), json!({ "command": "git status" }));
         assert_eq!(*arguments(&json!({ "command": "git status" })), json!({ "command": "git status" }));
@@ -289,8 +307,6 @@ mod tests {
         assert_eq!(read(json!({ "path": "a.txt" })), ActionKind::Read { paths: vec!["a.txt".into()] });
         assert_eq!(read(json!({ "uri": "C:\\Users\\me\\.env" })), ActionKind::Shell { command: r#"read_file {"uri":"C:\\Users\\me\\.env"}"#.into() });
         assert_eq!(read(json!({ "file_path": "" })), ActionKind::Shell { command: r#"read_file {"file_path":""}"#.into() });
-        assert_eq!(search(&json!({ "pattern": "x", "path": "C:\\Users\\me\\.ssh" }), &["dir_path", "path"]), ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh".into()] });
-        assert_eq!(search(&json!({ "pattern": "x" }), &["path"]), ActionKind::Read { paths: vec![".".into()] });
         assert_eq!(all_text(&json!({ "stdout": "one", "n": 3, "parts": [{ "text": "two" }, "three"] })), "two\nthree\none");
     }
 }

@@ -150,13 +150,15 @@ ws.addEventListener('message', async m => {
   try {
     const body = await send('Fetch.getResponseBody', { requestId });
     const real = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
-    const changed = Buffer.from(JSON.stringify(rewriteState ? { ...real, ...rewriteState } : real)).toString('base64');
+    const fields = typeof rewriteState === 'function' ? rewriteState(e.params.request.url) : rewriteState;
+    const changed = Buffer.from(JSON.stringify(Array.isArray(fields) ? fields : fields ? { ...real, ...fields } : real)).toString('base64');
     await send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode || 200, responseHeaders, body: changed });
   } catch { await send('Fetch.continueRequest', { requestId }); }
 });
+/** fields: what to change in the answer (a list replaces it), or a function of its address. url: one pattern or several. */
 async function withState(fields, work, url = '*/api/guard/state*') {
   rewriteState = fields;
-  await send('Fetch.enable', { patterns: [{ urlPattern: url, requestStage: 'Response' }] });
+  await send('Fetch.enable', { patterns: [].concat(url).map(urlPattern => ({ urlPattern, requestStage: 'Response' })) });
   try { await work(); } finally { rewriteState = null; await send('Fetch.disable'); }
 }
 const js = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r?.exceptionDetails) { errors.push('check script: ' + (r.exceptionDetails.exception?.description || expr)); return undefined; } return r?.result?.value; };
@@ -203,7 +205,7 @@ const PAGES = {
   settings: { open: 'navSystem', has: ['Updates', 'What is normal for your AI tools'] },
 };
 // The other parts' cards say nothing while everything is fine.
-const QUIET = ['Connections that stand out', 'your AI tools load', 'Security memory', 'questions get none right now', 'An update was refused'];
+const QUIET = ['Connections that stand out', 'your AI tools load', 'Hidden instructions were found here before', 'questions get none right now', 'An update was refused'];
 async function goTo(page) {
   const p = PAGES[page];
   if (p.via) await goTo(p.via);
@@ -277,7 +279,12 @@ async function look(state, page, { want = [], not = [] } = {}) {
       if (/\[object /.test(t)) check(false, `${tag}: shows raw data (${t.match(/.{0,60}\[object [^\]]*\].{0,30}/)[0]})`);
       const o = await js(OVERFLOW(width));
       check(!o, `${tag}: nothing wider than the screen ${o}`);
-      if (width > 1000) { const r = await js(ROWS); check(!r, `${tag}: rows fill their card ${r}`); }
+      if (width > 1000) {
+        const r = await js(ROWS);
+        check(!r, `${tag}: rows fill their card ${r}`);
+        const tall = await js('document.documentElement.scrollHeight - innerHeight');
+        check(tall === 0, `${tag}: only the page scrolls, not the window as well (${tall} px)`);
+      }
       if (width === 390) {
         // A 390 px browser window that shows a scroll bar leaves 375 px for the page.
         await view(375, false);
@@ -385,6 +392,11 @@ try {
   await js('document.querySelector("#navSystem").click()');
   const went = await menu();
   check(went.open === 'false' && !went.seen && went.name === 'Settings', `390: choosing a page closes the list (${JSON.stringify(went)})`);
+  await sleep(600);
+  const down = await js('scrollTo(0, 700), Math.round(scrollY)');
+  await js('document.querySelector("[data-fkey=page-record]").click()');
+  const start = await js('Math.round(scrollY)');
+  check(down > 300 && start === 0, `390: a new page starts at its top, wherever the last one was scrolled to (${down}, then ${start})`);
   await view(1280, false);
 
   // ------------------------------------------------------------ 1. nothing protected yet
@@ -501,6 +513,10 @@ try {
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: as.identifier });
   }
   await reload();
+  // Without a sandbox, their page is one card: what a sandbox is, the steps, one button.
+  const welcome = await js(`(AW.S.view = 'sandbox', AW.S.selectedId = null, AW.renderChrome(), AW.remount(), { cards: document.querySelectorAll('#content .card').length, main: [...document.querySelectorAll('#content .btn-primary')].map(b => b.textContent), text: document.querySelector('#content').innerText })`) || {};
+  check(welcome.cards === 1 && String(welcome.main) === 'Run an agent in a sandbox' && !/AppContainer|proxy|gateway/i.test(welcome.text), `the page without a sandbox is one card with one main button (${welcome.cards}, ${welcome.main})`);
+  await reload();
 
   // ------------------------------------------------------------ 2. protected, everything fine
   console.log('\n== 2. Claude Code protected, one quiet session ==');
@@ -603,7 +619,7 @@ try {
   const missed = (await api('GET', '/api/guard/state')).json || {};
   check(missed.light === 'yellow' && /were not checked/.test(missed.light_reason || ''), `unchecked actions turn the light yellow (${missed.light}: ${missed.light_reason})`);
   await reload();
-  await look('unchecked', 'protection', { want: [['Some actions were not checked', 'Something needs a look', 'Something is waiting for you'], 'Some actions of your AI tools were not checked', ['Got it', 'Mark as seen']], not: ['Protection is on'] });
+  await look('unchecked', 'protection', { want: ['2 actions of Claude Code were not checked', 'Look in Claude Code at what it did', 'Open Activity', 'Got it'], not: ['Protection is on'] });
   const missedRecord = (((await api('GET', '/api/events?category=guard&limit=50')).json) || []).find(e => e.action === 'guard.missed');
   check(missedRecord && /too large to check for hidden instructions/.test(missedRecord.summary || '') && /did not check 2 actions/.test(missedRecord.summary || ''), `the record of it reads well (${missedRecord && missedRecord.summary})`);
   // A part that failed on the hook's path cannot be caused from outside: the page gets the
@@ -695,6 +711,75 @@ try {
     await goTo('protection');
     check(!(await text()).includes('Older fingerprints may be hidden'), 'record: a crowded log that was marked as seen leaves the Protection page');
   }, '*/api/auditcheck');
+  // What the service says about its record, on the page and in the row at the top. A long record,
+  // one that was changed and a full disk cannot be had here: the page is given such answers.
+  const PILLS = '[...document.querySelectorAll("#pills .pill")].map(p => p.textContent).join()';
+  for (const [name, audit, verify, pill, words] of [
+    ['checking', { state: 'checking', checked: null }, null, 'AgentWarden is running',
+      { want: ['The record is being checked', 'AgentWarden reads all 200,000 entries (189 MB) once after every start, and goes on recording meanwhile.'], not: ['Check now', 'unchanged', 'damaged', 'not complete'] }],
+    ['changed', { state: 'changed' }, { ok: false, first_bad_seq: 412, reason: 'record content does not match its hash (record modified)' }, 'AgentWarden is running,Activity record changed',
+      { want: ['The record was changed or damaged', 'Entry #412 is not as AgentWarden wrote it. Export the record now and keep the file.', '200,000 entries (189 MB), checked', 'Check now'], not: ['unchanged', 'hash'] }],
+    // Nobody changed anything while new entries wait for a full disk: that is said differently.
+    ['disk-full', { state: 'changed' }, { ok: false, first_bad_seq: 199988, reason: 'audit log writes have been failing since 2026-12-23T10:00:00Z (no space): 12 record(s) from #199988 exist only in memory and are not on disk yet' }, 'AgentWarden is running,Activity record not complete',
+      { want: ['The record is not complete', 'The entries from #199988 on wait in memory and are lost when it stops.', 'Check that the disk is not full'], not: ['was changed', 'unchanged'] }],
+  ]) {
+    await withState(url => (url.includes('/verify') ? verify : { audit: { seq: 200000, bytes: 198000000, head_hash: 'x', checked: new Date().toISOString(), ...audit } }), async () => {
+      await reload();
+      await look('record-' + name, 'record', { want: words.want });
+      const card = await js('document.querySelector("[data-slot=check]").innerText') || ''; // the entries below it may use the same words
+      for (const n of words.not) check(!card.includes(n), `record ${name}: the card does not say "${n}"`);
+      check(await js(PILLS) === pill, `record ${name}: the row at the top says "${pill}" (${await js(PILLS)})`);
+      await view(1280, false);
+      await goTo('settings');
+      const about = (await js('document.querySelector("[data-slot=about]").innerText') || '').replace(/\s+/g, ' ');
+      check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
+    }, ['*/api/status*', '*/api/audit/verify*']);
+  }
+  // A sandbox that could not be opened after a crash keeps its row in the list, which says why and
+  // where its files are. (When the service calls one damaged: crates/wardend/src/sandbox/load_tests.rs.)
+  const lost = ['Shop helper', ''].map((name, i) => ({ id: 'lost' + i, name, folder: path.join(data, 'sandboxes', 'lost' + i), reason: i ? 'Its settings file could not be read: Access is denied.' : 'Its settings file ends in the middle. It is kept as sandbox.json.bad.', ts: new Date().toISOString() }));
+  const listed = () => js('[...document.querySelectorAll("#sbList li")].map(l => l.textContent.replace(/\\s+/g, " ").trim()).join(" | ")');
+  await withState({ damaged_sandboxes: lost }, async () => {
+    await reload();
+    await until('document.querySelectorAll("#sbList .sb-lost").length === 2', 'the rows of the damaged sandboxes');
+    check((await listed()) === 'Shop helperCould not be opened | A sandbox without a nameCould not be opened', `damaged sandboxes stand in the list (${await listed()})`);
+    for (const w of [1280, 390]) {
+      await view(w, false);
+      errors.length = 0;
+      if (w === 390) await js('document.querySelector("#menuBtn").click()');
+      await js('document.querySelector("[data-fkey=lost-lost0]").focus(), document.activeElement.click()');
+      await until('document.querySelector("#dlg").open', 'what is known about a damaged sandbox');
+      const said = (await js('document.querySelector("#dlg").innerText') || '').replace(/\s+/g, ' ');
+      for (const t of ['“Shop helper” could not be opened', lost[0].reason, 'AgentWarden deleted nothing.', lost[0].folder, 'Copy the path']) check(said.includes(t), `damaged sandbox ${w}: says "${t}"`);
+      check(await js('document.querySelector("#dlg").scrollWidth <= document.querySelector("#dlg").clientWidth'), `damaged sandbox ${w}: nothing wider than the dialog`);
+      await shot('sandbox-lost-' + w);
+      await key('Escape');
+      check(await js('!document.querySelector("#dlg").open && document.activeElement.dataset.fkey === "lost-lost0"'), `damaged sandbox ${w}: after Escape the focus is on its row again`);
+      check(!errors.length, `damaged sandbox ${w}: no script errors ${errors.join(' | ')}`);
+    }
+    // Only a file that was set aside stays broken; anything else can be over at the next start.
+    const advice = [];
+    for (const l of lost) {
+      await js(`document.querySelector("[data-fkey=lost-${l.id}]").click()`);
+      advice.push(/tries again at its next start/.test(await js('document.querySelector("#dlg").innerText') || ''));
+      await key('Escape');
+    }
+    check(advice.join() === 'false,true', `damaged sandboxes: a new start is suggested only where it can help (${advice})`);
+  }, '*/api/status*');
+  await until('!document.querySelector("#sbList .sb-lost")', 'the rows to go once the folders are gone');
+  await reload();
+  await goTo('record');
+  check(await js('performance.getEntriesByType("resource").some(r => /\\/api\\/events\\?.*all=true/.test(r.name))'), 'the Activity page asks for the whole record, not only for the newest part');
+  // Version 0.2.1 kept an address after a No as well. That list was cleaned once, and for a month Settings says so.
+  for (const [removed, days, says] of [[3, 1, /AgentWarden forgot 3 addresses on [A-Z][a-z]{2} \d+, .* Each one is asked about once more\./], [1, 29, /AgentWarden forgot one saved address on .* It is asked about once more\./], [3, 31, null]]) {
+    await withState({ forgotten: { removed, ts: new Date(Date.now() - days * 86400000).toISOString() } }, async () => {
+      await reload();
+      await goTo('settings');
+      await until('/No places allowed yet/.test(document.querySelector("[data-slot=publish]").innerText)', 'the places a project is sent to');
+      const said = await js('document.querySelector("[data-slot=publish]").innerText') || '';
+      check(says ? says.test(said) : !/forgot/.test(said), `settings: ${removed} forgotten, ${days} days ago: ${says ? 'said' : 'no longer said'} (${said.replace(/\s+/g, ' ').slice(180, 420)})`);
+    }, '*/api/publish');
+  }
   await reload();
 
   // ------------------------------------------------------------ 3. trouble
@@ -717,6 +802,29 @@ try {
     await api('POST', `/api/sandboxes/${sandbox}/start`, {});
     for (let i = 0; i < 200; i++) { if (((await api('GET', '/api/approvals')).json || []).some(a => a.sandbox_id === sandbox)) break; await sleep(300); }
   }
+  // Every kind of question, one below the other: the last line says in one or two words who asks,
+  // and a long command is in its box to the end. (Made up: only an agent with an AI asks all of these.)
+  const long = 'echo start; ' + Array.from({ length: 300 }, (_, i) => `echo part-${i}`).join('; ') + '; echo the-end';
+  const made = (id, more) => ({ id, sandbox_id: sandbox, created: new Date().toISOString(), expires_in_s: 90, can_remember: false, advice: [], scope: null, ...more });
+  await withState([
+    made('made-net', { kind: 'network', host: 'example.com', port: 443 }),
+    made('made-tool', { kind: 'tool', title: 'run a command: echo start', detail: long, kind_label: 'Claude Code tool request · "Always" applies to every `echo` command', can_remember: true }),
+    made('made-mcp', { kind: 'mcp', title: 'use the "send_mail" tool of the "office" MCP server', detail: 'Arguments (1):\nto: a@example.com', kind_label: 'MCP tool request', can_remember: true }),
+    made('made-guard', { kind: 'guard', sandbox_id: 'guard:made', title: 'run a command', detail: 'Command: ' + long, kind_label: 'Codex, Guard mode' }),
+  ], async () => {
+    errors.length = 0;
+    await until('document.querySelectorAll("#approvals [data-aid^=made-]").length === 4', 'the four made-up questions');
+    const ends = (await js('[...document.querySelectorAll("#approvals [data-ttl]")].map(t => t.textContent.replace(/\\d+ s/, "N s"))') || []).map(t => t.replace(' · blocked in N s if you do not answer', ''));
+    check(ends.join() === 'Sandbox,Claude Code,Connected tool,Codex', `questions: the last line says who asks (${ends.join(' | ')})`);
+    check(await js('["made-tool", "made-guard"].every(id => document.querySelector(`[data-aid=${id}]`).textContent.includes("echo the-end"))'), 'questions: a long command is shown to its end');
+    for (const [w, dark] of [[1280, false], [390, false], [390, true]]) {
+      await view(w, dark); await sleep(900);
+      const o = await js(OVERFLOW(w)); check(!o, `questions ${w}: nothing wider than the screen ${o}`);
+      await shot(`questions-${w}-${dark ? 'dark' : 'light'}`);
+    }
+    check(!errors.length, `questions: no script errors ${errors.join(' | ')}`);
+    await view(1280, false);
+  }, '*/api/approvals');
   // Second opinion: the local AI (tests/mock-ollama.mjs) refuses an upload to a paste site.
   check((await api('PUT', '/api/guard/config', { local_ai: { enabled: true, model: 'small:latest' } })).status === 200 && (await api('PUT', '/api/review/config', { mode: 'refuse' })).status === 200, 'the local AI and Second opinion (refuse) are on');
   await hook('claude-code', 'SessionStart', { session_id: 'rev', cwd: project, hook_event_name: 'SessionStart', source: 'startup' });
@@ -827,7 +935,18 @@ try {
   await look('trouble', 'connections', { not: ['Wanted your yes first', 'WANTED YOUR YES FIRST'] });
   // (Badges are drawn in capitals, which innerText repeats: the words are found in the text itself.)
   check(await js('document.querySelector("#content").textContent.includes("Flagged before it acted (1×)")'), 'the Connections page counts the flags, not questions');
-  for (const p of ['record', 'chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
+  await look('trouble', 'record', { want: ['in Page check agent'], not: ['in guard:', 'wants to You'] });
+  // The busy sandbox can fill the newest hundred entries. Among the questions alone the one of an AI
+  // tool is there: a sentence, and no "guard:<key>" as the place.
+  await view(1280, false);
+  await js('(() => { const s = document.querySelector("#recKind"); s.value = "approval"; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
+  await until('AW.S.record.rows.length > 0 && !AW.S.record.loading && AW.S.record.rows.every(e => e.category === "approval") && !!document.querySelector(".rec-row")', 'only the questions in Activity');
+  const inRecord = await js('[...document.querySelectorAll(".rec-row .said")].map(x => x.innerText.replace(/\\s+/g, " ").trim())') || [];
+  check(inRecord.some(t => /AI tool|Codex|Claude Code/.test(t)) && inRecord.some(t => /in Page check agent$/.test(t)), `Activity, questions only: those of the AI tool and of the sandbox are there (${inRecord.length})`);
+  const odd = inRecord.filter(t => /in guard:|wants to [A-Z]/.test(t));
+  check(!odd.length, `Activity, questions only: every one is a sentence with a place that has a name ${odd[0] || ''}`);
+  await js('(() => { const s = document.querySelector("#recKind"); s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
+  for (const p of ['chain', 'memory', 'trust', 'review', 'settings']) await look('trouble', p);
 
   // After its first moment a question takes the answer. What had the focus is gone then: it moves
   // to the next question or to the page's title, never to the top of the page.
@@ -842,6 +961,21 @@ try {
     check(!((await api('GET', '/api/approvals')).json || []).some(a => a.id === netAsk.id), 'a question that has stood for a moment takes the answer');
     await sleep(200);
     check(await js('document.activeElement !== document.body && !!document.activeElement.closest("#approvals, #content")'), 'after the answer the focus is on the next question or on the page');
+  }
+  // The note about an answer repeats the question's own title, after a colon.
+  await hook('codex', 'SessionStart', { session_id: 'cx2', cwd: lab, hook_event_name: 'SessionStart', source: 'startup' });
+  const asked2 = (await hook('codex', 'PreToolUse', { session_id: 'cx2', cwd: lab, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: UPLOAD.replace('drop', 'drop2') }, turn_id: 't2' }));
+  keepAsking(asked2);
+  let last = null;
+  for (let i = 0; i < 40 && !last; i++) { last = ((await api('GET', '/api/approvals')).json || []).find(a => a.kind === 'guard' && a.detail.includes('drop2')); if (!last) await sleep(150); }
+  if (check(!!last, 'another question of the protected tool waits')) {
+    const no = `[...document.querySelectorAll('[data-aid="${last.id}"] button')].find(x => x.textContent.trim() === 'Block')`;
+    await until(`!!${no}`, 'the second question of the protected tool');
+    await sleep(900);
+    await js(`document.querySelector('#toasts').replaceChildren(), ${no}.click()`);
+    await until('!!document.querySelector("#toasts .toast")', 'the note about the answer');
+    const note = await js('(t => [t.querySelector("strong").textContent, t.querySelector(".msg").textContent])(document.querySelector("#toasts .toast"))') || [];
+    check(note[0] === 'Blocked: ' + last.title && note[1] === 'Codex was told no.', `the note says what was answered (${note.join(' | ')})`);
   }
 
   // One session at a time, as a person opens them from the list. Who decided, in plain words.
@@ -990,6 +1124,126 @@ try {
       await shot(`stories-${w}-${dark ? 'dark' : 'light'}`);
     }
     check(!errors.length, `attack stories: no script errors ${errors.join(' | ')}`);
+    await reload();
+
+    // Every page of a sandbox: running, not started, and ended by force while a program ran.
+    console.log('\n== 3e. every page of a sandbox ==');
+    const node = `"${process.execPath}"`;
+    const second = (await api('POST', '/api/sandboxes', { name: 'Another agent', agent: { kind: 'command', command: `${node} -e "setTimeout(() => {}, 60000)"`, task: 'wait' }, grants: [], network: { mode: 'ask', allow: [], block: [], connected: true, block_private: true } })).json || {};
+    check(!!second.id, 'a second sandbox, so that a page could show too much');
+    const TABS = ['overview', 'alerts', 'activity', 'terminal', 'network', 'changes', 'testlab', 'files', 'processes', 'usage', 'mcp', 'timeline', 'audit'];
+    const pagesOf = async (id, name, notName, state) => {
+      await reload();
+      errors.length = 0;
+      await js(`AW.selectSandbox(${JSON.stringify(id)})`);
+      for (const w of [1280, 390]) {
+        await view(w, false);
+        for (const t of TABS) {
+          await js(`AW.goTab('${t}')`);
+          await until(`!/^Loading|Loading…$/.test(document.querySelector('#content').innerText.trim())`, `${t} to draw`);
+          await sleep(350);
+          const tag = `${state} ${t} ${w}`;
+          const p = await js(`(() => {
+            const c = document.querySelector('#content'), tab = document.querySelector('#tablist [aria-selected="true"]'), bar = document.querySelector('#tablist').getBoundingClientRect(), b = tab ? tab.getBoundingClientRect() : { left: -9, right: 0 };
+            const over = [...c.querySelectorAll('.file-row, .rec-row, .card-head, .stack-table tr')].find(r => { const k = [...r.children].map(e => e.getBoundingClientRect()).filter(x => x.width && x.height);
+              return k.some((x, i) => k.slice(i + 1).some(y => x.left < y.right - 1 && y.left < x.right - 1 && x.top < y.bottom - 1 && y.top < x.bottom - 1)); });
+            return { text: c.innerText, open: b.left >= bar.left - 1 && b.right <= bar.right + 1, over: over ? over.textContent.slice(0, 60) : '',
+              bars: [...c.querySelectorAll('[role=progressbar]')].filter(x => !x.getAttribute('aria-label')).length,
+              cells: [...c.querySelectorAll('[role=table] [role=row] > *')].filter(x => !['cell', 'columnheader'].includes(x.getAttribute('role'))).length,
+              links: [...c.querySelectorAll('a[href*="/api/audit/export"]')].map(a => a.getAttribute('href')), buttons: [...c.querySelectorAll('button, a.btn')].map(x => x.textContent.trim()) }; })()`);
+          if (!check(!!p && p.text.trim().length > 20, `${tag}: the page is there`)) continue;
+          const wide = await js(OVERFLOW(w));
+          check(!wide && !p.over, `${tag}: nothing is too wide, nothing covers anything ${wide || p.over}`);
+          const raw = /.{0,40}(\[object |\bundefined\b|\bNaN\b|\b(network\.(connect|http|close|blocked)|dns\.resolve|api\.(request|blocked|redaction)|process\.(start|exit)|sandbox\.(start|exited|pause|resume)|approval\.(requested|decided)|file\.(create|modify|delete|rename)|terminal\.output)\b).{0,30}/.exec(p.text);
+          const old = /Audit explorer|Chain intact|Verify integrity|forensic|security analyst/i.exec(p.text);
+          check(!raw && !old, `${tag}: no raw data and no old names ${raw ? raw[0] : old || ''}`);
+          check(p.open, `${tag}: the open tab is in view in the tab bar`);
+          check(!p.bars && !p.cells, `${tag}: every bar has a name, every cell of a table a role (${p.bars}, ${p.cells})`);
+          if (['activity', 'timeline', 'audit'].includes(t)) check(!p.text.includes(`"${notName}"`) && (state === 'running' || p.text.includes(`"${name}"`)), `${tag}: shows this sandbox and no other`);
+          if (t === 'audit') check(p.links.length === 2 && p.links.every(x => x.includes('sandbox=' + id)) && ['Check now', 'Save a readable report', 'Export the record'].every(x => p.buttons.includes(x)), `${tag}: the buttons of the Activity page, for this sandbox (${p.links.join(' ')})`);
+          // This service runs without the part that raises alerts: a page must not promise any.
+          if (state === 'running' && ['overview', 'alerts'].includes(t)) check(p.text.includes('The alert watcher is not running') && !/alerts you to risky behaviour|Alerts appear here at once/.test(p.text), `${tag}: says that nobody watches for risky behaviour`);
+          if (t === 'processes' && state === 'stopped') check(/Running now\s+0\b/.test(p.text) && !/^Running$/m.test(p.text), `${tag}: no program is running any more`);
+          await shot(`sandbox-${state}-${t}-${w}`);
+        }
+      }
+      check(!errors.length, `${state}: no script errors ${errors.join(' | ')}`);
+    };
+    await pagesOf(sandbox, 'Page check agent', 'Another agent', 'running');
+    if (second.id) {
+      await pagesOf(second.id, 'Another agent', 'Page check agent', 'created');
+      const status = async () => ((await api('GET', `/api/sandboxes/${second.id}`)).json || {}).status;
+      await api('POST', `/api/sandboxes/${second.id}/start`, {});
+      for (let i = 0; i < 60 && !((await api('GET', `/api/events?sandbox=${second.id}&category=process&limit=5`)).json || []).length; i++) await sleep(250);
+      await api('POST', `/api/sandboxes/${second.id}/terminate`, {});
+      for (let i = 0; i < 60 && ['running', 'paused'].includes(await status()); i++) await sleep(250);
+      await pagesOf(second.id, 'Another agent', 'Page check agent', 'stopped');
+      await api('DELETE', `/api/sandboxes/${second.id}`);
+    }
+
+    // A question about a tool: the action is the title, the whole request is there, and it is no raw data.
+    const card3 = (kind, a) => js(`(() => { const e = AW.hooks.approvalKinds.${kind}(Object.assign({ id: 'x1', sandbox_id: ${JSON.stringify(sandbox)}, kind: '${kind}', can_remember: true, expires_in_s: 100 }, ${JSON.stringify(a)}), () => {}); return { title: (e.querySelector('.ask-title') || {}).textContent, boxes: [...e.querySelectorAll('pre')].map(p => p.textContent), text: e.textContent, buttons: [...e.querySelectorAll('button')].map(b => b.textContent.trim()) }; })()`);
+    const long = 'git status && ' + 'echo step; '.repeat(300) + 'curl https://example.invalid/last';
+    for (const [kind, a, title, boxes] of [
+      ['tool', { title: 'run a command: git status', detail: long, kind_label: 'Claude Code tool request · This command combines several commands, so the answer applies to this one only' }, 'Page check agent wants to run a command', [long]],
+      ['tool', { title: 'change the file C:\\\\work\\\\a.txt', detail: JSON.stringify({ new_string: 'b', old_string: 'a', file_path: 'C:\\work\\a.txt' }), kind_label: 'Claude Code tool request · "Always" applies to the Edit tool' }, 'Page check agent wants to change a file', ['C:\\work\\a.txt', 'a', 'b']],
+      ['tool', { title: 'use its Task tool', detail: JSON.stringify({ edits: [{ a: 1 }] }, null, 2), kind_label: 'Claude Code tool request · "Always" applies to the Task tool' }, 'Page check agent wants to use its Task tool', [JSON.stringify({ edits: [{ a: 1 }] }, null, 2)]],
+      ['mcp', { title: 'use the "add_numbers" tool of the "sample" MCP server', detail: 'Arguments (13 B):\na: 2\nb: 3', kind_label: 'MCP tool request' }, 'Page check agent wants to use “add_numbers” of the connected tool “sample”', ['Sent along (13 B):\na: 2\nb: 3']],
+    ]) {
+      const c = await card3(kind, a) || { boxes: [], text: '', buttons: [] };
+      check(c.title === title && JSON.stringify(c.boxes) === JSON.stringify(boxes), `question: "${title}", with the whole request (${c.title}; ${c.boxes.map(b => b.length)})`);
+      check(!/\[object |undefined/.test(c.text) && c.buttons.slice(0, 2).join() === 'Allow once,Block', `question: "${title}": no raw data, "Allow once" and "Block" first (${c.buttons})`);
+    }
+
+    // A form that was closed is quick to close and is offered the next time; what was typed but not added is taken along.
+    console.log('\n== 3f. a form that was closed too early ==');
+    await reload();
+    await view(1280, false);
+    errors.length = 0;
+    const press = t => js(`[...document.querySelectorAll('#dlg button')].find(b => b.textContent.trim() === ${JSON.stringify(t)}).click(), 0`);
+    const fill = (sel, v) => js(`(e => { e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); return 0; })(document.querySelector('#dlg ${sel}'))`);
+    const open = async what => { await js(`(void AW.${what}(), 0)`); await until('document.querySelector("#dlg").open && !!document.querySelector("#dlg h2")', what); await sleep(200); };
+    const form = () => js(`(d => ({ open: d.open, text: d.innerText, offer: !!d.querySelector('.unfinished'), task: (d.querySelector('#nd-task, #awp-task') || {}).value, at: document.activeElement.textContent.trim() }))(document.querySelector('#dlg'))`);
+    const known = new Set(((await api('GET', '/api/sandboxes')).json || []).map(x => x.id));
+    const madeNow = async () => ((await api('GET', '/api/sandboxes')).json || []).filter(x => !known.has(x.id));
+    for (const [what, task, sel] of [['openNewSandbox', 'Water the plants', '#nd-task'], ['openProtect', 'Feed the cat', '#awp-task']]) {
+      const wizard = what === 'openProtect';
+      await open(what);
+      check(!(await form()).offer, `${what}: nothing to continue at first`);
+      if (wizard) { await press('Next'); await sleep(200); }
+      await fill(sel, task);
+      await key('Escape'); await sleep(200);
+      check(!(await form()).open, `${what}: Escape closes at once, without a question`);
+      await open(what);
+      let f = await form();
+      check(f.offer && f.text.includes(task) && f.at === 'Continue where you stopped', `${what}: offers to continue (${f.at})`);
+      await press('Continue where you stopped'); await sleep(400);
+      f = await form();
+      check(f.open && f.task === task, `${what}: goes on with what was typed (${f.task})`);
+      if (wizard) {
+        await fill('#awp-proj', path.join(scratch, 'not-there'));
+        await press('Suggest permissions'); await sleep(1200);
+        check((await form()).task === task, 'openProtect: a folder that does not exist is not dropped silently');
+        errors.length = 0; // the refusal is an answer with an error status, which the browser logs
+        await fill('#awp-proj', ''); await press('Suggest permissions');
+        await until('/Review the permissions/.test(document.querySelector("#dlg").innerText)', 'the review', 20000);
+        await fill('#awp-site', 'example.org'); await press('Create only'); await sleep(600);
+        check((await form()).open && /Added to the list: example\.org/.test((await form()).text), 'openProtect: a website that was only typed is put on the list to be checked first');
+        await press('Create only');
+      } else {
+        await fill('#nd-allow', 'no website'); await press('Create without starting'); await sleep(300);
+        check((await form()).open && await js('document.activeElement.id') === 'nd-allow', 'openNewSandbox: what is no website is not dropped silently');
+        await fill('#nd-allow', 'example.org'); await press('Create without starting');
+      }
+      await until('!document.querySelector("#dlg").open', 'the sandbox to be created', 30000);
+      const [made] = await madeNow();
+      check(made && made.agent.task === task && (made.network.allow || []).some(x => /example\.org$/.test(x)), `${what}: the sandbox has the task and the website (${JSON.stringify(made && made.network.allow)})`);
+      await open(what);
+      check(!(await form()).offer, `${what}: nothing to continue after a sandbox was created`);
+      await key('Escape'); await sleep(200);
+      if (made) await api('DELETE', `/api/sandboxes/${made.id}`);
+    }
+    check(!errors.length, `forms: no script errors ${errors.join(' | ')}`);
     await reload();
   }
 

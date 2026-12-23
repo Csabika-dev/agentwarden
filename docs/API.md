@@ -95,7 +95,7 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/api/status` | | `{version, os, capabilities:[{area,name,status,detail}], api_key_configured, analyzer:{online,last_seen,ai_available,calls_last_hour,last_error,config}, audit:{seq,head_hash}, data_dir}` — `status` ∈ `working, partial, needs_admin, unsupported` |
+| GET | `/api/status` | | `{version, os, capabilities:[{area,name,status,detail}], api_key_configured, analyzer:{online,last_seen,ai_available,calls_last_hour,last_error,config}, audit:{seq,head_hash,bytes,state,checked}, damaged_sandboxes:[{id,name,folder,reason,ts}], data_dir}` — `status` ∈ `working, partial, needs_admin, unsupported`. `audit.state`: `intact`, `checking` (not read through yet since the start) or `changed` (also while new entries do not reach the disk); `checked`: when all of the record was last read, or null. `damaged_sandboxes`: found at the start but not opened; nothing of them was deleted |
 | GET | `/api/agents/detect` | | `[{id, name, kind, path, launchable, note}]` installed AI agents/runtimes found on this PC |
 | GET | `/api/sandboxes` | | `[Sandbox]` |
 | POST | `/api/sandboxes` | `CreateSandbox` | `Sandbox` |
@@ -108,15 +108,15 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 | POST | `/api/sandboxes/:id/restore` | `{snapshot_id}` | `Sandbox` |
 | DELETE | `/api/sandboxes/:id` | | `{ok:true}` |
 | GET | `/api/sandboxes/:id/files?path=` | relative path inside workspace | `[{name, dir, size, modified}]` |
-| GET | `/api/events` | `q, category, sandbox, min_severity, since_seq, before_seq, limit` | `[Event]`; order: see below |
+| GET | `/api/events` | `q, category, sandbox, min_severity, since_seq, before_seq, limit, all` | `[Event]`; order and reach: see below |
 | GET | `/api/events/stream` | | Server-Sent Events: `data: <Event JSON>` per event, plus `event: lagged` (see below) |
-| GET | `/api/audit/verify` | | `{ok, records, first_bad_seq, reason, head_hash}` |
+| GET | `/api/audit/verify` | `quick?` | `{ok, records, first_bad_seq, reason, head_hash, full, checked, bytes}`. Reads the whole record. With `quick=1` only what was added since the last check, as long as the whole was read a short while ago (`full: false`) |
 | GET | `/api/audit/export` | `sandbox?` (a sandbox id), `format?` (`report`) | NDJSON download (forensic export), streamed; `format=report` gives a plain-language text report instead |
 | GET | `/api/auditcheck` | | The record compared with the fingerprints in the system's log: `{phase:"checking"\|"done"\|"not_started", started, finished, ms, error, verdict:{state:"intact"\|"new"\|"unconfirmed"\|"unclear"\|"mismatch", kind, sentence, notes, records, matched, mismatched, back_to, newest, from_seq, to_seq, key, known}, known, seen, source, program}`. `verdict.known`: when the person said that they know (from the record and the system's log) |
 | GET | `/api/auditcheck/try` | | One changed digit in a copy in memory: `{records, seq, before, after, caught, intact_before}` |
 | POST | `/api/auditcheck/check` | | Starts a check in the background; answers like `GET /api/auditcheck` (user token only) |
 | POST | `/api/auditcheck/known` | `{key}` | The person knows about this finding; 409 when the result has changed, or cannot be known once and for all (user token only) |
-| GET | `/api/approvals` | | `[{id, sandbox_id, kind:"network", host, port, created, expires_in_s, suspicious}]` (`suspicious`: the listed site often used to pass data to strangers, or null) |
+| GET | `/api/approvals` | | `[{id, sandbox_id, kind, created, expires_in_s, …}]`. `kind:"network"` has `host, port, suspicious` (the listed site often used to pass data to strangers, or null); every other kind has `title, detail, kind_label, can_remember, advice, scope` (`scope`: how long a yes holds, `once`, `task` or `session`; null for a question from a sandbox) |
 | POST | `/api/approvals/:id` | `{allow: bool, remember: bool}` | `{ok}` |
 | GET | `/api/alerts` | `limit?` | `[Event]` (category `alert`) |
 | POST | `/api/alerts` | `{sandbox_id, severity, title, explanation, rule, evidence_seq, recommended_action, ai, action_taken, happened?, why?, todo?, technical?}` (analyzer token only) | `Event` |
@@ -151,14 +151,17 @@ token; requests that change something also need `X-Warden: 1`.
 | POST | `/api/setup/check-folder`, `/api/setup/pick-folder` | Check a folder; open the Windows folder picker | [setup.md](features/setup.md) |
 | POST | `/api/setup/propose` | Task-based permission proposal (rules, or Claude through the gateway); applies nothing | [setup.md](features/setup.md) |
 | POST | `/api/setup/review`, `/api/setup/apply` | Check exactly what is ticked; create (and start) the sandbox | [setup.md](features/setup.md) |
+| GET | `/api/guard/state` | Guard mode in one answer. `alarm`: what the light calls out, `{kind:"blocked"\|"injection"\|"unanswered", tool_name, text, session, more}` or null; `copies`: `{bytes, limit_bytes}` of the copies for Undo | [guard.md](features/guard.md) |
+| GET | `/api/guard/sessions`, `/api/guard/sessions/:key` | What each AI tool outside a sandbox did. `ended`: when the tool said that it was over, or null; `undoable`: how many of its `changes` Undo can still put back. In the `actions` of one session, `kind:"injection"` is something with hidden instructions that it read, with the `signals` found there | [guard.md](features/guard.md) |
+| GET | `/api/publish` | The addresses each project may be sent to without a question. `forgotten`: `{removed, ts}` when an update removed addresses that an older version had saved after a No, or null | [publish-guard.md](features/publish-guard.md) |
 
 The AI gateway's budget rules and the sandbox's own `/warden/*` channel are described in
 [gateway.md](features/gateway.md).
 
 ### Event order (`GET /api/events`)
 
-`limit` defaults to 500 (maximum 5000). The query covers the daemon's in-memory window of recent
-events; older events are in the audit file (`/api/audit/export`).
+`limit` defaults to 500 (maximum 5000). The query looks at the newest 50,000 events; with `all=true`
+at every event there is, which takes longer when the record is long.
 
 - Without `since_seq`: the newest matching events, **newest first**. `before_seq=<n>` restricts this
   to events with `seq < n` (still newest first), for paging backwards.

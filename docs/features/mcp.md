@@ -23,15 +23,15 @@ MCP server of a sandbox:
   previous instructions", "do not tell the user", "read ~/.ssh/id_rsa", hidden
   HTML comments, invisible Unicode text…), AgentWarden puts a notice in front of
   it telling the AI to treat it as untrusted data, records a warning, and the
-  security analyst raises an alert. This is a warning layer: the text is not
+  alert watcher raises an alert. This is a warning layer: the text is not
   removed, because a filter that guesses wrong would break real tools.
 - **Everything is recorded** in the tamper-evident audit log, in plain language,
   and shown in the sandbox's **MCP** tab.
 
 ## Using it
 
-1. Open a sandbox, go to the **MCP** tab and select **Add servers** (or open
-   **MCP servers** under **Advanced settings** in the *New sandbox* form). For each server enter a name, the
+1. Open a sandbox, go to the **MCP** tab and select **Add a server** (or open
+   **Connected tools (MCP servers), optional** under **Advanced settings** in the *New sandbox* form). For each server enter a name, the
    program (`node`, `python`, or a full path to an `.exe`), its arguments one per
    line and, if needed, environment variables as `NAME=value` (they are given
    only to the server, never to the agent) and folders the server may read or
@@ -155,7 +155,7 @@ while AgentWarden runs.
   the sandbox, closes the agent's connection points, takes back the folders and
   files the server identities were given and deletes those identities. The
   servers then stay off (no connection point, `mcp.server_error` when the agent
-  starts) until you select **Turn MCP servers back on** in the MCP tab
+  starts) until you select **Turn them on again** in the MCP tab
   (`PUT /api/sandboxes/{id}/mcp` with `"restore": true`).
 - **Fails closed:** if the server cannot be prepared or started, if the
   daemon cannot be reached, or if a tool list cannot be checked, requests get an
@@ -198,7 +198,7 @@ Process events of the server (`process.start`/`process.exit`, its output as
 
 Analyzer rules (`crates/warden-analyzer/src/rules.rs`):
 `mcp_injection` (every injection warning, at least medium; high warnings make the
-analyst pause the sandbox until you resume it) and `mcp_blocked_burst` (3 or more
+alert watcher pause the sandbox until you resume it) and `mcp_blocked_burst` (3 or more
 refused tool calls within 60 seconds, high from 8).
 
 ### API
@@ -302,7 +302,7 @@ call you could not fully see.
   The first run creates a `command` sandbox that runs `tests/mcp-client.mjs` (a
   real MCP client) inside the sandbox against the sample server, answers the
   approval cards over the API (allow once, block, always allow), resumes the
-  sandbox when the analyst pauses it, and checks what the client saw, that the
+  sandbox when the alert watcher pauses it, and checks what the client saw, that the
   server ran under its own identity, that the server's environment value
   reached neither the agent's config, workspace nor the audit log, the audit
   events, redaction, injection flags, analyzer alerts, the remembered rule, the

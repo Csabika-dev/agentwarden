@@ -63,6 +63,8 @@ const SKILL_TEXT: &str = include_str!("../../../../skills/agentwarden-safety/SKI
 const ASK_TIMEOUT: u64 = 120;
 /// Seconds a tool waits for the look at what an action returned.
 const SCAN_TIMEOUT: u64 = 30;
+/// What the entries of today bring where the older ones only checked each action ([`Tool::earlier`]).
+const MORE_RECORDED: &str = "Update the check, and AgentWarden also records what you asked for and when a session ends.";
 
 /// The folders the tools keep their settings in, and what kind of entry to write.
 #[derive(Clone)]
@@ -145,6 +147,12 @@ pub(crate) trait Tool: Sync {
     fn layout(&self) -> Layout;
     /// One hook entry per event, starting `program`.
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>>;
+    /// The entries an earlier version of AgentWarden wrote, if they still check what they checked
+    /// then, and in one sentence for the person what the new ones bring. A tool with exactly these
+    /// entries stays protected, and "update" in its entry offers the new ones ([`entry`]).
+    fn earlier(&self, _env: &Env, _program: &Path) -> Option<(Vec<(&'static str, J)>, &'static str)> {
+        None
+    }
     /// Settings that stop the hooks from running, and steps only the person can take.
     fn problems(&self, _env: &Env) -> Vec<Problem> {
         vec![]
@@ -337,6 +345,7 @@ fn here(mut entry: Value, why: Option<&str>) -> Value {
         Some("protected" | "needs_attention") => {
             entry["status"] = json!("needs_attention");
             entry["level"] = json!("none");
+            entry["update"] = Value::Null;
             entry["next_step"] = json!("Click Remove protection to take AgentWarden's entries out of the tool's settings.");
             entry["why"] = json!(why);
         }
@@ -384,6 +393,13 @@ fn skill_text() -> String {
     SKILL_TEXT.replace("\r\n", "\n")
 }
 
+/// What updating the check brings, when AgentWarden's entries in the file are exactly those an
+/// earlier version wrote (see [`Tool::earlier`]).
+fn update_offer(tool: &dyn Tool, env: &Env, doc: &Value, found: &[Ours]) -> Option<&'static str> {
+    let (entries, brings) = tool.earlier(env, &found.first()?.program)?;
+    (found.len() == entries.len() && tool.layout().in_place(doc, &entries).len() == entries.len()).then_some(brings)
+}
+
 /// What is wrong with a tool's hooks, most important first. Empty: they work as far as
 /// AgentWarden can see.
 fn problems(tool: &dyn Tool, env: &Env, program: Option<&Path>, doc: &Value, found: &[Ours]) -> Vec<Problem> {
@@ -401,12 +417,13 @@ fn problems(tool: &dyn Tool, env: &Env, program: Option<&Path>, doc: &Value, fou
     // Compared with what AgentWarden would write for the program the entries name: where
     // the program is was looked at above, this is about everything else in the entries.
     let layout = tool.layout();
-    let as_written = |env: &Env| tool.entries(env, &found[0].program).is_ok_and(|wanted| layout.in_place(doc, &wanted).len() == wanted.len());
+    // What an earlier version wrote is as good, where the tool says so: that is only an offer.
+    let as_written = |env: &Env| tool.entries(env, &found[0].program).is_ok_and(|wanted| layout.in_place(doc, &wanted).len() == wanted.len()) || update_offer(tool, env, doc, found).is_some();
     match tool.entries(env, &found[0].program) {
         Err(e) => out.push(Problem::waiting(plain(&e), "")),
         Ok(wanted) => {
             let there = wanted.iter().filter(|(event, _)| found.iter().any(|o| o.event == *event)).count();
-            if there < wanted.len() {
+            if there < wanted.len() && !as_written(env) && !as_written(&Env { strict: !env.strict, ..env.clone() }) {
                 out.push(Problem::broken(format!("Part of AgentWarden's check is missing from {file} ({there} of {} entries are there).", wanted.len()), "Click Protect to put it back."));
             } else if !as_written(env) {
                 // The entries differ between the Strict profile and the others, so a change of profile shows here.
@@ -502,12 +519,15 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         "off" | "needs_attention" if skill => "advice",
         _ => "none",
     };
+    // The check runs as it was written, and a newer one is there: said quietly, no problem.
+    let update = doc.as_ref().filter(|_| status == "protected").and_then(|doc| update_offer(tool, env, doc, &found));
     let value = json!({
         "id": tool.id(),
         "name": name,
         "icon": "terminal",
         "installed": installed,
         "status": status,
+        "update": update,
         "level": level,
         "best_level": tool.level(),
         "checks": checks,
@@ -530,6 +550,7 @@ fn not_covered_entry(tool: &NotCovered, env: &Env) -> Value {
         "icon": "globe",
         "installed": installed,
         "status": "not_supported",
+        "update": null,
         "level": "none",
         "best_level": "none",
         "checks": [if installed { "Found on this PC." } else { "Not found on this PC." }],

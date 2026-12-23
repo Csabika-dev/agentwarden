@@ -262,6 +262,36 @@ async fn silence_is_a_failure_and_the_rest_is_not_sent() {
     assert_eq!((n("no_answer"), n("no_answer") + n("not_tried")), (GIVE_UP_AFTER, r.checks.len()));
 }
 
+/// AgentWarden mends what a hook needs within seconds: a gap in the middle of a check is a
+/// failure too, and is not told as if nothing was checked any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_without_an_answer_is_told_apart_from_no_answer_at_all() {
+    let (app, _home) = daemon("lab-gap");
+    let usual = check(&app).await;
+    let silent = |at: &[usize]| {
+        let mut r = Report { checks: usual.checks.clone(), ..Default::default() };
+        for i in at {
+            r.checks[*i] = r.checks[*i].clone().without("no_answer", "x");
+        }
+        sum_up(&mut r);
+        r
+    };
+    let n = usual.checks.len();
+    let r = silent(&[3]);
+    assert_eq!((r.tone.as_str(), r.headline), ("danger", format!("AgentWarden did not answer 1 of {n} messages, so an action like it might not have been checked.")));
+    assert!(r.detail.starts_with("It answered the messages after that. Test again: if this comes back, restart AgentWarden."), "{}", r.detail);
+    assert!(silent(&[3, 5]).headline.starts_with(&format!("AgentWarden did not answer 2 of {n} messages, so actions like them")));
+    // The last one that was sent got no answer: it may be so still.
+    let r = silent(&[3, n - 1]);
+    assert_eq!((r.tone.as_str(), r.headline.as_str()), ("danger", "AgentWarden did not answer, so your AI tools' actions may not be checked."));
+    // A wrong answer is not lost behind it.
+    let mut r = Report { checks: usual.checks.clone(), ..Default::default() };
+    r.checks[0].verdict = "wrong".into();
+    r.checks[1] = r.checks[1].clone().without("no_answer", "x");
+    sum_up(&mut r);
+    assert!(r.checks[0].attack && r.detail.starts_with("1 of 19 pretend attacks got a wrong answer."), "{}", r.detail);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn each_tools_own_format_is_understood_and_never_leaves_a_question() {
     let (app, home) = daemon("lab-formats");
