@@ -1,0 +1,79 @@
+# Temporary, for this branch only: how far is the download for Apple chips that an Intel Mac makes
+# from the one that was made and checked on an Apple chip (run 51384658124)? Both of one commit.
+name: Compare the downloads for Apple chips
+on:
+  push:
+    branches: [unix-tests]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: new
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 8a27f260f85079612b0908929bd74134f6f2fdc9
+          path: agentwarden
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add aarch64-apple-darwin && rustc -vV && xcodebuild -version && ld -v 2>&1 | head -2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The one from an Apple chip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 51384658124 --repo "$GITHUB_REPOSITORY" -n macos-arm64 -D "$RUNNER_TEMP/real" && ls -l "$RUNNER_TEMP/real"
+      - name: Its twin, made here
+        run: |
+          cp new/packaging/* agentwarden/packaging/
+          cd agentwarden
+          node packaging/package-unix.mjs --apple-chip --allow-dirty --out "$RUNNER_TEMP/twin"
+      - name: Compare
+        run: |
+          cat > "$RUNNER_TEMP/compare.mjs" <<'JS'
+          import crypto from 'node:crypto';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { spawnSync } from 'node:child_process';
+          const [a, b] = process.argv.slice(2);
+          const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+          const tree = d => new Map(walk(d).map(f => [path.relative(d, f), f]));
+          const A = tree(a), B = tree(b), sum = f => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+          const run = (...x) => { const r = spawnSync(x[0], x.slice(1), { encoding: 'utf8', maxBuffer: 1 << 28 }); return `${r.stdout}${r.stderr}`; };
+          const only = (x, y) => [...x].filter(k => !y.has(k));
+          console.log(`files: ${A.size} and ${B.size}. Only in the one from an Apple chip: ${only(A.keys(), B).join(', ') || 'none'}. Only in the twin: ${only(B.keys(), A).join(', ') || 'none'}`);
+          console.log(`files with another content: ${[...A.keys()].filter(k => B.has(k) && sum(A.get(k)) !== sum(B.get(k))).join(', ')}`);
+          const blocks = f => run('otool', '-l', f).split(/^Load command \d+$/m).slice(1).map(t => {
+            const get = k => t.match(new RegExp(`^\\s+${k} (.*)$`, 'm'))?.[1], cmd = get('cmd');
+            if (cmd === 'LC_SEGMENT_64') return { cmd: `${cmd} ${get('segname')}`, sections: [...t.matchAll(/sectname (\S+)\s+segname (\S+)\s+addr \S+\s+size (\S+)/g)].map(m => [`${m[2]},${m[1]}`, Number(m[3])]) };
+            if (cmd === 'LC_BUILD_VERSION') return { cmd, more: `platform ${get('platform')} minos ${get('minos')} sdk ${get('sdk')} tool ${get('tool')} ${get('version')}` };
+            if (/DYLIB|DYLINKER/.test(cmd)) return { cmd: `${cmd} ${get('name')}`, more: `${get('current version')} / ${get('compatibility version')}` };
+            return { cmd };
+          });
+          for (const p of [...A.keys()].filter(k => /\/bin\//.test(k)).sort()) {
+            const x = A.get(p), y = B.get(p), bx = blocks(x), by = blocks(y);
+            console.log(`\n== ${path.basename(p)}: ${fs.statSync(x).size} and ${fs.statSync(y).size} bytes`);
+            const nx = bx.map(l => l.cmd), ny = by.map(l => l.cmd);
+            console.log(`   load commands: ${nx.length} and ${ny.length}, ${nx.join('|') === ny.join('|') ? 'the same, in the same order' : `DIFFERENT: ${only(nx, new Set(ny)).join(', ')} / ${only(ny, new Set(nx)).join(', ')}`}`);
+            for (const [i, l] of bx.entries()) if (l.more !== by[i]?.more) console.log(`   ${l.cmd}: ${l.more}  <>  ${by[i]?.more}`);
+            const sx = new Map(bx.flatMap(l => l.sections || [])), sy = new Map(by.flatMap(l => l.sections || []));
+            console.log(`   sections: ${[...sx.keys()].join() === [...sy.keys()].join() ? `the same ${sx.size}` : `DIFFERENT ${only(sx.keys(), sy)} / ${only(sy.keys(), sx)}`}; sizes that differ: ${[...sx].filter(([k, v]) => sy.get(k) !== v).map(([k, v]) => `${k} ${v}/${sy.get(k)}`).join(', ') || 'none'}`);
+            const ux = new Set(run('nm', '-u', x).split('\n')), uy = new Set(run('nm', '-u', y).split('\n'));
+            console.log(`   functions of macOS that it calls: ${ux.size - 1} and ${uy.size - 1}; only in the one: ${only(ux, uy).join(' ') || 'none'}; only in the twin: ${only(uy, ux).join(' ') || 'none'}`);
+            const sign = f => run('codesign', '-dvv', f).split('\n').filter(l => /^(Format|CodeDirectory|Signature|TeamIdentifier)/.test(l)).join('; ');
+            console.log(`   signature: ${sign(x)}\n         and: ${sign(y)}`);
+          }
+          JS
+          mkdir -p "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+          tar -xzf "$RUNNER_TEMP"/real/*.tar.gz -C "$RUNNER_TEMP/a"
+          tar -xzf "$RUNNER_TEMP"/twin/*.tar.gz -C "$RUNNER_TEMP/b"
+          node "$RUNNER_TEMP/compare.mjs" "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+          diff "$RUNNER_TEMP"/a/*/README-FIRST.txt "$RUNNER_TEMP"/b/*/README-FIRST.txt || true
