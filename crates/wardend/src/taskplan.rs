@@ -317,7 +317,7 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
         return false;
     }
     let cfg = crate::guard::settings(app).unwrap_or_default();
-    let ctx = crate::guard::context_in(app, false, vec![], s.cwd.as_deref());
+    let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     // Without a folder of its own the action is in the session's, checked as a plain folder.
     if a.cwd.is_none() {
@@ -480,14 +480,18 @@ mod tests {
         take_back(&app);
         assert!(brief(&app, "k1")["widened"].as_array().is_some_and(Vec::is_empty));
         // A message without a task keeps the plan.
-        assert!(prompt(&app, "k1", "claude-code", "ok").is_none());
+        assert!(prompt(&app, "k1", "claude-code", "thanks").is_none());
         assert_eq!(brief(&app, "k1")["task"], 2);
+        // A yes to what the AI proposed after a question lets it edit, in the same task.
+        let p = prompt(&app, "k1", "claude-code", "ok do that").unwrap();
+        assert!(!p.new_task && p.line.starts_with("For this task: edit files in this project."), "{p:?}");
+        assert_eq!((brief(&app, "k1")["task"].as_u64(), brief(&app, "k1")["writes"].as_bool()), (Some(2), Some(true)));
         // "publish it to npm" puts sending in the plan.
         prompt(&app, "k1", "claude-code", "Publish it to npm").unwrap();
         assert!(PlanAdviser.advise(&app, &v, &shell("npm publish"), &publish).is_none());
         let mut plans: Vec<_> = app.audit.query(&warden_core::audit::Filter { category: Some("guard".into()), limit: Some(500), ..Default::default() }).into_iter().filter(|e| e.action == "guard.plan").collect();
         plans.sort_by_key(|e| e.seq);
-        assert_eq!(plans.iter().map(|e| e.details["source"].as_str().unwrap()).collect::<Vec<_>>(), ["fixed", "you", "fixed", "you", "fixed"]);
+        assert_eq!(plans.iter().map(|e| e.details["source"].as_str().unwrap()).collect::<Vec<_>>(), ["fixed", "you", "fixed", "you", "you", "fixed"]);
         assert!(plans.iter().all(|e| !e.details.to_string().contains("failing")), "the request is never recorded");
     }
 
