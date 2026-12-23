@@ -113,14 +113,16 @@ case "$*" in
 esac
 [ -z "$AW_T_NO_START" ] || { echo "stand-in: cannot start"; exit 1; }
 echo "$0 $*" > "${unix(join(state, 'ps'))}/$$"
+${win ? '# Git Bash guesses which arguments are paths, and an apostrophe makes it guess wrong.\nfor a; do shift; case $a in /*) a=$(cygpath -m "$a") ;; esac; set -- "$@" "$a"; done' : ''}
 AW_T_PID=$$ exec "${unix(process.execPath)}" "${win ? join(root, 'daemon.mjs').replace(/\\/g, '/') : join(root, 'daemon.mjs')}" "$@"
 `);
 writeFileSync(join(root, 'daemon.mjs'), `
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 const arg = n => process.argv[process.argv.indexOf(n) + 1];
 const data = arg('--data'), state = ${JSON.stringify(state)};
+if (!resolve(data).toLowerCase().startsWith(${JSON.stringify(root.toLowerCase())})) { console.log('not in the folder of this test: ' + data); process.exit(1); }
 const conf = existsSync(join(state, 'daemon.json')) ? JSON.parse(readFileSync(join(state, 'daemon.json'), 'utf8')) : {};
 let tools = conf.tools ?? [], lockdown = !!conf.lockdown, decoy = !!conf.decoy, sandboxes = conf.sandboxes ?? [];
 const token = Math.random().toString(16).slice(2).padEnd(64, 'a');
