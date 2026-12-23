@@ -1,7 +1,7 @@
 //! Cursor, renamed Grok Build (the desktop app and the older `cursor-agent`):
 //! `<home>\.cursor\hooks.json`. The new terminal program `grok` has its own file (grok.rs).
 //!
-//! Built from docs/dev/tool-facts/cursor.md; not yet tested with the real program.
+//! Built from docs/tool-facts/cursor.md; not yet tested with the real program.
 //! What shapes this file:
 //! - On a hook that decides, an empty or unreadable answer BLOCKS the action. So every
 //!   event registered here always gets one valid JSON object, and nothing else is registered.
@@ -22,7 +22,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, compact, file, object, paths, reason, refused, search, text};
+use super::payload::{action, all_text, answer, compact, file, listing, object, paths, reason, refused, search, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -118,7 +118,8 @@ fn kind(tool: &str, input: &Value) -> ActionKind {
         "Read" => file(tool, input, &FILE, |paths| ActionKind::Read { paths }),
         "Delete" => file(tool, input, &FILE, |paths| ActionKind::Delete { paths }),
         // The fact sheet names the search tools but not their arguments.
-        "Grep" | "Glob" => search(input, &["path", "target_directory"]),
+        "Grep" => search(input),
+        "Glob" => listing(input),
         "WebFetch" => ActionKind::Web { url: text(input, &["url"]).into() },
         "WebSearch" => ActionKind::Web { url: text(input, &["query", "search_term"]).into() },
         _ => ActionKind::Other,
@@ -237,6 +238,8 @@ mod tests {
         // A search reads what it finds; a file under a name nobody knows is looked at as text.
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": ".", "path": "C:\\Users\\u\\.ssh" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\u\\.ssh".into()] });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": ".", "path": "deploy", "glob": ".env" }))).kind, ActionKind::Read { paths: vec!["deploy/**/.env".into()] });
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "Glob", json!({ "glob_pattern": "**/.env", "target_directory": "deploy" }))).kind, ActionKind::Read { paths: vec!["deploy".into()] });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Read", json!({ "uri": "C:\\p\\.env" }))).kind, ActionKind::Shell { command: r#"Read {"uri":"C:\\p\\.env"}"#.into() });
 
         // A connected tool: nothing to check in preToolUse, checked once in beforeMCPExecution,

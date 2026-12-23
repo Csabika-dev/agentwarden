@@ -4,6 +4,7 @@
 //! - `guard.json`: the settings (also read by the hook program when the daemon is off).
 //! - `guard/state.json`: the pause, today's counters, what the light calls out.
 //! - `guard/sessions/<key>/session.json`: one session; its file copies sit next to it.
+//! - `guard/unreadable/<day>_<key>`: what is left of a session whose notes cannot be read.
 //!
 //! Counters change on every hook call, so they are saved a moment later (see `tick`),
 //! not on the call itself. What matters after a crash (settings, pause, a file copy that
@@ -26,12 +27,18 @@ use crate::state::{write_atomic, AppRef};
 
 /// Sessions kept (the oldest are forgotten, with their file copies).
 pub const MAX_SESSIONS: usize = 200;
+/// Helpers (sub-agents) known by the session they work for.
+const MAX_HELPERS: usize = 2_000;
 /// Actions kept per session.
 pub const MAX_ACTIONS: usize = 200;
 /// How long an alarm stays on the light, unless the person has seen it.
 const ALARM_MINUTES: i64 = 15;
 /// Alarms kept at a time: the light shows the newest and counts the others.
 const MAX_ALARMS: usize = 100;
+/// A session that was not said to be over is still running for this long after its last sign.
+const RUNNING_MINUTES: i64 = 30;
+/// How long the rest of a session that cannot be read is kept.
+const UNREADABLE_DAYS: i64 = 30;
 /// The pauses a person can choose (minutes). Nothing longer is ever kept.
 pub const PAUSE_CHOICES: [u64; 3] = [15, 60, 480];
 
@@ -217,6 +224,11 @@ impl Session {
         self.files.iter().filter(|f| !f.existed).map(|f| f.path.clone()).collect()
     }
 
+    /// Whether its tool is still at work on it, as far as AgentWarden can tell.
+    fn running(&self) -> bool {
+        !self.ended && parse_time(&self.last_seen).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(RUNNING_MINUTES))
+    }
+
     /// Without what its files look like now: see [`with_changes`].
     fn summary(&self) -> Value {
         let project = self.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -324,6 +336,12 @@ pub fn of(app: &AppRef) -> Arc<Guard> {
     g
 }
 
+/// As after a restart: the next [`of`] loads what is in the data folder.
+#[cfg(test)]
+pub fn forget_for_test(app: &AppRef) {
+    all().lock().unwrap().remove(&app.data);
+}
+
 /// The memory a session is kept in: the daemon's, or a security test session's own.
 pub fn of_session(app: &AppRef, key: &str) -> Arc<Guard> {
     super::lab::guard_of(app, key).unwrap_or_else(|| of(app))
@@ -339,7 +357,7 @@ fn problem_text(kind: &str) -> &'static str {
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
         "copies" => "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.",
         "record" => "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written.",
-        _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools, so they are not listed.",
+        _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools. They are not listed, and what they changed cannot be undone here. The activity record says where the rest of them is.",
     }
 }
 
@@ -378,6 +396,29 @@ pub fn valid_key(key: &str) -> bool {
     key.len() == 10 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+fn unreadable(data: &Path) -> PathBuf {
+    data.join("guard").join("unreadable")
+}
+
+/// Moves the rest of a session whose notes are gone or damaged out of the way, so that it is
+/// said once and not at every start. Answers whether there is anything left of it: a folder in
+/// which nothing was saved yet is only removed.
+fn set_aside(data: &Path, session: &std::fs::DirEntry) -> bool {
+    if !session.file_type().is_ok_and(|t| t.is_dir()) {
+        return false; // no session: each of them is a folder
+    }
+    let dir = session.path();
+    // (Neither call removes a folder that holds something.)
+    let _ = std::fs::remove_dir(dir.join("backup"));
+    if std::fs::remove_dir(&dir).is_ok() {
+        return false;
+    }
+    let to = unreadable(data);
+    let _ = std::fs::create_dir_all(&to);
+    let _ = std::fs::rename(&dir, to.join(format!("{}_{}", Utc::now().format("%Y-%m-%d"), session.file_name().to_string_lossy())));
+    true
+}
+
 /// One short line of text from a tool: no control or invisible characters.
 pub fn clip(s: &str, n: usize) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || warden_core::inject::is_invisible(c) { ' ' } else { c }).collect();
@@ -412,8 +453,18 @@ impl Guard {
         let mut unread = 0;
         for entry in std::fs::read_dir(data.join("guard").join("sessions")).into_iter().flatten().flatten() {
             let key = entry.file_name().to_string_lossy().into_owned();
-            let Some(mut s) = read(entry.path().join("session.json")).and_then(|s| serde_json::from_str::<Session>(&s).ok()) else {
-                unread += 1;
+            let notes = match std::fs::read(entry.path().join("session.json")) {
+                Ok(b) => serde_json::from_slice::<Session>(&b).ok(),
+                // Another program holds the file at this moment: the session is whole, and is
+                // read again at the next start.
+                Err(e) if !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                    unread += 1;
+                    continue;
+                }
+                Err(_) => None,
+            };
+            let Some(mut s) = notes else {
+                unread += usize::from(set_aside(data, &entry));
                 continue;
             };
             // AgentWarden 0.2.1 did not note how large a version kept for undoing an Undo is.
@@ -426,7 +477,7 @@ impl Guard {
             }
         }
         if unread > 0 {
-            found.push(("sessions", json!({ "count": unread })));
+            found.push(("sessions", json!({ "count": unread, "folder": unreadable(data) })));
         }
         // What went unchecked and was not seen yet is still on the light after a restart.
         let problems = if saved.missed.is_empty() { vec![] } else { vec!["missed"] };
@@ -551,6 +602,14 @@ impl Guard {
             Some(About::Now) | None => {}
         }
         self.save_state();
+    }
+
+    /// Removes what was set aside long ago (see [`set_aside`]; the day is in the name). Answers
+    /// how many sessions that was.
+    pub fn drop_unreadable(&self) -> usize {
+        let day = |e: &std::fs::DirEntry| chrono::NaiveDate::parse_from_str(e.file_name().to_string_lossy().split_once('_')?.0, "%Y-%m-%d").ok();
+        let old = std::fs::read_dir(unreadable(&self.data)).into_iter().flatten().flatten();
+        old.filter(|e| day(e).is_some_and(|d| (Utc::now().date_naive() - d).num_days() > UNREADABLE_DAYS)).filter(|e| std::fs::remove_dir_all(e.path()).is_ok()).count()
     }
 
     /// At a start: "seen up to #200" says nothing about a record that ends at #50 now, because
@@ -755,6 +814,20 @@ impl Guard {
 
     // ---- sessions ----
 
+    /// A helper (sub-agent) works for the session that started it: what that session read, was
+    /// asked for and was allowed counts for the helper, too. The parent may be a helper itself
+    /// and then stands for its own parent's session here. A parent nobody has seen changes nothing.
+    pub fn adopt(&self, tool: &str, helper: &str, parent: &str) {
+        let id = |s: &str| (tool.to_string(), clip(s, 200));
+        let mut ss = self.sessions.lock().unwrap();
+        if ss.index.contains_key(&id(helper)) || ss.index.len() >= MAX_SESSIONS + MAX_HELPERS {
+            return;
+        }
+        if let Some(key) = ss.index.get(&id(parent)).cloned() {
+            ss.index.insert(id(helper), key);
+        }
+    }
+
     /// Finds the session of a tool's own session id, or opens one. Answers its key. A
     /// session the advisers have not heard of in this run (a new one, one that ended and
     /// goes on again, or one from before a restart) has an empty `told`: the caller tells
@@ -793,7 +866,8 @@ impl Guard {
                 for (_, k) in by_age.into_iter().take(extra) {
                     if let Some(old) = ss.all.remove(&k) {
                         forgotten.push((k.clone(), old.files.iter().filter(|f| f.on_disk()).count()));
-                        ss.index.remove(&(old.tool, old.id));
+                        // Under its own id and those of its helpers.
+                        ss.index.retain(|_, key| *key != k);
                     }
                     ss.dirty.remove(&k);
                 }
@@ -896,12 +970,12 @@ impl Guard {
         out
     }
 
-    /// The sessions that hold file copies, oldest first.
-    pub fn sessions_with_copies(&self) -> Vec<String> {
+    /// The sessions that hold file copies, oldest first, and whether each is still running.
+    pub fn sessions_with_copies(&self) -> Vec<(String, bool)> {
         let ss = self.sessions.lock().unwrap();
-        let mut v: Vec<(&str, &str)> = ss.all.values().filter(|s| s.files.iter().any(FileRec::on_disk)).map(|s| (s.last_seen.as_str(), s.key.as_str())).collect();
-        v.sort();
-        v.into_iter().map(|(_, k)| k.to_string()).collect()
+        let mut v: Vec<&Session> = ss.all.values().filter(|s| s.files.iter().any(FileRec::on_disk)).collect();
+        v.sort_by(|a, b| (&a.last_seen, &a.key).cmp(&(&b.last_seen, &b.key)));
+        v.into_iter().map(|s| (s.key.clone(), s.running())).collect()
     }
 
     // ---- saving ----

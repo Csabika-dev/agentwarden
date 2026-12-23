@@ -41,7 +41,9 @@ pub use tests::use_home;
 #[allow(unused_imports)] // the contract the dialects in `integrations` are written against
 pub(crate) use backup::norm_of;
 pub(crate) use deletes::few_saved;
-pub use dialect::{Dialect, HookEvent, HookReply, Outcome};
+pub use dialect::{listing, search, Dialect, HookEvent, HookReply, Outcome};
+/// Claude Code's time limits, for the settings writer in `integrations`.
+pub use claude::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 
 /// The home folder whose AI tools are protected. Tests point it at a temporary folder with
 /// `WARDEN_HOME`; everything that reads or writes a tool's settings must go through here.
@@ -193,7 +195,8 @@ fn keep_reachable(app: &AppRef, g: &store::Guard, exe: &Path, port: u16) {
 /// AgentWarden's own folders and the hook files it manages: never an AI tool's to change.
 /// Each also by the name it has on disk, where that differs from how it was given.
 fn own_paths(data: &Path) -> Vec<PathBuf> {
-    let mut own = vec![data.to_path_buf()];
+    // (Its keys also on their own: a search through the folder above them comes to them.)
+    let mut own = vec![data.to_path_buf(), data.join("secrets")];
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         own.push(dir);
     }
@@ -290,6 +293,10 @@ pub fn start(app: &AppRef, port: u16) {
     deletes::register();
     let g = store::of(app);
     g.seen_within(app.audit.head().0);
+    let dropped = g.drop_unreadable();
+    if dropped > 0 {
+        app.record(Draft::new("guard", "guard.backup", "daemon").details(json!({ "skipped": "unreadable", "sessions": dropped })));
+    }
     // Without that file no tool's hook finds this daemon: nothing would be checked while
     // everything looked fine. So it is recorded and shown on the light. Where Guard mode does
     // not work at all, that is no problem to repair: the list of AI tools says it.

@@ -168,15 +168,15 @@ async fn risky_actions_ask_in_claude_code_or_are_blocked() {
     let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": secret }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     let reason = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(reason.starts_with("AgentWarden: this would read your SSH keys"), "{reason}");
+    assert!(reason.starts_with("AgentWarden: Claude Code wants to read your SSH keys: ") && reason.ends_with("id_rsa."), "{reason}");
     // Strict: blocked, and the model is told why and what to do.
     let (st, cfg) = call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
     assert_eq!((st, cfg["config"]["profile"].as_str()), (StatusCode::OK, Some("strict")));
     let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Read", json!({ "file_path": secret }))).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
     let reason = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(reason.starts_with("AgentWarden blocked this action: it would read your SSH keys") && reason.contains("tell the user"), "{reason}");
-    assert!(r["systemMessage"].as_str().unwrap().starts_with("AgentWarden blocked this"));
+    assert!(reason.starts_with("AgentWarden blocked this action: it would read your SSH keys (") && reason.contains("tell the user"), "{reason}");
+    assert!(r["systemMessage"].as_str().unwrap().starts_with("AgentWarden blocked this: it would read your SSH keys ("));
     let key = key_of(&app, "s1");
     let checks = events(&app, "guard.check");
     assert_eq!((checks[0].details["rule"].as_str(), checks[0].details["decided_by"].as_str(), checks[0].result.as_str()), (Some("ask"), Some("tool"), "ok"));
@@ -322,10 +322,10 @@ async fn where_the_tool_cannot_ask_agentwarden_asks() {
     let by: Vec<(String, String)> = events(&app, "guard.check").iter().map(|e| (e.details["rule"].as_str().unwrap().to_string(), e.details["decided_by"].as_str().unwrap().to_string())).collect();
     assert_eq!(by, vec![("block".to_string(), "you".to_string()), ("allow".to_string(), "you".to_string())]);
     assert_eq!(of(&app).session(&key, |s| (s.checked, s.asked, s.blocked)), Some((2, 2, 1)));
-    // A hook that stops waiting withdraws its question.
+    // A hook that stops waiting withdraws its question (through the call the hook program makes).
     let id = ask(app.clone(), msg.clone()).await;
     let a2 = app.clone();
-    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    let waiting = tokio::spawn(async move { super::hook::handle_safely(&a2, json!({ "hold": id })).await });
     card(&key).await;
     waiting.abort();
     let _ = waiting.await;
@@ -345,6 +345,67 @@ async fn where_the_tool_cannot_ask_agentwarden_asks() {
     assert_eq!(late["exit"], 2);
     assert!(late["stderr"].as_str().unwrap().contains("no longer open"));
     assert_eq!(super::hook::handle(&app, json!({ "hold": "nonsense" })).await["exit"], 2);
+}
+
+/// Claude Code goes on without an answer once its own time limit is over: AgentWarden answers
+/// ten seconds before that, whatever the installed entry says.
+#[tokio::test]
+async fn a_question_waits_as_long_as_the_installed_hook_allows() {
+    let (app, proj) = setup("g-wait");
+    let secret = fake_key(&app);
+    let settings = super::home_of(&app).join(".claude").join("settings.json");
+    let mut n = 0;
+    let mut ask = |timeout: Value, named: Option<u64>| {
+        let own = json!({ "type": "command", "command": "C:\\AW\\warden-guard.exe", "args": ["hook", "claude-code", "PreToolUse"], "timeout": timeout });
+        write_to(&settings, &json!({ "hooks": { "PreToolUse": [{ "matcher": "*", "hooks": [own] }] } }).to_string());
+        n += 1;
+        let mut msg = message(&format!("s{n}"), &proj, "Read", json!({ "file_path": secret }));
+        msg["permission_mode"] = json!("bypassPermissions");
+        let app = app.clone();
+        async move { super::hook::handle(&app, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": msg, "limit": named })).await["hold"].clone() }
+    };
+    let (new, old) = (Some(super::HOOK_TIMEOUT_SECS), None);
+    for (timeout, named, seconds) in [
+        (json!(150), new, 140),
+        (json!(30), old, 20),
+        // A session that goes on with the entry it read before "Update the check".
+        (json!(150), old, 20),
+        // Settings that were put back, or changed by the person: the shorter one counts.
+        (json!(30), new, 20),
+        (json!(60), new, 50),
+        (json!(12), old, 2),
+        (json!(150), Some(60), 50),
+        // More time than AgentWarden ever asks for.
+        (json!(3600), Some(3600), 140),
+        // Nothing that makes sense, or nothing at all.
+        (json!("150"), new, 20),
+        (json!(-1), new, 20),
+        (json!(null), new, 20),
+        (json!(5), new, 0),
+    ] {
+        assert_eq!(ask(timeout.clone(), named).await["seconds"], seconds, "{timeout} {named:?}");
+    }
+    let _ = std::fs::remove_file(&settings);
+    let mut msg = message("none", &proj, "Read", json!({ "file_path": secret }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    assert_eq!(super::hook::handle(&app, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": msg, "limit": 150 })).await["hold"]["seconds"], 20, "no entry in the settings");
+
+    // The question itself stands for two minutes at most: a late yes leaves time to copy files.
+    let hold = ask(json!(150), new).await;
+    let (a2, id) = (app.clone(), hold["id"].clone());
+    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    let shown = card(&key_of(&app, "s13")).await;
+    let left = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap()["expires_in_s"].as_u64().unwrap();
+    assert!((110..=120).contains(&left), "{left}");
+    waiting.abort();
+
+    // With hardly any time, nobody can answer: a "no", well before the tool gives up.
+    let started = std::time::Instant::now();
+    let hold = ask(json!(12), new).await;
+    assert_eq!(hold["seconds"], 2);
+    let r = printed(&super::hook::handle(&app, json!({ "hold": hold["id"] })).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
 }
 
 #[tokio::test]
@@ -633,7 +694,7 @@ async fn hidden_instructions_warn_the_model_and_taint_the_session() {
     // Tainted: the upload the profile allows is now asked about; plain work goes on.
     let r = printed(&hook(&app, "PreToolUse", upload()).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
-    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("read text with hidden instructions earlier"));
+    assert!(r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("This session read hidden instructions earlier, so be careful."));
     assert_eq!(events(&app, "guard.check").pop().unwrap().details["tainted"], true);
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "npm test" }))).await));
     assert!(silent(&hook(&app, "PreToolUse", message("other", &proj, "Bash", json!({ "command": "curl -F f=@report.pdf https://files.my-team.example/upload" }))).await), "another session is not tainted");
@@ -894,7 +955,7 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let missed = events(&app, "guard.missed");
     assert_eq!(missed.len(), 1);
     assert_eq!((missed[0].details["count"].as_u64(), missed[0].details["no_answer"].as_u64(), &missed[0].details["tools"]), (Some(3), Some(1), &json!(["claude-code"])));
-    assert_eq!(warden_core::humanize::describe(&missed[0]).summary, "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead, as your settings say for that case.");
+    assert_eq!(warden_core::humanize::describe(&missed[0]).summary, "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead without a check.");
     // The block comes first. Seeing it takes off the block only: what went unchecked was not
     // shown yet, and is said now, with how many there were and why.
     let (_, state) = call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
@@ -1031,9 +1092,13 @@ async fn a_search_is_checked_by_where_it_looks() {
     let (app, proj) = setup("g-grep");
     let home = home_of(&app.data).unwrap();
     let asks = |r: Value| printed(&r)["hookSpecificOutput"]["permissionDecision"] == "ask";
+    let blocks = |r: Value| printed(&r)["hookSpecificOutput"]["permissionDecision"] == "deny";
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "TODO" }))).await));
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "TODO", "path": "src", "glob": "*.ts" }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "KEY", "glob": ".env*" }))).await));
+    assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "KEY", "glob": "*.ts {x,.env}" }))).await));
+    // AgentWarden's keys lie below its data folder: nobody is asked about those.
+    assert!(blocks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": ".", "path": app.data }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "PRIVATE KEY", "path": home }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &home, "Grep", json!({ "pattern": "password" }))).await), "a session started in the home folder");
 }
@@ -1045,6 +1110,7 @@ async fn copies_removed_to_make_room_are_said() {
         let f = proj.join(format!("f{i}.txt"));
         std::fs::write(&f, "old").unwrap();
         tool_does(&app, &format!("s{i}"), &proj, "Write", json!({ "file_path": f, "content": "new" }), || std::fs::write(&f, "new").unwrap()).await;
+        hook(&app, "SessionEnd", json!({ "session_id": format!("s{i}"), "cwd": proj })).await;
     }
     let removed: Vec<Event> = events(&app, "guard.backup").into_iter().filter(|e| e.details["skipped"] == "room").collect();
     assert_eq!(removed.len(), 1);
@@ -1054,20 +1120,73 @@ async fn copies_removed_to_make_room_are_said() {
     assert_eq!(warden_core::humanize::describe(&removed[0]).summary, "AgentWarden removed the copies it kept for an older session to make room for newer ones. 1 file of that session can no longer be put back.");
 }
 
+/// A session folder without readable notes (AgentWarden was stopped halfway, a damaged disk) is
+/// said once and kept for a while, instead of a yellow light at every start from then on.
+#[tokio::test]
+async fn a_session_that_cannot_be_read_is_set_aside_and_said_once() {
+    let (app, proj) = setup("g-unreadable");
+    hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git status" }))).await;
+    of(&app).flush();
+    let guard = app.data.join("guard");
+    let (sessions, aside) = (guard.join("sessions"), guard.join("unreadable"));
+    write(sessions.join("aaaaaaaaaa").join("backup").join("1.bin"), "a copy nobody knows of");
+    write(sessions.join("bbbbbbbbbb").join("session.json"), "{ \"key\": \"bbb");
+    std::fs::create_dir_all(sessions.join("cccccccccc").join("backup")).unwrap(); // nothing was saved in it yet
+    write(sessions.join("notes.txt"), "somebody's own file");
+    let day = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).format("%Y-%m-%d").to_string();
+    for name in [format!("{}_oldoldoldo", day(40)), format!("{}_newnewnewn", day(20)), "somebody's own folder".to_string()] {
+        write(aside.join(name).join("session.json"), "?");
+    }
+
+    // As at a start: `of` loads what is in the data folder, and records what it found.
+    let restart = || {
+        super::store::forget_for_test(&app);
+        of(&app)
+    };
+    let g = restart();
+    let state = g.state(&app);
+    assert_eq!((state["light"].as_str(), state["problem"].as_str()), (Some("yellow"), Some("sessions")), "{state}");
+    assert_eq!(g.sessions_json(&app).len(), 1, "the whole one is listed");
+    let said = events(&app, "guard.config");
+    assert_eq!((said.len(), said[0].details["count"].as_u64()), (1, Some(2)));
+    let text = warden_core::humanize::describe(&said[0]).summary;
+    assert!(text.starts_with("AgentWarden could not read its notes about 2 earlier sessions of your AI tools, so they are not listed. What is left of them is kept for 30 days in ") && text.contains("unreadable"), "{text}");
+    for (key, file) in [("aaaaaaaaaa", "backup/1.bin"), ("bbbbbbbbbb", "session.json")] {
+        assert!(!sessions.join(key).exists() && aside.join(format!("{}_{key}", day(0))).join(file).is_file(), "{key}");
+    }
+    assert!(!sessions.join("cccccccccc").exists() && sessions.join("notes.txt").is_file());
+
+    // The next start has nothing to say, and what is older than 30 days goes.
+    let g = restart();
+    assert_eq!((g.state(&app)["problem"].as_str(), events(&app, "guard.config").len()), (None, 1));
+    assert_eq!((g.drop_unreadable(), g.drop_unreadable()), (1, 0));
+    let mut left: Vec<String> = std::fs::read_dir(&aside).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, [format!("{}_newnewnewn", day(20)), format!("{}_aaaaaaaaaa", day(0)), format!("{}_bbbbbbbbbb", day(0)), "somebody's own folder".into()]);
+}
+
 /// The copies of all sessions together do not fill the disk: the oldest session's go first,
-/// and never those of the session that is changing files.
+/// and never those of a session that is still running.
 #[tokio::test]
 async fn the_copies_of_all_sessions_together_stay_under_a_limit() {
     let (app, proj) = setup("g-total");
     super::backup::TEST_TOTAL.lock().unwrap().push((app.data.clone(), 2500));
     let old = "x".repeat(1000);
-    let change = |session: &'static str, name: &'static str| {
-        let (app, proj, old, f) = (app.clone(), proj.clone(), old.clone(), proj.join(name));
+    // Changes files that hold 1000 bytes each.
+    let change = |session: &'static str, names: &'static [&'static str]| {
+        let (app, proj, old) = (app.clone(), proj.clone(), old.clone());
         async move {
-            std::fs::write(&f, old).unwrap();
-            tool_does(&app, session, &proj, "Write", new_text(&f), || std::fs::write(&f, "new").unwrap()).await;
+            for f in names.iter().map(|n| proj.join(n)) {
+                std::fs::write(&f, &old).unwrap();
+                tool_does(&app, session, &proj, "Write", new_text(&f), || std::fs::write(&f, "new").unwrap()).await;
+            }
         }
     };
+    let over = |session: &'static str| {
+        let (app, proj) = (app.clone(), proj.clone());
+        async move { hook(&app, "SessionEnd", json!({ "session_id": session, "cwd": proj })).await }
+    };
+    // How many changes a session has, and how many of them can still be undone.
     let undo = |session: &'static str| {
         let app = app.clone();
         async move {
@@ -1076,27 +1195,43 @@ async fn the_copies_of_all_sessions_together_stay_under_a_limit() {
         }
     };
     let copies = |app: AppRef| async move { call(&app, "GET", "/api/guard/state", None).await.1["copies"].clone() };
-    change("s0", "a.txt").await;
-    change("s1", "b.txt").await;
+    let bytes = |app: AppRef| async move { copies(app).await["bytes"].as_u64().unwrap() };
+    change("s0", &["a.txt"]).await;
+    over("s0").await;
+    change("s1", &["b.txt"]).await;
+    over("s1").await;
     assert_eq!(copies(app.clone()).await, json!({ "bytes": 2000, "limit_bytes": 2500 }));
-    change("s2", "c.txt").await;
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s0").await, undo("s1").await, undo("s2").await), (Some(2000), (1, 0), (1, 1), (1, 1)));
+    change("s2", &["c.txt"]).await;
+    over("s2").await;
+    assert_eq!((bytes(app.clone()).await, undo("s0").await, undo("s1").await, undo("s2").await), (2000, (1, 0), (1, 1), (1, 1)));
     assert_eq!(changes(&app, &key_of(&app, "s0")).await[0]["why_not"], "its copy was removed to make room for newer sessions");
     assert!(!of(&app).session_dir(&key_of(&app, "s0")).join("backup").exists());
-    // One session with more than that keeps all of its own.
-    for name in ["d.txt", "e.txt", "f.txt"] {
-        change("s3", name).await;
-    }
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s1").await, undo("s2").await, undo("s3").await), (Some(3000), (1, 0), (1, 0), (3, 3)));
-    // What was kept to undo an Undo counts, and goes the same way.
+
+    // One session with more than that keeps all of its own, also while another one works.
+    change("s3", &["d.txt", "e.txt", "f.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s1").await, undo("s2").await, undo("s3").await), (3000, (1, 0), (1, 0), (3, 3)));
+    change("s4", &["g.txt"]).await;
+    over("s4").await;
+    assert_eq!((bytes(app.clone()).await, undo("s3").await, undo("s4").await), (4000, (3, 3), (1, 1)));
+
+    // What was kept to undo an Undo counts. Once the session is over, it goes the same way.
     let key = key_of(&app, "s3");
     assert_eq!(restore(&app, &key, json!({})).await["restored"], 3);
-    assert_eq!(copies(app.clone()).await["bytes"], 3009);
-    change("s4", "g.txt").await;
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s3").await), (Some(1000), (3, 0)));
+    assert_eq!((bytes(app.clone()).await, undo("s4").await), (3009, (1, 0)));
+    over("s3").await;
+    change("s5", &["h.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s3").await, undo("s5").await), (1000, (3, 0), (1, 1)));
     assert!(changes(&app, &key).await.iter().all(|c| c["restored"] == true && c["can_restore"] == false));
     assert_eq!(std::fs::read_to_string(proj.join("d.txt")).unwrap(), old, "the files themselves stay as they are");
-    assert_eq!(events(&app, "guard.backup").iter().filter(|e| e.details["skipped"] == "room").count(), 4);
+
+    // Nobody said that s5 is over, and it was not heard of for hours: it is.
+    super::backup::TEST_TOTAL.lock().unwrap().push((app.data.clone(), 1500));
+    change("s6", &["i.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s5").await), (2000, (1, 1)));
+    of(&app).session(&key_of(&app, "s5"), |s| s.last_seen = (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339());
+    change("s6", &["j.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s5").await, undo("s6").await), (2000, (1, 0), (2, 2)));
+    assert_eq!(events(&app, "guard.backup").iter().filter(|e| e.details["skipped"] == "room").count(), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1304,7 +1439,7 @@ async fn one_question_carries_every_reason_and_a_yes_is_not_asked_again() {
     let r = printed(&hook_answer(&app, "PreToolUse", upload.clone()).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     let reason = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(reason.starts_with("AgentWarden: this would ") && reason.contains("drop.example.net"), "{reason}");
+    assert!(reason.starts_with("AgentWarden: Claude Code wants to ") && reason.contains("drop.example.net"), "{reason}");
     assert!(reason.ends_with("The spy has never seen this here."), "{reason}");
     let asked = events(&app, "guard.check").pop().unwrap();
     assert_eq!((asked.details["rule"].as_str(), asked.details["decided_by"].as_str()), (Some("ask"), Some("tool")));
@@ -1322,24 +1457,16 @@ async fn one_question_carries_every_reason_and_a_yes_is_not_asked_again() {
     assert!(!again["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("The spy"), "{again}");
     // Another session is asked again.
     let other = printed(&hook_answer(&app, "PreToolUse", numbered("s2", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t4")).await);
-    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: The spy has never seen this here.");
+    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
     // A block is never quieted, and says why.
     of(&app).session(&key, |s| s.yes.insert(("t-guard-spy".into(), "spy:block".into())));
     let r = printed(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-block" }), "t5")).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(r["systemMessage"], "AgentWarden blocked this. The spy blocks this.");
+    assert_eq!(r["systemMessage"], "AgentWarden blocked this: it would run a command (echo spy-block). The spy blocks this.");
     // A session that ended and goes on later (a resumed one) is asked again.
     hook(&app, "SessionEnd", json!({ "session_id": "s1" })).await;
     let resumed = printed(&hook_answer(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t6")).await);
-    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: The spy has never seen this here.");
-}
-
-#[test]
-fn a_question_shows_three_reasons_and_counts_the_rest() {
-    let r: Vec<String> = ["this would a.", "B.", "C.", "D.", "E."].iter().map(|s| s.to_string()).collect();
-    assert_eq!(super::hook::because_for_test(&r[..3]), "this would a. B. C.");
-    assert_eq!(super::hook::because_for_test(&r[..4]), "this would a. B. C. And 1 more reason.");
-    assert_eq!(super::hook::because_for_test(&r), "this would a. B. C. And 2 more reasons.");
+    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
 }
 
 #[tokio::test]
@@ -1491,10 +1618,12 @@ async fn a_no_to_an_advisers_question_tells_the_model_why() {
     let id = card(&key).await;
     let listed = crate::asks::list().into_iter().find(|a| a["id"] == id.as_str()).unwrap();
     assert_eq!(listed["scope"], "session", "an adviser stays quiet about it after a yes");
+    // The title says the action, never only why AgentWarden asks.
+    assert_eq!((listed["title"].as_str(), listed["detail"].as_str()), (Some("run a command"), Some("Command: echo spy-ask\nThe spy has never seen this here.")));
     assert!(crate::asks::decide(&app, &id, false, false));
     let r = printed(&waiting.await.unwrap());
     let why = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(why.starts_with("AgentWarden blocked this action. The spy has never seen this here. The user was asked and said no."), "{why}");
+    assert!(why.starts_with("AgentWarden blocked this action: it would run a command (echo spy-ask). The spy has never seen this here. The user was asked and said no."), "{why}");
     assert!(!why.contains("something risky"), "{why}");
     // The person decided it themself: counted, and no news to them.
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
@@ -1539,14 +1668,6 @@ fn paths_on_a_network_share_are_never_opened() {
     assert!(!super::backup::on_local_disk(Path::new(r"\\10.255.255.1\share")) && !super::backup::on_local_disk(Path::new("relative")));
 }
 
-#[test]
-fn trust_questions_say_what_is_known() {
-    let lines = super::hook::risky_lines_for_test();
-    assert!(lines[0].contains("does not know the trust scores yet") && !lines[0].contains("caused problems"), "{lines:?}");
-    assert!(lines[1].starts_with("Claude Code has caused problems before"));
-    assert!(lines[2].starts_with("This session has caused problems"));
-}
-
 #[tokio::test]
 async fn a_yes_in_a_risky_session_covers_that_kind_of_step() {
     let (app, proj) = setup("g-trust-yes");
@@ -1559,7 +1680,7 @@ async fn a_yes_in_a_risky_session_covers_that_kind_of_step() {
     let r = printed(&hook(&app, "PreToolUse", run("npm install -g typescript")).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "ask");
     let why = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(why.contains("This session has caused problems already") && why.contains("A yes covers this kind of step for the rest of the session."), "{why}");
+    assert!(why.ends_with("This session has a low trust score, so AgentWarden asks more often. If you say yes, this kind of action is allowed for the rest of this session."), "{why}");
     // The person said yes in Claude Code: the command ran.
     let mut done = run("npm install -g typescript");
     done["tool_response"] = json!({ "stdout": "", "stderr": "" });
@@ -1719,7 +1840,7 @@ async fn a_delete_is_counted_and_saved_first_so_undo_puts_it_back() {
         write(notes.join(n), text);
     }
     let r = reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf ~/old-notes" }))).await);
-    assert_eq!(r, "AgentWarden: this would delete files outside the project (~/old-notes). It deletes 3 files (11 bytes) in your home folder. AgentWarden saves them first, so Undo can put them back.");
+    assert_eq!(r, "AgentWarden: Claude Code wants to delete files outside the project: ~/old-notes. It deletes 3 files (11 bytes) in your home folder. AgentWarden saves them first, so Undo can put them back.");
     // Claude Code runs it at once after a yes: the copies are already there.
     std::fs::remove_dir_all(&notes).unwrap();
     hook(&app, "PostToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf ~/old-notes" }))).await;
@@ -1749,7 +1870,7 @@ async fn a_delete_that_cannot_be_saved_asks_first_in_every_profile() {
     std::fs::File::create(media.join("film.mp4")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
     // Casual would let this delete in the project go ahead; it cannot be undone, so it asks.
     let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf media" }))).await);
-    assert_eq!(r, "AgentWarden: It deletes 2 files (20 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the other 1 first.");
+    assert_eq!(r, "AgentWarden: Claude Code wants to delete a file or folder in the project: media. It deletes 2 files (20 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the other 1 first.");
     let e = newest_check(&app);
     assert_eq!((e.details["rule"].as_str(), e.details["deletes"]["can_undo"].as_bool()), (Some("ask"), Some(false)));
     assert!(e.details["advice"].as_array().unwrap().iter().any(|a| a["source"] == "deletes" && a["key"].as_str().unwrap().starts_with("unsaved:")), "{}", e.details);
@@ -1903,7 +2024,7 @@ async fn a_delete_whose_targets_are_unclear_says_so_on_the_question() {
     // Developer asks, and says it could not work out what goes.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
     let r = reason(&hook(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "rm -rf $BUILD_DIR/out" }))).await);
-    assert_eq!(r, "AgentWarden: this would delete files that are only known when the command runs ($BUILD_DIR/out). AgentWarden could not work out what this deletes: \"$BUILD_DIR/out\" is only known when the command runs, so nothing of it is counted or saved.");
+    assert_eq!(r, "AgentWarden: Claude Code wants to delete files that are only known when the command runs: $BUILD_DIR/out. AgentWarden could not work out what this deletes: \"$BUILD_DIR/out\" is only known when the command runs, so nothing of it is counted or saved.");
 }
 
 #[tokio::test]
@@ -1930,7 +2051,7 @@ async fn git_commands_that_throw_work_away_save_what_the_session_changed() {
     // Developer asks, and the question says what is saved and what cannot be.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
     let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git checkout ." }))).await);
-    assert!(r.starts_with("AgentWarden: this would throw away every change in the project that is not committed (git checkout .). It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
+    assert!(r.starts_with("AgentWarden: Claude Code wants to throw away every change in the project that is not committed: git checkout . It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
     assert!(r.ends_with("Changes from before this session that were never committed cannot be saved."), "{r}");
 }
 
@@ -2116,7 +2237,7 @@ async fn a_file_that_runs_later_is_asked_about_once_per_session_in_every_profile
         assert!(q.contains("This changes .git/hooks/pre-push, which runs by itself"), "{q}");
         // And together with it, only the new one is named.
         let q = question(&app, profile, &proj, "Bash", json!({ "command": "echo x > .git/hooks/pre-commit; echo y > .husky/pre-commit" }), "t6").await.expect(profile);
-        assert!(q.contains("This changes .husky/pre-commit, which") && !q.contains(".git/hooks"), "{q}");
+        assert!(q.split_once(". This changes ").is_some_and(|(_, why)| why.starts_with(".husky/pre-commit, which") && !why.contains(".git/hooks")), "{q}");
         // Everyday files never ask.
         for f in ["package.json", "build.rs", ".github/workflows/ci.yml", "src/index.ts", ".git/hooks/pre-commit.sample", ".vscode/settings.json"] {
             assert_eq!(question(&app, profile, &proj, "Write", new_text(&proj.join(f)), "t7").await, None, "{profile}: {f}");
@@ -2141,7 +2262,7 @@ async fn a_yes_covers_only_the_files_the_question_named() {
     assert!(q.contains("; and also 1 VS Code task file and 1 other."), "{q}");
     went_on(&app, "s1", &proj, "Bash", all.clone(), "t1").await;
     let q = question(&app, "s1", &proj, "Bash", all.clone(), "t2").await.unwrap();
-    assert!(q.contains(".npmrc, which") && q.contains(".vscode/tasks.json, which") && !q.contains("pre-commit"), "{q}");
+    assert!(q.split_once(". This changes ").is_some_and(|(_, why)| why.contains(".npmrc, which") && why.contains(".vscode/tasks.json, which") && !why.contains("pre-commit")), "{q}");
     went_on(&app, "s1", &proj, "Bash", all.clone(), "t2").await;
     assert_eq!(question(&app, "s1", &proj, "Bash", all, "t3").await, None);
     // Another session asks for itself; lockdown takes the answers back.
@@ -2184,10 +2305,10 @@ async fn it_is_one_question_with_the_other_reasons_and_never_looser() {
     // a yes to ours takes nothing away from theirs.
     let settings = new_text(&proj.join(".claude").join("settings.json"));
     let q = question(&app, "s3", &proj, "Write", settings.clone(), "t5").await.unwrap();
-    assert!(q.contains("this would") && q.contains(".claude/settings.json, which changes what an AI tool may do"), "{q}");
+    assert!(q.starts_with("AgentWarden: Claude Code wants to ") && q.contains(".claude/settings.json, which changes what an AI tool may do"), "{q}");
     went_on(&app, "s3", &proj, "Write", settings.clone(), "t5").await;
     let q = question(&app, "s3", &proj, "Write", settings.clone(), "t6").await.unwrap();
-    assert!(q.contains("this would") && !q.contains("which changes what"), "{q}");
+    assert!(q.starts_with("AgentWarden: Claude Code wants to ") && !q.contains("which changes what"), "{q}");
     // What the settings block stays blocked.
     crate::guard::set_config_for_test(&app, warden_core::guard::GuardConfig { profile: "custom".into(), custom: [(warden_core::guard::Category::System, warden_core::guard::Rule::Block)].into(), ..Default::default() });
     let r = printed(&hook(&app, "PreToolUse", numbered("s3", &proj, "Write", settings, "t7")).await);
@@ -2497,4 +2618,32 @@ fn the_hook_programs_file_can_be_written_by_several_at_once() {
     });
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("warden-guard.json")).unwrap()).unwrap();
     assert_eq!(v["port"], 7999);
+}
+
+/// Copilot's helpers (sub-agents) have session ids of their own and name the one that started them.
+#[tokio::test]
+async fn a_helper_of_a_helper_works_in_the_first_ones_session() {
+    let (app, project) = setup("guard-helpers");
+    let view = |session: &str, parent: Option<&str>| {
+        let mut p = json!({ "sessionId": session, "cwd": project, "toolName": "view", "toolArgs": { "path": "notes.txt" } });
+        if let Some(parent) = parent {
+            p["agentId"] = json!(session);
+            p["parentAgentId"] = json!(parent);
+        }
+        json!({ "tool": "copilot", "event": "preToolUse", "payload": p })
+    };
+    for (session, parent) in [("root", None), ("helper", Some("root")), ("second", Some("helper")), ("stranger", Some("never seen"))] {
+        super::hook::handle(&app, view(session, parent)).await;
+    }
+    let key = |session: &str| of(&app).find("copilot", session).expect("the session is known");
+    assert_eq!((key("helper"), key("second")), (key("root"), key("root")));
+    assert_ne!(key("stranger"), key("root"), "without a known parent it has a session of its own");
+
+    // The first session is forgotten together with its helpers: a late one opens a new session.
+    for i in 0..super::store::MAX_SESSIONS {
+        super::hook::handle(&app, view(&format!("s{i}"), None)).await;
+    }
+    assert!(of(&app).find("copilot", "root").is_none() && of(&app).find("copilot", "second").is_none());
+    super::hook::handle(&app, view("second", Some("helper"))).await;
+    assert!(of(&app).find("copilot", "second").is_some());
 }
