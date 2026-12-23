@@ -116,7 +116,7 @@ Invoke-RestMethod http://127.0.0.1:7878/api/sandboxes -Headers @{ Authorization 
 | GET | `/api/auditcheck/try` | | One changed digit in a copy in memory: `{records, seq, before, after, caught, intact_before}` |
 | POST | `/api/auditcheck/check` | | Starts a check in the background; answers like `GET /api/auditcheck` (user token only) |
 | POST | `/api/auditcheck/known` | `{key}` | The person knows about this finding; 409 when the result has changed, or cannot be known once and for all (user token only) |
-| GET | `/api/approvals` | | `[{id, sandbox_id, kind:"network", host, port, created, expires_in_s}]` |
+| GET | `/api/approvals` | | `[{id, sandbox_id, kind:"network", host, port, created, expires_in_s, suspicious}]` (`suspicious`: the listed site often used to pass data to strangers, or null) |
 | POST | `/api/approvals/:id` | `{allow: bool, remember: bool}` | `{ok}` |
 | GET | `/api/alerts` | `limit?` | `[Event]` (category `alert`) |
 | POST | `/api/alerts` | `{sandbox_id, severity, title, explanation, rule, evidence_seq, recommended_action, ai, action_taken}` (analyzer token only) | `Event` |
