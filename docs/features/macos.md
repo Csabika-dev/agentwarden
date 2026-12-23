@@ -26,6 +26,9 @@ Intel chip and macOS 15:
 | Decoy keys, lockdown, the second opinion and the incident report work | `tests/{decoy,lockdown,review,incident}-e2e.mjs` |
 | One check takes about 20 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 19.8 ms, the median of 200 |
 
+On a Mac with an **Apple chip** (macOS 26) only the unit tests and `tests/setup-unix-real.sh` have run so far, and showed no
+fault. No such Mac was free for the tests with the real Claude Code.
+
 **No other AI tool was run on a Mac.** Codex, Copilot CLI and Gemini CLI were tried with the real programs on Windows
 only, and the page says so for each tool. What is written into their settings on macOS follows their source code and
 documentation ([integrations.md](integrations.md#the-command-line)).
