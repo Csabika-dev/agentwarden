@@ -266,6 +266,9 @@ struct Stricter {
     risky: Option<Risky>,
 }
 
+/// The source of a yes to a question that only a low trust score asked.
+const TRUST: &str = "trust";
+
 /// Why trust made a question of an action.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Risky {
@@ -275,13 +278,23 @@ enum Risky {
     Session,
 }
 
+/// The kinds of bigger steps (medium and up) an action takes, by id: what a low trust score
+/// asks about. The small steps of ordinary work stay quiet.
+fn bigger(a: &Assessment) -> Vec<String> {
+    let mut v: Vec<String> = a.findings.iter().filter(|f| f.severity >= Severity::Medium).filter_map(|f| json!(f.category).as_str().map(str::to_string)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// The sentence on the question for a trust escalation.
 fn risky_line(why: Risky, tool: &str) -> String {
-    match why {
+    let line: String = match why {
         Risky::NotKnown => "AgentWarden does not know the trust scores yet (it reads its records after a start), so it asks more often for now.".into(),
         Risky::Tool => format!("{} has caused problems before (its trust score is low), so AgentWarden asks more often.", core::tool_name(tool)),
         Risky::Session => "This session has caused problems already (its trust score is low), so AgentWarden asks more often.".into(),
-    }
+    };
+    format!("{line} A yes covers this kind of step for the rest of the session.")
 }
 
 #[cfg(test)]
@@ -379,7 +392,7 @@ fn decide(app: &AppRef, key: &str, action: &Action, cwd: Option<&Path>, cfg: &Gu
             }
         }
     }
-    if a.rule == Rule::Allow {
+    if a.rule == Rule::Allow && !bigger(&a).is_empty() {
         why.risky = if !crate::trust::scores_known() {
             crate::trust::is_risky("tool", &action.app).then_some(Risky::NotKnown)
         } else if crate::trust::is_risky("tool", &action.app) {
@@ -553,7 +566,11 @@ fn rules_decide(c: &Check) -> bool {
 /// The advisers' questions whose reason is among the lines the person is shown.
 fn shown_advice(c: &Check, lines: &[String]) -> Vec<(String, String)> {
     let shown = &lines[..lines.len().min(SHOWN_REASONS)];
-    c.advice.iter().filter(|x| x.floor == Rule::Ask && shown.contains(&sentence(&x.reason))).map(|x| (x.source.to_string(), x.key.clone())).collect()
+    let mut v: Vec<(String, String)> = c.advice.iter().filter(|x| x.floor == Rule::Ask && shown.contains(&sentence(&x.reason))).map(|x| (x.source.to_string(), x.key.clone())).collect();
+    if c.why.risky.is_some_and(|why| shown.contains(&risky_line(why, &c.action.app))) {
+        v.extend(bigger(&c.mine).into_iter().map(|k| (TRUST.to_string(), k)));
+    }
+    v
 }
 
 /// The reasons as one text: at most three, then how many more there are.
@@ -628,10 +645,13 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
     let seen = on_disk(&action);
     wait_for_memory(app, &g, &key, &seen, action.cwd.as_deref(), &cfg).await;
     let (tainted, made, yes, memory_note) = g.session(&key, |s| (s.tainted, s.created(), s.yes.clone(), if s.tainted_by.iter().any(|b| b == "injection") { String::new() } else { s.memory_note.clone() })).unwrap_or_default();
-    let (fixed, mine, why) = decide(app, &key, &seen, action.cwd.as_deref(), &cfg, tainted, made);
+    let (fixed, mut mine, mut why) = decide(app, &key, &seen, action.cwd.as_deref(), &cfg, tainted, made);
     let view = view_of(&g, &key);
     // A tool that names no session would share one with all its other runs: no yes is kept there.
     let quiet = |source: &str, k: &str| !action.session.is_empty() && yes.contains(&(source.to_string(), k.to_string()));
+    if why.risky.is_some() && bigger(&mine).iter().all(|k| quiet(TRUST, k)) {
+        (mine.rule, why.risky) = (fixed.rule, None);
+    }
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
     let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
     let mut combined = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
