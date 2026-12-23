@@ -476,6 +476,11 @@ fn a_settings_file_that_is_a_link_stays_a_link() {
     unprotect(&app, &s.env, Some(&program), "claude-code", false, "user").ok().unwrap();
     assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read_to_string(&real).unwrap(), CLAUDE_SETTINGS);
+    // The disk with the real file is not there at the moment: the link stays then, too.
+    std::fs::remove_file(&real).unwrap();
+    let why = protect(&app, &s.env, &program, "claude-code", false, "user").err().unwrap().1;
+    assert!(why.contains("it is a link to") && why.contains("dotfiles"), "{why}");
+    assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink() && !real.exists());
 }
 
 #[test]

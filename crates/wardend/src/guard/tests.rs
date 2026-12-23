@@ -2224,6 +2224,14 @@ async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     write(exe.clone(), "a program");
     app.tokens.write(&app.data).unwrap();
     super::write_hook_file(&exe, &app.data, 7891).unwrap();
+    // Linux and macOS start nothing without the permission for it, so it is not in order yet.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        super::keep_reachable(&app, &g, &exe, 7891);
+        assert_eq!(state(app.clone()).await, ("yellow".into(), "hook_file".into()));
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     super::keep_reachable(&app, &g, &exe, 7891);
     assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", 1), "nothing was gone");
     // The whole folder with the keys goes.

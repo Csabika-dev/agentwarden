@@ -118,11 +118,34 @@ pub fn hook_program() -> anyhow::Result<PathBuf> {
         anyhow::bail!(why);
     }
     let exe = here::own_program()?.with_file_name(PROGRAM);
-    anyhow::ensure!(exe.is_file(), MISSING);
+    in_order(&exe)?;
     if let Some(data) = store::started_data() {
         write_hook_file(&exe, &data, PORT.load(Ordering::Relaxed))?;
     }
     Ok(exe)
+}
+
+/// An error where no AI tool could start the hook program: most tools then go on without the
+/// check, and everything would look fine.
+fn in_order(exe: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(exe.is_file(), MISSING);
+    anyhow::ensure!(can_start(exe), "{PROGRAM} may not be started: the permission to run it is missing, or the disk it is on allows no programs");
+    // It is written into settings files, which are text.
+    anyhow::ensure!(exe.to_str().is_some(), "the folder AgentWarden is in has a name that is not text");
+    Ok(())
+}
+
+/// Whether a program is there and may be started. On Linux and macOS that takes a permission,
+/// which a copy on a USB stick or in some archives loses.
+pub(crate) fn can_start(program: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(program.as_os_str().as_bytes());
+        program.is_file() && name.is_ok_and(|n| unsafe { libc::access(n.as_ptr(), libc::X_OK) } == 0)
+    }
+    #[cfg(not(unix))]
+    program.is_file()
 }
 
 /// What the hook program needs to find this daemon, and to decide the same way when the
@@ -146,7 +169,7 @@ fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
 /// or a person tidying a folder, can take either away while the daemon runs, and then nothing
 /// is checked while everything looks fine. Answers which files were gone. Blocking file work.
 fn put_back(app: &AppRef, exe: &Path, port: u16) -> anyhow::Result<Vec<&'static str>> {
-    anyhow::ensure!(exe.is_file(), MISSING);
+    in_order(exe)?;
     // Only what is surely gone or different counts: a file that another program holds at this
     // moment is looked at again in two seconds.
     let gone = |p: &Path, right: &dyn Fn(&str) -> bool| match std::fs::read(p) {

@@ -829,6 +829,7 @@ mod system_tests {
         std::fs::create_dir_all(real.join("notes")).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         d.home = Some(link.clone());
+        d.own.clear(); // the made-up home folder lies in there
         let ctx = d.context();
         assert_eq!(ctx.home, std::fs::canonicalize(&real).unwrap());
         for home in [&real, &link] {

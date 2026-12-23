@@ -750,7 +750,7 @@ impl Guard {
         self.saved_dirty.store(false, Ordering::Relaxed);
         let s = self.saved.lock().unwrap().clone();
         let dir = self.data.join("guard");
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::state::private_dir(&dir);
         // What could not be saved (a full disk, a file another program holds) is tried again.
         if write_atomic(&dir.join("state.json"), serde_json::to_string(&s).unwrap_or_default().as_bytes()).is_err() {
             self.saved_dirty.store(true, Ordering::Relaxed);
@@ -773,7 +773,7 @@ impl Guard {
         };
         for s in changed {
             let dir = self.session_dir(&s.key);
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::state::private_dir(&dir);
             if write_atomic(&dir.join("session.json"), serde_json::to_string(&s).unwrap_or_default().as_bytes()).is_err() {
                 self.sessions.lock().unwrap().dirty.insert(s.key);
             }
