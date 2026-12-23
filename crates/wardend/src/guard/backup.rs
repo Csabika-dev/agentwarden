@@ -483,6 +483,12 @@ fn every_case(p: &Path) -> Vec<PathBuf> {
     here
 }
 
+/// Whether a command means more than one file by a name. Linux and macOS have files that are
+/// called `what?.txt`.
+fn is_pattern(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().contains(['*', '?'])) && std::fs::symlink_metadata(p).is_err()
+}
+
 /// What an action announces, by the names on disk. `command`: a command's names can be
 /// worked out ones, a tool's own message gives them exactly.
 fn on_disk(c: Announced, command: bool) -> Vec<Announced> {
@@ -538,8 +544,7 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
                 }
                 // A copy to a folder: the files get their own names in it.
                 let mut written = vec![];
-                for name in c.into.iter().filter(|n| !n.contains(['*', '?'])) {
-                    let to = c.named.join(name);
+                for to in c.into.iter().map(|name| c.named.join(name)).filter(|to| !is_pattern(to)) {
                     if !std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()) {
                         written.push(to.clone());
                     }
@@ -556,8 +561,8 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
             _ if c.delete => files.push((path, false)),
             _ => {
                 files.extend(coming(&c, &c.named, &rebuilt).into_iter().map(|p| (p, true)));
-                // `*.json` is no file of its own.
-                if !path.file_name().is_some_and(|n| n.to_string_lossy().contains(['*', '?'])) {
+                // `*.json` in a command is no file of its own. A tool's own message gives a name.
+                if !command || !is_pattern(&c.named) {
                     files.push((c.named, true));
                 }
             }

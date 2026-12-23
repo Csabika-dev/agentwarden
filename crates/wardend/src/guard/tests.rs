@@ -1437,7 +1437,8 @@ async fn a_protected_folder_that_is_a_link_is_protected_by_both_names() {
     write(real.join("tax.txt"), "x");
     link_folder(&link, &real);
     let mut n = 0;
-    for (given, profile, expected) in [(json!("~/private"), "casual", "ask"), (json!(link), "strict", "deny")] {
+    // (Files dropped into a terminal on Linux arrive in quotation marks, and are pasted with them.)
+    for (given, profile, expected) in [(json!("~/private"), "casual", "ask"), (json!(link), "strict", "deny"), (json!(format!("'{}'", link.display())), "casual", "ask")] {
         let (st, _) = call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile, "protected_paths": [given] }))).await;
         assert_eq!(st, StatusCode::OK);
         for dir in [&link, &real] {
@@ -1536,10 +1537,14 @@ async fn a_folder_that_cannot_be_looked_into_is_asked_about_and_on_the_list() {
     assert!(answer == "ask" && why.contains("AgentWarden cannot undo this: 1 folder could not be looked into. It saves the other 1 first."), "{answer}: {why}");
     let d = newest_check(&app).details["deletes"].clone();
     assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool()), (Some(1), Some(1), Some(false)), "{d}");
-    // What moves away is copied by another way than what is deleted.
+    // What moves away is copied by another way than what is deleted. (The list has what did change.)
     hook_answer(&app, "PreToolUse", message("s2", &proj, "Bash", json!({ "command": "mv db old-db" }))).await;
+    std::fs::rename(&db, proj.join("old-db")).unwrap();
     let list = changes(&app, &key_of(&app, "s2")).await;
-    let why = list.iter().find(|c| c["path"].as_str().is_some_and(|p| p.ends_with("db"))).and_then(|c| c["why_not"].as_str()).unwrap_or_default();
+    std::fs::rename(proj.join("old-db"), &db).unwrap();
+    let of = |name: &str| list.iter().find(|c| c["path"].as_str().is_some_and(|p| Path::new(p).ends_with(name)));
+    assert_eq!(of("db/own.txt").map(|c| c["can_restore"].clone()), Some(json!(true)), "{list:?}");
+    let why = of("db").and_then(|c| c["why_not"].as_str()).unwrap_or_default();
     assert!(why.contains("could not look into every folder in it"), "{list:?}");
 }
 

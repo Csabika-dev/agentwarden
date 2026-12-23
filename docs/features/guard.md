@@ -27,7 +27,7 @@ built first. What is different on the other two, and which tests ran there:
   commands (encoded or hidden), actions of connected tools, actions that do not
   fit the task (with the optional local AI), and attempts on AgentWarden itself.
 - **Protects itself.** An action that stops AgentWarden, reads its keys or its
-  log (older versions wrote the link that signs you in there), changes its files or
+  log (the link that signs you in to the dashboard can be in it), changes its files or
   its hook in a tool's settings, or calls its dashboard is blocked in every
   profile, also while Guard mode is paused, whenever the check recognises it
   (see "Honest limits").

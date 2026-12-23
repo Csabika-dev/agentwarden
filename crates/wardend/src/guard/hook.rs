@@ -1089,7 +1089,8 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             // Where it was found, for security memory: a file by its full path (and whether
             // this session changed it), a page by its address. What a command printed is not evidence.
             match &seen.kind {
-                ActionKind::Read { paths } if paths.len() == 1 && !paths[0].contains(['*', '?']) && Path::new(&paths[0]).is_absolute() => {
+                // (Linux and macOS have files that are called `read?me.md`.)
+                ActionKind::Read { paths } if paths.len() == 1 && Path::new(&paths[0]).is_absolute() && (!paths[0].contains(['*', '?']) || Path::new(&paths[0]).is_file()) => {
                     let path = &paths[0];
                     details["source"] = json!("file");
                     details["path"] = json!(path);
