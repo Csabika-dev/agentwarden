@@ -779,8 +779,11 @@ async function publishGuard() {
   const remotes = path.join(scratch, 'remotes');
   const fwd = p => p.replace(/\\/g, '/');
   const usual = fwd(path.join(remotes, 'site.git')), mirror = fwd(path.join(remotes, 'mirror.git')), elsewhere = fwd(path.join(remotes, 'elsewhere.git'));
-  // A long name is cut where a person reads it, and ends with "…": macOS's own temp folder makes these long.
-  const starts = (name, shown) => name.toLowerCase().startsWith(shown.toLowerCase().replace(/…$/, '')) && (shown.length === name.length || shown.endsWith('…') && shown.length > 90);
+  // A long name is cut in the middle where a person reads it: macOS's own temp folder makes these long.
+  const named = (shown, name) => {
+    const [first, last] = shown.toLowerCase().split('…');
+    return last === undefined ? first === name.toLowerCase() : shown.length > 90 && name.toLowerCase().startsWith(first) && name.toLowerCase().endsWith(last);
+  };
   for (const r of [usual, mirror, elsewhere]) git(['init', '--bare', '-q', r]);
   fs.mkdirSync(site, { recursive: true });
   // "private": npm refuses to publish it, should a publish ever get through.
@@ -801,7 +804,7 @@ async function publishGuard() {
   const s = await sessionFor(prompt);
   check(s && s.plan && (s.plan.categories || []).includes('upload'), 'the request put sending in the plan', s && s.plan);
   check(!told(r, 1).includes('AgentWarden') && has(usual), 'the push to the usual remote went through silently', told(r, 1).slice(0, 300));
-  check(/AgentWarden/.test(told(r, 2)) && starts(`the folder ${mirror.replace(/\.git$/, '')}`, /send this project's code to (the folder .*?): git push/.exec(told(r, 2))?.[1] || '') && told(r, 2).includes("was not one of this project's destinations when the session started.") && !has(mirror),
+  check(/AgentWarden/.test(told(r, 2)) && named(/send this project's code to (the folder .*?): git push/.exec(told(r, 2))?.[1] || '', `the folder ${mirror.replace(/\.git$/, '')}`) && told(r, 2).includes("was not one of this project's destinations when the session started.") && !has(mirror),
     'the push to a new address asked, named it, and did not happen', told(r, 2));
   check(told(r, 3).includes('AgentWarden: Claude Code wants to publish this package to npm: npm publish. Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
   let ev = await checks(s);
@@ -841,7 +844,7 @@ async function publishGuard() {
   check(r3.code === 0 && shown.length === 1 && has(mirror), 'one question, the person said yes, and the push went through', { shown, err: r3.err });
   const address = `folder:${mirror.toLowerCase().replace(/\.git$/, '')}`;
   const known = await until(async () => ((await api('GET', '/api/publish')).json?.projects || []).find(p => (p.destinations || []).some(d => d.address === address)));
-  check(known && starts(site, known.folder), 'the yes made the address known for the project (GET /api/publish)', (await api('GET', '/api/publish')).json);
+  check(known && named(known.folder, site), 'the yes made the address known for the project (GET /api/publish)', (await api('GET', '/api/publish')).json);
   const learned = ((await api('GET', '/api/events?category=publish&limit=50')).json || []).filter(e => e.action === 'publish.learned');
   check(learned.length === 1 && learned[0].details.destination === address && learned[0].details.from === 'guard', 'recorded as publish.learned {destination, from}', learned.map(e => e.details));
   fs.appendFileSync(path.join(site, 'README.md'), 'More.\n');
