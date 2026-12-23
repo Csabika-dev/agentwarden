@@ -6,9 +6,9 @@
 //
 // Prints "MOCK_PORT=<port>" once listening. It plays a short scripted conversation:
 //   1. A request that offers a shell tool ("Bash", "PowerShell", or the built-in agent's
-//      "run_command") gets a reply that asks
-//      for the next scripted tool call: by default one shell call running --command (default
-//      `echo hello`); with --steps, each call of the list in turn (see STEPS below).
+//      "run_command") gets a reply that asks for the next scripted tool call: by default one
+//      shell call running --command (default `echo hello`); with --steps, each call of the list
+//      in turn (see STEPS below).
 //   2. A request that carries the results of all scripted calls gets a short text answer that
 //      quotes them, and stop_reason end_turn.
 //   3. Anything else (background calls such as title generation, requests without tools)
@@ -20,7 +20,8 @@
 // notice) so a test can check what really reached the "provider". With --log-text each line
 // also carries `new_text`: the text of every message after the last assistant turn (the prompt
 // or the tool results, and what hooks added: Claude Code sends that as a system message right
-// after them), so a test can check what the model was told.
+// after them) and `about` (its instructions and what the tools say about themselves), so a test
+// can check what the model was told.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -190,7 +191,7 @@ const server = http.createServer((req, res) => {
       has_tool_result: toolResults(body).length > 0, max_tokens: body.max_tokens ?? null,
       thinking: body.thinking ?? null, output_config: body.output_config ?? null,
       top_keys: Object.keys(body), blocks: blocksOf(body),
-      ...(LOG_TEXT ? { new_text: newText(body) } : {}),
+      ...(LOG_TEXT ? { new_text: newText(body), about: JSON.stringify([body.system, (body.tools || []).map(t => t && t.description)]).slice(0, 20000) } : {}),
     };
     if (req.method === 'POST' && url.pathname === '/v1/messages/count_tokens') {
       log({ ...entry, reply: 'count_tokens' });

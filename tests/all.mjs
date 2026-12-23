@@ -109,10 +109,11 @@ const TESTS = [
     return t.run('e2e-agents.mjs', ['cli', '--port', t.port, '--data', t.data, '--project', t.project]);
   } },
   { name: 'built-in-agent', packages: true, minutes: 1, run: async t => {
-    await t.node('mock-anthropic.mjs', ['--port', t.mock], { port: t.mock });
+    const log = path.join(t.dir, 'mock.ndjson');
+    await t.node('mock-anthropic.mjs', ['--port', t.mock, '--log', log, '--log-text'], { port: t.mock });
     await t.service(['--no-analyzer'], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
     await t.post('/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
-    return t.run('e2e-agents.mjs', ['builtin', '--port', t.port, '--data', t.data]);
+    return t.run('e2e-agents.mjs', ['builtin', '--port', t.port, '--data', t.data, '--mock-log', log]);
   } },
   { name: 'record-load', release: true, minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
   { name: 'update-card', minutes: 0, run: t => t.run('update-card-check.mjs', []) },

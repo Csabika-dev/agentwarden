@@ -12,7 +12,8 @@
 //   node tests/e2e-agents.mjs cli     --port 7891 --data DIR --project DIR [--url https://example.com/]
 //   node tests/e2e-agents.mjs nokey   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
 //   node tests/e2e-agents.mjs links   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
-//   node tests/e2e-agents.mjs builtin --port 7891 --data DIR   (needs `npm ci` in agent/ and an API key, as `claude`)
+//   node tests/e2e-agents.mjs builtin --port 7891 --data DIR --mock-log FILE   (needs `npm ci` in agent/ and an API key, as
+//      `claude`; the stand-in model with --log-text)
 //
 // `links` plays a hostile agent that turned its workspace (then its settings folder) into a
 // junction (a symbolic link on Linux and macOS) to another folder: the start must be refused,
@@ -26,7 +27,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { win, isProgram, ISOLATION } from './system.mjs';
+import { win, isProgram, ISOLATION, SYSTEM } from './system.mjs';
 
 const [scenario, ...rest] = process.argv.slice(2);
 const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 && i + 1 < rest.length ? rest[i + 1] : dflt; };
@@ -222,6 +223,8 @@ async function builtinScenario() {
     check(out.some(l => /tool=run_command .* ok exit code 0/.test(l)), 'the command it was asked to run ended without an error', out.find(l => /tool=run_command .* (ok|ERROR)/.test(l)));
     check(out.some(l => /\| hello/.test(l)), 'what the command printed reached the model');
     check(out.some(l => /done outcome=end_turn .* exit=0/.test(l)), 'the agent finished its task');
+    const told = fs.readFileSync(opt('--mock-log', ''), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l).about || '').join('\n');
+    check(told.includes(`sandbox on ${SYSTEM}.`) && told.includes(win ? 'with cmd.exe' : 'with /bin/sh') && (win || !/Windows|cmd\.exe/.test(told)), `the model was told that it works on ${SYSTEM}, with this system's own shell`);
   } finally {
     await cleanup(sb.id);
   }
