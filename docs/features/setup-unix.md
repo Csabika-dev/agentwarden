@@ -105,8 +105,8 @@ be cleaned up, nothing is removed unless you add `--force`.
   backslash in its path.
 - An AgentWarden that you opened by hand and that still runs when you log in again keeps running. When you stop it, the one of the
   log-in takes its place within half a minute: stop that one too.
-- The dashboard's address signs you in and is written to `data/wardend.log`, which only you can read. After a log-in on Linux
-  it is in the system's journal instead, which administrators of the computer can read too.
+- The dashboard's address signs you in until AgentWarden starts again. Setup prints it in your terminal. It is in no log, and not in
+  the system's journal, which other users may read.
 - Someone else on the computer who reads the process list in the moment before your browser uses its code could sign in
   first. Your browser then says that it is not signed in: stop AgentWarden and open it again.
 
