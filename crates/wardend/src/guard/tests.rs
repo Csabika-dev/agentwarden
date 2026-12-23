@@ -19,6 +19,8 @@ use crate::testdir::{link_folder, remove_link};
 mod disk;
 
 mod installs;
+mod settings;
+mod unread;
 
 /// The home folder of each test daemon, by its data folder (see `guard::context`).
 static HOMES: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
@@ -1073,9 +1075,9 @@ async fn settings_are_checked_and_saved() {
         assert!(v["error"].is_string());
     }
     assert_eq!(events(&app, "guard.config").len(), 2, "refused settings change nothing");
-    // A settings file that is not valid is not used.
+    // A settings file that is not valid is not used: the last valid one is.
     std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"anything goes\" }").unwrap();
-    assert_eq!(Guard::load(&app.data).config().profile, "casual");
+    assert_eq!(Guard::load(&app.data).config().profile, "custom");
 }
 
 #[tokio::test]
@@ -1120,6 +1122,10 @@ async fn the_hook_program_finds_this_daemon_and_offline_blocks_are_taken_in() {
     let again = Guard::load(&app.data).state(&app);
     assert_eq!((again["light"].as_str(), again["problem"].as_str()), (Some("yellow"), Some("missed")));
     assert_eq!(again["light_reason"], format!("{why} What Claude Code got back from 1 action was too large to check for hidden instructions."));
+    std::fs::write(&offline, format!("{}\n", unchecked("result"))).unwrap();
+    super::hook::take_in_offline_log(&app);
+    assert_eq!(events(&app, "guard.missed").pop().map(|e| (e.details["count"].clone(), e.details["unseen"].clone())), Some((json!(0), json!(1))));
+    assert!(of(&app).state(&app)["light_reason"].as_str().unwrap().ends_with(" What Claude Code got back from 1 action was not checked for hidden instructions."));
     let (_, state) = call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     assert_eq!((state["light"].as_str(), state["problem"].as_str(), state["problem_stays"].as_bool()), (Some("green"), None, Some(false)));
     assert_eq!(Guard::load(&app.data).state(&app)["light"], "green", "seen is seen, after a restart too");
@@ -1204,22 +1210,6 @@ async fn a_copy_is_on_record_before_the_tool_goes_on() {
     // A daemon that stops right now and starts again still knows the copy.
     let key = key_of(&app, "s1");
     assert_eq!(Guard::load(&app.data).session(&key, |s| s.files.iter().filter(|f| f.copy).count()), Some(1));
-}
-
-#[tokio::test]
-async fn settings_that_cannot_be_read_are_kept_and_reported() {
-    let (app, _proj) = setup("g-badcfg");
-    std::fs::write(app.data.join("guard.json"), "{ \"profile\": \"strict\", \"when_off\": ").unwrap();
-    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
-    assert_eq!((state["light"].as_str(), state["profile"].as_str()), (Some("yellow"), Some("casual")));
-    assert_eq!(state["light_reason"], "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.");
-    assert!(std::fs::read_to_string(app.data.join("guard.json.bad")).unwrap().contains("strict"), "the file is kept");
-    let e = events(&app, "guard.config");
-    assert_eq!((e.len(), e[0].details["problem"].as_str(), e[0].source.as_str()), (1, Some("settings"), "daemon"));
-    assert_eq!(warden_core::humanize::describe(&e[0]).tone, "warning");
-    // Saving the settings again settles it.
-    call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "strict" }))).await;
-    assert_eq!(call(&app, "GET", "/api/guard/state", None).await.1["light"], "green");
 }
 
 #[tokio::test]
@@ -2038,6 +2028,12 @@ async fn a_part_that_fails_is_shown_and_the_tool_goes_on() {
     let r = super::hook::caught_for_test(&app2, async { panic!("broken (part of the test)") }).await;
     assert!(r.get("exit").is_none() && r.get("hold").is_none(), "{r}");
     assert_eq!(call(&app2, "GET", "/api/guard/state", None).await.1["light"], "yellow");
+    // Also where the answer is worked out beside the call, because files are copied first.
+    let (app3, proj) = setup("g-failed3");
+    super::hook::BREAKS.lock().unwrap().push(app3.data.clone());
+    let r = super::hook::handle_safely(&app3, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": message("s1", &proj, "Bash", json!({ "command": "echo hi" })) })).await;
+    assert_eq!(r, json!({ "failed": true }));
+    assert_eq!(call(&app3, "GET", "/api/guard/state", None).await.1["light"], "yellow");
 }
 
 #[test]

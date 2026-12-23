@@ -354,7 +354,7 @@ async fn main() -> anyhow::Result<()> {
                 for sb in sbs {
                     if let Some(a) = sb.running_agent() {
                         if !a.alive() && matches!(sb.status().as_str(), "running" | "paused") {
-                            sb.set_status("exited");
+                            sandbox::ended_alone(&sb);
                         }
                     }
                 }
@@ -382,27 +382,26 @@ async fn main() -> anyhow::Result<()> {
     // In the background, and last of all: the whole record, and its fingerprints in the system's log.
     auditcheck::start(&app, &args.data);
     let app2 = app.clone();
-    axum::serve(listener, api::router(app.clone()))
-        .with_graceful_shutdown(async move {
-            let ends_alone = asked_to_stop().await;
-            // The agents first: on macOS nothing else ends them, and launchd gives this process
-            // only a few seconds.
-            let app3 = app2.clone();
-            let agents = tokio::task::spawn_blocking(move || sandbox::stop_all_agents(&app3, "AgentWarden stopped"));
-            let _ = tokio::time::timeout(Duration::from_secs(8), agents).await;
-            app2.record(Draft::new("control", "daemon.stop", "daemon"));
-            netwatch::save_now();
-            crate::agents::unmap_all_drives();
-            app2.audit.anchor_now("shutdown");
-            if ends_alone {
-                // An open dashboard page holds its connection for as long as it is open.
-                std::thread::spawn(|| {
-                    std::thread::sleep(Duration::from_secs(5));
-                    std::process::exit(0);
-                });
-            }
-        })
-        .await?;
+    api::serve(listener, app.clone(), async move {
+        let ends_alone = asked_to_stop().await;
+        // The agents first: on macOS nothing else ends them, and launchd gives this process
+        // only a few seconds.
+        let app3 = app2.clone();
+        let agents = tokio::task::spawn_blocking(move || sandbox::stop_all_agents(&app3, "AgentWarden stopped"));
+        let _ = tokio::time::timeout(Duration::from_secs(8), agents).await;
+        app2.record(Draft::new("control", "daemon.stop", "daemon"));
+        netwatch::save_now();
+        crate::agents::unmap_all_drives();
+        app2.audit.anchor_now("shutdown");
+        if ends_alone {
+            // An open dashboard page holds its connection for as long as it is open.
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(5));
+                std::process::exit(0);
+            });
+        }
+    })
+    .await?;
     if let Some(c) = analyzer.as_mut() {
         let _ = c.kill();
     }

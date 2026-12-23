@@ -350,7 +350,7 @@ struct Chain {
     turn: Mutex<()>,
     /// Why the last write to `<data>\chain\` failed, and whether the audit log has it yet.
     save_error: Mutex<Option<(String, bool)>>,
-    /// Files of this part that were damaged at start and begun again, until they are next written.
+    /// Files of this part that could not be read at start and were begun again, until they are next written.
     lost: Mutex<Vec<&'static str>>,
 }
 
@@ -368,15 +368,15 @@ fn chain(app: &AppRef) -> Arc<Chain> {
     }
     let dir = app.data.join("chain");
     let mut lost = vec![];
-    // `follow::load` moves a damaged file aside and starts again: there before, gone after.
+    // Nothing from a file that was there: it is damaged, or another program has it open.
     fn load<T: DeserializeOwned + Default>(app: &AppRef, dir: &Path, name: &'static str, lost: &mut Vec<&'static str>) -> T {
         let path = dir.join(name);
         let was_there = path.is_file();
-        let value = crate::follow::load(app, &path);
-        if was_there && !path.is_file() {
+        let value: Option<T> = crate::follow::load(app, &path);
+        if was_there && value.is_none() {
             lost.push(name);
         }
-        value
+        value.unwrap_or_default()
     }
     let c = Arc::new(Chain {
         results: Mutex::new(load(app, &dir, "last_scan.json", &mut lost)),
@@ -1439,13 +1439,13 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     }))
 }
 
-/// What to tell the person when one of this part's files was damaged and begun again.
+/// What to tell the person when one of this part's files could not be read and was begun again.
 fn lost_words(name: &str) -> &'static str {
     match name {
-        "projects.json" => "The list of projects you marked as not trusted was damaged and has been started again. Mark those projects again.",
-        "ignores.json" => "The list of findings you chose to ignore was damaged and has been started again, so those findings show again.",
-        "baseline.json" => "What AgentWarden remembered from earlier checks was damaged and has been started again, so the next check cannot tell what is new or changed.",
-        _ => "The results of the last check were damaged. Check again to see the present state.",
+        "projects.json" => "The list of projects you marked as not trusted could not be read and has been started again. Mark those projects again.",
+        "ignores.json" => "The list of findings you chose to ignore could not be read and has been started again, so those findings show again.",
+        "baseline.json" => "What AgentWarden remembered from earlier checks could not be read and has been started again, so the next check cannot tell what is new or changed.",
+        _ => "The results of the last check could not be read. Check again to see the present state.",
     }
 }
 

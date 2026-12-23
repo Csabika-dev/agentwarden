@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use warden_core::guard::{Action, ActionKind, Rule};
 
 use super::dialect::{search, Dialect, HookEvent, HookReply, Outcome};
+use super::payload::kind_of;
 
 pub struct Claude;
 
@@ -64,19 +65,26 @@ fn all_text(v: &Value, out: &mut String) {
     }
 }
 
-fn action(payload: &Value) -> Action {
-    let tool = text(payload, "tool_name");
-    let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
-    let path = |keys: &[&str]| keys.iter().map(|k| text(&input, k)).find(|p| !p.is_empty()).into_iter().collect::<Vec<_>>();
-    let kind = match tool.as_str() {
-        "Bash" | "PowerShell" | "Monitor" => ActionKind::Shell { command: text(&input, "command") },
+/// What a step does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(event: &str, payload: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&payload["tool_input"], |input| {
+        // A command a skill runs while it loads: no tool call, so no PreToolUse.
+        let command = event == "PreSkillShellCommand";
+        Ok(if command { ActionKind::Shell { command: text(input, "command") } } else { kind(payload, input) })
+    })
+}
+
+fn kind(payload: &Value, input: &Value) -> ActionKind {
+    let path = |keys: &[&str]| keys.iter().map(|k| text(input, k)).find(|p| !p.is_empty()).into_iter().collect::<Vec<_>>();
+    match text(payload, "tool_name").as_str() {
+        "Bash" | "PowerShell" | "Monitor" => ActionKind::Shell { command: text(input, "command") },
         "Read" | "NotebookRead" => ActionKind::Read { paths: path(&["file_path", "notebook_path"]) },
-        "Grep" => search(&input),
+        "Grep" => search(input),
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => ActionKind::Write { paths: path(&["file_path", "notebook_path"]) },
-        "WebFetch" => ActionKind::Web { url: text(&input, "url") },
+        "WebFetch" => ActionKind::Web { url: text(input, "url") },
         // A web search sends its question to another computer: it is not a search in local files.
-        "WebSearch" => ActionKind::Web { url: text(&input, "query") },
-        "ReadMcpResourceTool" => ActionKind::Mcp { server: text(&input, "server"), tool: "read resource".into(), arguments: input.to_string() },
+        "WebSearch" => ActionKind::Web { url: text(input, "query") },
+        "ReadMcpResourceTool" => ActionKind::Mcp { server: text(input, "server"), tool: "read resource".into(), arguments: input.to_string() },
         t if t.starts_with("mcp__") => {
             // mcp__<server>__<tool>; the server's name is also given on its own.
             let (server, name) = t[5..].split_once("__").unwrap_or((&t[5..], ""));
@@ -85,8 +93,12 @@ fn action(payload: &Value) -> Action {
         }
         // Planning, to-do lists, sub-agents, file name searches: nothing to check.
         _ => ActionKind::Other,
-    };
-    Action { app: "claude-code".into(), session: text(payload, "session_id"), cwd: cwd(payload), tool, kind }
+    }
+}
+
+fn action(event: &str, payload: &Value) -> Action {
+    let kind = does(event, payload).unwrap_or(ActionKind::Other);
+    Action { app: "claude-code".into(), session: text(payload, "session_id"), cwd: cwd(payload), tool: text(payload, "tool_name"), kind }
 }
 
 fn cwd(payload: &Value) -> Option<PathBuf> {
@@ -107,24 +119,22 @@ impl Dialect for Claude {
     fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent> {
         let session = text(payload, "session_id");
         Some(match event {
-            "PreToolUse" => HookEvent::Before(action(payload)),
-            // A command a skill runs while it loads: no tool call, so no PreToolUse.
-            "PreSkillShellCommand" => {
-                let mut a = action(payload);
-                a.kind = ActionKind::Shell { command: payload.pointer("/tool_input/command").and_then(Value::as_str).unwrap_or_default().into() };
-                HookEvent::Before(a)
-            }
+            "PreToolUse" | "PreSkillShellCommand" => HookEvent::Before(action(event, payload)),
             "PostToolUse" => {
                 let mut output = String::new();
                 all_text(payload.get("tool_response").unwrap_or(&Value::Null), &mut output);
-                HookEvent::After { action: action(payload), output, failed: false }
+                HookEvent::After { action: action(event, payload), output, failed: false }
             }
-            "PostToolUseFailure" => HookEvent::After { action: action(payload), output: text(payload, "error"), failed: true },
+            "PostToolUseFailure" => HookEvent::After { action: action(event, payload), output: text(payload, "error"), failed: true },
             "UserPromptSubmit" => HookEvent::Prompt { session, cwd: cwd(payload), text: text(payload, "prompt") },
             "SessionStart" => HookEvent::SessionStart { session, cwd: cwd(payload) },
             "SessionEnd" => HookEvent::SessionEnd { session },
             _ => return None,
         })
+    }
+
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if matches!(event, "PreToolUse" | "PreSkillShellCommand") { does(event, payload).err() } else { None }
     }
 
     fn asks_natively(&self, event: &str, payload: &Value) -> bool {

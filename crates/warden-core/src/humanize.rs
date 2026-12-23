@@ -340,6 +340,14 @@ fn why_blocked(r: &str) -> &str {
     }
 }
 
+/// With a capital letter at its start and a full stop at its end.
+fn full_sentence(t: &str) -> String {
+    let t = t.trim();
+    let mut c = t.chars();
+    let t = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    if t.ends_with(['.', '!', '?']) { t } else { format!("{t}.") }
+}
+
 fn sentence(e: &Event) -> String {
     let who = actor(e);
     let res = e.resource.clone().unwrap_or_default();
@@ -449,7 +457,7 @@ fn sentence(e: &Event) -> String {
             }
         }
         // ---- approvals
-        "approval.requested" => format!("The agent wants to connect to {host}, which is not on any list. Waiting for you to allow or block it."),
+        "approval.requested" => format!("The agent wants to connect to {host}, which is not on any list. AgentWarden asked you whether to allow it."),
         "approval.decided" => {
             let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
             let rem = d(e, "remember").and_then(Value::as_bool).unwrap_or(false);
@@ -514,12 +522,13 @@ fn sentence(e: &Event) -> String {
         },
         "sandbox.start" => format!("{who} started the agent in its sandbox. It reaches no website and none of your files unless you allow it."),
         "sandbox.exited" => "The agent's program ended.".into(),
+        "sandbox.start_failed" => format!("The agent could not start. {}", full_sentence(reason.as_deref().unwrap_or("The reason is not known"))),
         // The alert watcher names itself in the reason it sends: the sentence already says who.
         "sandbox.pause" => format!("{who} paused the agent. It does nothing until you resume it.{}", because(&reason.map(|r| r.trim_start_matches("AgentWarden analyzer: ").to_string()))),
         "sandbox.resume" => format!("{who} resumed the agent."),
         "sandbox.terminate" if e.result == "error" => format!("{who} tried to stop the agent, but some of its programs still run."),
         "sandbox.terminate" => format!("{who} stopped the agent and all of its programs."),
-        "sandbox.network" => {
+        "sandbox.network" | "network.disconnect" | "network.reconnect" => {
             if d(e, "connected").and_then(Value::as_bool).unwrap_or(true) {
                 format!("{who} let the agent use the network again. AgentWarden checks every website.")
             } else {
@@ -663,6 +672,9 @@ mod tests {
             ("denied by user (or approval timed out / sandbox disconnected)", "you said no, or nobody answered in time"),
             ("too many requests waiting for approval (8); denied", "too many questions were waiting for an answer already"),
             ("lockdown is on; request denied", "lockdown is on"),
+            ("lockdown is on: every waiting question was answered \"no\"", "lockdown is on"),
+            ("the agent was stopped", "the agent was stopped"),
+            ("the agent's permissions were taken back", "the agent's permissions were taken back"),
             ("lockdown is on: network access is cut for every sandbox", "lockdown is on"),
             ("sandbox network was disconnected; request denied", "you disconnected this agent from the network"),
             ("sandbox networking was disconnected while the request waited for approval", "you disconnected this agent from the network"),
@@ -674,6 +686,21 @@ mod tests {
         ] {
             assert_eq!(net("network.blocked", "blocked", json!({"reason": reason})), format!("Blocked the agent from connecting to example.com: {said}."), "{reason}");
         }
+    }
+
+    #[test]
+    fn what_was_done_to_a_sandbox() {
+        let said = |action: &str, source: &str, result: &str, details: Value| {
+            let mut e = ev(action);
+            (e.source, e.result, e.details) = (source.into(), result.into(), details);
+            describe(&e).summary
+        };
+        assert_eq!(said("network.disconnect", "user", "ok", json!({ "connected": false, "message": "x" })), "You cut the agent off from the network, including open connections.");
+        assert_eq!(said("network.reconnect", "user", "ok", json!({ "connected": true })), "You let the agent use the network again. AgentWarden checks every website.");
+        assert_eq!(said("sandbox.resume", "daemon", "ok", json!({})), "AgentWarden resumed the agent.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({ "reason": "Windows did not find the program C:\\nope\\agent.exe." })), "The agent could not start. Windows did not find the program C:\\nope\\agent.exe.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({ "reason": "folder not found: C:\\shop" })), "The agent could not start. Folder not found: C:\\shop.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({})), "The agent could not start. The reason is not known.");
     }
 
     #[test]

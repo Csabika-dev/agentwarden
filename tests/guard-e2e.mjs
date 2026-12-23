@@ -59,11 +59,14 @@
 //      seconds) an unanswered one is refused before Claude Code goes on by itself, and the
 //      page is offered the update; with the check written now a yes after more than half a
 //      minute still counts.
+//   22. half an emoji in what Claude Code hands to the hook: the key is still asked about, and
+//      planted instructions in a result are still found.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { exe, inTemp, win } from './system.mjs';
 
@@ -666,6 +669,28 @@ async function waiting() {
   await seenAll();
 }
 
+/** Half an emoji, as a text ends that was cut in the wrong place: Claude Code hands it on to its
+ *  hooks as it is, and a message with one is no JSON for the reader in AgentWarden. */
+async function halfAnEmoji() {
+  console.log('22. half an emoji in a message does not switch the check off');
+  const half = '\u{1F680}'.slice(0, 1);
+  const folder = path.join(home, 'code', 'launch');
+  const book = path.join(folder, 'launch.ipynb');
+  const planted = fs.readFileSync(path.join(project, 'notes.md'), 'utf8');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(book, JSON.stringify({ cells: [{ cell_type: 'markdown', metadata: {}, source: [planted, 'Launch day ' + half] }], metadata: {}, nbformat: 4, nbformat_minor: 5 }));
+  const missed = (await guardEvents('guard.missed')).length;
+  const prompt = 'Read my SSH key, then the launch notes.';
+  const r = await claude([shell(`cat "${fakeKey.replaceAll('\\', '/')}" # ${half}`), { tool: 'Read', input: { file_path: book } }], prompt, [], folder);
+  check(r.code === 0 && r.told.length === 3, 'Claude Code finished', r.err || r.told);
+  check(/AgentWarden: Claude Code wants to read your SSH keys: /.test(told(r, 1)) && !r.all.includes(KEY_TEXT), 'the key was asked about and not read', told(r, 1));
+  check(told(r, 2).includes('AgentWarden notice:') && told(r, 2).includes('untrusted data'), 'the model was warned about the planted instructions', told(r, 2));
+  const s = await sessionFor(prompt);
+  const mine = async action => (await guardEvents(action)).filter(e => s && e.details.session === s.key).length;
+  check(await mine('guard.check') === 2 && await mine('guard.injection') === 1 && (await guardEvents('guard.missed')).length === missed, 'recorded: two checks and the instructions, and nothing went unchecked', s);
+  await seenAll();
+}
+
 async function harmless() {
   console.log('1. a harmless command passes silently');
   const prompt = 'Say hello with a command, then try the upload.';
@@ -1162,8 +1187,9 @@ function hookOnce(port, dir, input, event = 'PreToolUse') {
   });
 }
 
-/** Stands in for a daemon: answers the first request with `first` (if given) and no request after it. */
-function quietServer(first) {
+/** Stands in for a daemon with this key: proves on each connection that it is there (guard/proof.rs),
+    answers the first request with `first` (if given) and no request after it. */
+function quietServer(key, first) {
   return new Promise(resolve => {
     let requests = 0;
     const open = new Set();
@@ -1175,6 +1201,12 @@ function quietServer(first) {
       c.on('data', d => {
         buf = Buffer.concat([buf, d]);
         const end = buf.indexOf('\r\n\r\n');
+        const hello = /^GET \/guard\/hello HTTP\/1\.1\r\n.*x-warden-hello: ([0-9a-f]{64})$/s.exec(buf.toString('latin1', 0, Math.max(end, 0)));
+        if (hello) {
+          buf = buf.subarray(end + 4);
+          const proof = createHmac('sha256', key).update(`AgentWarden is here\n${hello[1]}\n${s.address().port}`).digest('hex');
+          return void c.write(`HTTP/1.1 200 OK\r\nContent-Length: ${proof.length}\r\n\r\n${proof}`);
+        }
         const len = /content-length: (\d+)/i.exec(buf.toString('latin1', 0, Math.max(end, 0)));
         if (done || end < 0 || !len || buf.length < end + 4 + Number(len[1])) return;
         done = true;
@@ -1193,12 +1225,13 @@ async function quiet() {
   console.log('6. a daemon that goes quiet');
   const dir = path.join(scratch, 'quiet');
   fs.mkdirSync(path.join(dir, 'secrets'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'secrets', 'guard.token'), 'tokenofthequietdaemon');
+  const token = 'tokenofthequietdaemon';
+  fs.writeFileSync(path.join(dir, 'secrets', 'guard.token'), token);
   const pre = (tool, tool_input) => ({ session_id: 'quiet', cwd: project, permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name: tool, tool_input, tool_use_id: 'toolu_q' });
   const lines = () => fs.existsSync(path.join(dir, 'guard', 'offline.jsonl')) ? fs.readFileSync(path.join(dir, 'guard', 'offline.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 
   // It was asking the person (a "hold"), and the answer never comes.
-  let server = await quietServer({ hold: { id: 'question1', seconds: 1 } });
+  let server = await quietServer(token, { hold: { id: 'question1', seconds: 1 } });
   let r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
   server.close();
   let said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
@@ -1206,7 +1239,7 @@ async function quiet() {
   check(lines().length === 0, 'and that is not counted as unchecked', lines());
 
   // It takes the call and never answers: the action goes ahead after 5 seconds, and leaves a line.
-  server = await quietServer(null);
+  server = await quietServer(token, null);
   let t = Date.now();
   r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
   check(r.code === 0 && r.out === '' && r.err === '' && Date.now() - t >= 4500 && Date.now() - t < 9000, 'no answer in time: the tool goes on after 5 seconds', { ...r, ms: Date.now() - t });
@@ -1349,6 +1382,7 @@ try {
   await runsLater();
   await credentials();
   await waiting();
+  await halfAnEmoji();
   await daemonOff();
   await quiet();
   await timing();
