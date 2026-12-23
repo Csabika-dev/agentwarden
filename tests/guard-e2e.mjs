@@ -1118,13 +1118,16 @@ async function credentials() {
 
 async function daemonOff() {
   console.log('5. with the daemon stopped the hook does what when_off says');
+  // On a slow computer an answer above may have come too late, and has its own note in the record.
+  const before = await guardEvents('guard.missed');
+  for (const e of before) console.log(`       before: ${e.summary}`);
   await stopDaemon();
   let r = await claude([shell('echo still-works'), { tool: 'Read', input: { file_path: fakeKey } }], 'Daemon off, allow.');
   check(r.code === 0 && r.told.length === 3 && r.told[1].includes('still-works'), 'when_off "allow": Claude Code still works', r.err || r.told);
   check(r.told.length === 3 && r.told[2].includes(KEY_TEXT) && !r.all.includes('AgentWarden'), 'and nothing is checked (the fake key was read)', r.told[2]);
 
   await startDaemon();
-  let missed = await guardEvents('guard.missed');
+  let missed = (await guardEvents('guard.missed')).slice(before.length);
   check(missed.length === 1 && missed[0].details.off === 2 && /was not running and did not check 2 actions/.test(missed[0].summary), 'back on, the daemon says that 2 actions went unchecked', missed[0]);
   let st = (await api('GET', '/api/guard/state')).json;
   check(st.light === 'yellow' && st.light_reason === '2 actions of Claude Code were not checked: AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.', 'and the light is yellow until that was seen', st);
