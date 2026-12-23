@@ -346,14 +346,16 @@ fn clock(ts: &str) -> String {
     local(ts).map(|t| t.format("%H:%M:%S").to_string()).unwrap_or_else(|| ts.to_string())
 }
 
-fn duration(from: &str, to: &str) -> String {
+/// " for 12 minutes". Nothing when one of the times cannot be read.
+fn lasted(from: &str, to: &str) -> String {
     let (Some(a), Some(b)) = (local(from), local(to)) else { return String::new() };
     let secs = (b - a).num_seconds().max(0);
-    match secs {
-        0..=59 => plural(secs as usize, "second", "seconds"),
+    let time = match secs {
+        0..=59 => "less than a minute".to_string(),
         60..=3599 => plural((secs / 60) as usize, "minute", "minutes"),
         _ => format!("{} {}", plural((secs / 3600) as usize, "hour", "hours"), if secs % 3600 >= 60 { plural(((secs % 3600) / 60) as usize, "minute", "minutes") } else { String::new() }).trim().to_string(),
-    }
+    };
+    format!(" for {time}")
 }
 
 fn blocked(e: &Event) -> bool {
@@ -1033,7 +1035,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         ("ok", "Nothing worrying was recorded")
     };
     let mut summary = vec![];
-    let span = if from.is_empty() { String::new() } else if matches!(subject.status.as_str(), "running") { format!(" since {}", when(&from)) } else { format!(" on {} for {}", when(&from), duration(&from, &to)) };
+    let span = if from.is_empty() { String::new() } else if matches!(subject.status.as_str(), "running") { format!(" since {}", when(&from)) } else { format!(" on {}{}", when(&from), lasted(&from, &to)) };
     let count = |n: usize, one: &str, many: &str| if n == 0 { format!("nothing {one}") } else { format!("{} {}", plural(n, "thing", "things"), if n == 1 { one } else { many }) };
     let sentence = |t: String| { let mut c = t.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() };
     if only_read {
@@ -1795,6 +1797,17 @@ mod tests {
     }
 
     #[test]
+    fn how_long_a_session_took_in_words() {
+        let at = |s: &str| format!("2026-12-23T{s}Z");
+        for (to, says) in [("10:00:00", " for less than a minute"), ("10:00:59", " for less than a minute"), ("10:01:00", " for 1 minute"), ("10:12:30", " for 12 minutes"), ("11:00:30", " for 1 hour"), ("12:05:00", " for 2 hours 5 minutes"),
+            // The clock was put back in between.
+            ("09:00:00", " for less than a minute")] {
+            assert_eq!(lasted(&at("10:00:00"), &at(to)), says, "{to}");
+        }
+        assert_eq!(lasted("not a time", &at("10:00:00")), "");
+    }
+
+    #[test]
     fn guard_session_report() {
         let (app, base) = test_app("guard");
         let key = "abcde12345";
@@ -1806,6 +1819,7 @@ mod tests {
         assert_eq!(r.tone, "danger");
         assert_eq!(r.summary.len(), 3);
         assert!(r.summary[0].starts_with("Claude Code worked in site on "), "{}", r.summary[0]);
+        assert!(r.summary[0].contains(" for less than a minute"), "{}", r.summary[0]);
         assert!(r.summary[0].contains("checked 5 actions before they happened"), "{}", r.summary[0]);
         assert_eq!(r.summary[1], "1 thing was blocked and 1 needed your answer. Hidden instructions for the AI were found once in what it read.");
         assert_eq!((r.blocked_total, r.risky_allowed, r.warnings), (1, 1, 1));
