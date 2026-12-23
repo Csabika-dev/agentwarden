@@ -166,6 +166,14 @@ struct Inner {
     next_download: Instant,
 }
 
+/// Said for [`Unsupported::FromSource`], which on Linux and macOS is every copy: also one that
+/// setup.sh installed.
+const FROM_SOURCE: &str = if cfg!(windows) {
+    "this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one."
+} else {
+    "AgentWarden does not update itself on this system yet. Get the new download, or the new source code with git, and run its setup.sh."
+};
+
 /// Why this copy does not update itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unsupported {
@@ -352,7 +360,7 @@ impl Updater {
         let latest = i.saved.latest.as_deref().and_then(Version::parse).filter(|v| *v > cur);
         let waiting = if i.step == Step::Ready { self.waiting_for(app) } else { None };
         let (state, message) = match (self.unsupported, i.mode, i.step) {
-            (Some(Unsupported::FromSource), ..) => ("unsupported", "Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.".to_string()),
+            (Some(Unsupported::FromSource), ..) => ("unsupported", format!("Updates: {FROM_SOURCE}")),
             (Some(Unsupported::NoKey), ..) => ("unsupported", "This build cannot update itself: it has no publisher key to check updates with. For a newer version, download it from the project's page on GitHub and run its Setup.cmd.".to_string()),
             (None, Mode::Off, _) => ("off", "Automatic updates are off. AgentWarden does not look for new versions.".to_string()),
             (None, _, Step::Installing) => ("installing", "Installing the new version. AgentWarden restarts in a moment.".to_string()),
@@ -964,7 +972,7 @@ fn for_user(c: &Caller, needs_support: bool) -> Result<&'static Arc<Updater>, Ap
     }
     let u = updater().ok_or_else(|| ApiErr(StatusCode::SERVICE_UNAVAILABLE, "AgentWarden is still starting".into()))?;
     match u.unsupported {
-        Some(Unsupported::FromSource) if needs_support => Err(ApiErr(StatusCode::CONFLICT, "This copy was not installed by Setup, so it does not update itself.".into())),
+        Some(Unsupported::FromSource) if needs_support => Err(ApiErr(StatusCode::CONFLICT, if cfg!(windows) { "This copy was not installed by Setup, so it does not update itself." } else { "AgentWarden does not update itself on this system yet." }.into())),
         Some(Unsupported::NoKey) if needs_support => Err(ApiErr(StatusCode::CONFLICT, "This build cannot update itself: it has no publisher key.".into())),
         _ => Ok(u),
     }
@@ -1085,7 +1093,13 @@ mod tests {
         assert_eq!(u.unsupported, Some(Unsupported::FromSource));
         let st = u.status(&app(&data));
         assert_eq!(st["state"], "unsupported");
-        assert_eq!(st["message"], "Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.");
+        let said = st["message"].as_str().unwrap();
+        if cfg!(windows) {
+            assert_eq!(said, "Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.");
+        } else {
+            // Setup.ps1 is Windows' own; here every copy comes with a setup.sh.
+            assert_eq!(said, "Updates: AgentWarden does not update itself on this system yet. Get the new download, or the new source code with git, and run its setup.sh.");
+        }
         assert_eq!(st["current"], env!("CARGO_PKG_VERSION"));
         assert_eq!(st["mode"], "auto");
         let _ = std::fs::remove_dir_all(&data);

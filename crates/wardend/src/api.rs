@@ -451,7 +451,7 @@ async fn loopback(State(app): State<AppRef>, Extension(c): Extension<Caller>, Pa
     let ident = sb.meta.read().unwrap().identity.clone();
     let iso = app.iso.clone();
     blocking(move || iso.request_loopback(&ident)).await?;
-    app.record(Draft::new("policy", "policy.update", c.actor).sandbox(&id).details(json!({ "loopback_exemption": "requested (Windows administrator prompt shown)" })));
+    app.record(Draft::new("policy", "policy.update", c.actor).sandbox(&id).details(json!({ "loopback_exemption": if cfg!(windows) { "requested (Windows administrator prompt shown)" } else { "allowed from the next start on" } })));
     // The elevated CheckNetIsolation runs only once the UAC prompt is answered,
     // so re-check a few times; "loopback_enabled" follows from the cache.
     app.refresh_loopback_after(&[3, 10, 25, 60]);

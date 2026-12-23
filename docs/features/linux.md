@@ -44,7 +44,11 @@ What is different on Linux:
 - **A question that waits in the dashboard** is announced with a notification, at most one every ten seconds. It names
   the AI tool and says in one sentence what it wants, never the command. It needs a desktop and the program `notify-send`
   (Ubuntu and Debian: package `libnotify-bin`; Fedora: `libnotify`). You can switch it off under **Settings**. The tests
-  show that the text reaches that program unchanged; whether a desktop shows it was not tried.
+  show that the text reaches that program unchanged; whether a desktop shows it was not tried. Nothing else is announced:
+  a blocked step or hidden instructions are seen in the dashboard. (On Windows the icon next to the clock announces them.)
+- **Starting.** AgentWarden does not start when you log in until you run `./setup.sh --autostart`. (On Windows the first setup
+  turns that on.) While it is not running, nothing is checked. After a crash it is started again only by the systemd service
+  that `--autostart` sets up.
 - **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.)
 - **An AI tool in a container** (Docker, a dev container) does not reach AgentWarden, so it is not checked.
 
@@ -178,7 +182,12 @@ matching `sysctl.d` fix.
 
 - **Built-in agent and custom commands:** run with `/bin/sh -c` inside the sandbox. PATH is
   `/usr/local/bin:/usr/bin:/bin` plus Node.js's folder.
-- **Claude Code:** choose the native `claude` program (an ELF file). AgentWarden passes it the hooks,
+- **Claude Code** is found in `~/.local/bin`, in the folders of the service's `PATH` and in Homebrew's. It has to be the program
+  itself (an ELF file): a script, or a link to the program of Volta, mise or snap, is shown as found but cannot be
+  chosen, and the page says what helps (`claude install`). No other agent is looked for: choose **Another program** and
+  type its command. Claude Code keeps each version in a file of its own and removes old ones after updates. A sandbox stays with
+  the version it was made with; when that is gone, its start says so, and you make a new one.
+- **How Claude Code runs:** AgentWarden passes it the hooks,
   model and MCP configuration on the command line, as on Windows. The hooks reach the daemon over
   the gateway socket. Claude Code's Bash tool stays on, because `/bin/bash` is in the sandbox; on
   Windows it is replaced by its PowerShell tool. No drive letter is mapped: the project is mounted
@@ -232,6 +241,9 @@ matching `sysctl.d` fix.
 - File read monitoring: it would need fanotify with root.
 - Screen and clipboard monitoring: sandboxes have no display.
 - The icon next to the clock. `./setup.sh --open` opens the dashboard.
+- The window to choose a folder: you type the path.
+- Site names on the [Connections](network.md#which-site-an-address-belongs-to) page from what this computer looked up. Only a
+  site that a tool named itself, and Anthropic's own addresses, have a name.
 - Automatic updates. Get the new download or the new source code, and run its `./setup.sh`.
 
 ## Tests
@@ -258,5 +270,6 @@ On CI it fails instead of skipping when the sandbox cannot be built
 (`AGENTWARDEN_CI_REQUIRE_SANDBOX`).
 
 Not proven on CI: the one-time Ubuntu fix (CI's machine has the restriction switched off, so the AppArmor
-profile is only checked as text), that the memory, CPU and process limits hold, the journal entries and
+profile is only checked as text), that the memory and CPU limits hold (the limit for the number of processes does:
+the [security test](testlab.md) starts a flood of them), the journal entries, comparing the record with the journal, and
 start at login.

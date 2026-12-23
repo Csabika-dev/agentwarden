@@ -37,9 +37,9 @@ The flow also adds:
 
 - **Security profiles**: Casual, Developer, Strict, Research and Custom. Each is a complete set of defaults: website rules, AI spending limit, model list, and computer-use limits.
 - **Friendly folders**: Documents, Downloads, Desktop, Pictures, Music and Videos, offered by name. They are found where Windows really keeps them, including OneDrive.
-- **Native folder picker**: the Windows "choose a folder" window. You can also type a path instead.
+- **Native folder picker**: the Windows "choose a folder" window. You can also type a path instead. (Linux and macOS have no such window: there the path is typed.)
 - **Low-impact (gaming) mode**: the agent gets at most 15% of the processor, 1.5 GB of memory and 32 programs, at *below normal* priority, so games and apps stay smooth. The New sandbox dialog has the same switch under **Advanced settings**.
-- **Programs you can run in a sandbox**: a card in Settings, and the list **Found on this PC** on the welcome page. It shows the agents that were found, each with a **Run in a sandbox** button.
+- **Programs you can run in a sandbox**: a card in Settings, and the list **Found on this PC** on the welcome page. It shows the agents that were found, each with a **Run in a sandbox** button. On Linux and macOS AgentWarden looks for Claude Code only.
 - A **How this sandbox was set up** card on each sandbox's Overview tab. It shows the profile, the low-impact mode, and what you approved.
 
 ## How to use it

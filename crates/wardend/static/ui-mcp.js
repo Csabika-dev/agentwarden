@@ -254,6 +254,8 @@
 
   // ------------------------------------------------------------ the MCP tab
   function guardCallout(sb, p) {
+    // Each server gets a sandbox of its own, which exists on Windows only (mcp.rs).
+    if (!AW.onWindows()) return h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, 'Connected tools work on Windows only in this build. '), `On ${AW.osName()} no server is started: the agent gets none of these tools, whatever is set here.`);
     if (p && p.revoked) {
       return h('div', { class: 'callout warn', style: 'margin-bottom:14px' }, h('b', {}, 'The connected tools are off. '),
         'You took this sandbox\'s permissions away, so AgentWarden stopped its servers and took back the folders they could use. They stay off until you turn them on again. ',
