@@ -914,10 +914,11 @@ try {
     b.click(); done(b.closest('[data-aid]').dataset.aid); })(); })`);
   await sleep(300);
   check(early && ((await api('GET', '/api/approvals')).json || []).some(a => String(a.id) === early), 'a question does nothing in its first 0.7 seconds');
+  await js('AW.goPage("protection")'); // questions of the sandbox may wait too, and only this page shows them all
   await until('document.querySelector("#approvals").innerText.includes("Trust this project again")', 'the question offers to trust the project again', 15000);
   check(await js('document.querySelector("#approvals").innerText.includes("Trust this project again")'), 'a question from the supply chain part offers "Trust this project again"');
-  const bar = await js('document.querySelector("#approvals").innerText') || '';
-  check(/Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*you marked this project)/.test(bar) && !/wants to You/.test(bar), `the question whose reason is the title reads as a sentence (${bar.replace(/\s+/g, ' ')})`);
+  const fromCodex = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(c => c.innerText.trim()).find(t => t.startsWith("Codex"))') || '';
+  check(/^Codex( in lab)? (waits for your answer: You marked this project|wants to [a-z][^]*You marked this project)/.test(fromCodex) && !/wants to You/.test(fromCodex), `the question whose reason is the title reads as a sentence (${fromCodex.slice(0, 300).replace(/\s+/g, ' ')})`);
   await look('trouble', 'protection', { want: ['Something needs a look', 'may have read hidden instructions', 'where hidden instructions were found before', 'Answer',
     'your AI tools load', 'questions get none right now', 'Connections that stand out', 'named 169.254.169.254 before acting', 'AgentWarden flagged it'], not: ['Protection is on', 'You were asked first'] });
   check(await notTrusted() > 0, 'trouble: the sessions in the project show that it is not trusted');
