@@ -2555,7 +2555,7 @@ async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
 async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     let (app, proj) = setup("g-putback");
     let g = of(&app);
-    let exe = proj.join("warden-guard.exe");
+    let exe = proj.join(super::PROGRAM);
     let (file, key) = (proj.join("warden-guard.json"), crate::state::ApiTokens::guard_path(&app.data));
     let state = |app: AppRef| async move {
         let s = call(&app, "GET", "/api/guard/state", None).await.1;
@@ -2566,19 +2566,23 @@ async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     super::keep_reachable(&app, &g, &exe, 7891);
     assert_eq!(events(&app, "guard.config").len(), 1);
     assert_eq!(state(app.clone()).await, ("yellow".into(), "hook_file".into()));
-    write(exe.clone(), "a program");
+    write(exe.clone(), "#!/bin/sh\n");
     app.tokens.write(&app.data).unwrap();
     super::write_hook_file(&exe, &app.data, 7891).unwrap();
-    // Linux and macOS start nothing without the permission for it, so it is not in order yet.
+    // Linux and macOS start nothing without the permission for it: another problem, said once.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         super::keep_reachable(&app, &g, &exe, 7891);
-        assert_eq!(state(app.clone()).await, ("yellow".into(), "hook_file".into()));
+        super::keep_reachable(&app, &g, &exe, 7891);
+        assert_eq!(state(app.clone()).await, ("yellow".into(), "no_start".into()));
+        let said = events(&app, "guard.config").split_off(1);
+        assert_eq!(said.iter().map(|e| (e.details["problem"].as_str().unwrap(), e.details["error"].as_str().unwrap())).collect::<Vec<_>>(), [("no_start", "warden-guard has no permission to run")]);
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let said = events(&app, "guard.config").len();
     super::keep_reachable(&app, &g, &exe, 7891);
-    assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", 1), "nothing was gone");
+    assert_eq!((state(app.clone()).await.0.as_str(), events(&app, "guard.config").len()), ("green", said), "nothing was gone");
     // The whole folder with the keys goes.
     std::fs::remove_dir_all(key.parent().unwrap()).unwrap();
     super::keep_reachable(&app, &g, &exe, 7891);

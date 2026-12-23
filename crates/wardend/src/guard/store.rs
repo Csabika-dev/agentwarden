@@ -352,6 +352,7 @@ fn problem_text(kind: &str) -> &'static str {
     match kind {
         "settings" => "AgentWarden could not read your Guard mode settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
         "hook_file" => "AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.",
+        "no_start" => "Your AI tools cannot start AgentWarden's check program, so their actions are not being checked. The page AI tools says why, and what helps.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
         "failed" => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity.",
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
@@ -364,7 +365,7 @@ fn problem_text(kind: &str) -> &'static str {
 /// A problem that stays on the light after the person has looked ("Mark as seen"): it lasts
 /// until it is mended (for most of these, by a restart).
 fn stays(kind: &str) -> bool {
-    matches!(kind, "hook_file" | "failed" | "record")
+    matches!(kind, "hook_file" | "no_start" | "failed" | "record")
 }
 
 /// Whether records do not reach the disk right now, or some never will. (A record that was

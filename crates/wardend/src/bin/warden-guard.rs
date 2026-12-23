@@ -912,13 +912,15 @@ mod system_tests {
     #[test]
     fn a_home_folder_behind_a_link_is_known_by_both_names() {
         let mut d = daemon("home-link");
-        let (real, link) = (d.data.join("really").join("me"), d.data.join("me"));
+        // (A Mac's temporary folder is behind a link itself.)
+        let base = std::fs::canonicalize(&d.data).unwrap();
+        let (real, link) = (base.join("really").join("me"), base.join("me"));
         std::fs::create_dir_all(real.join("notes")).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         d.home = Some(link.clone());
         d.own.clear(); // the made-up home folder lies in there
         let ctx = d.context();
-        assert_eq!(ctx.home, std::fs::canonicalize(&real).unwrap());
+        assert_eq!(ctx.home, real);
         for home in [&real, &link] {
             let action = Action { app: "claude-code".into(), kind: warden_core::guard::ActionKind::Delete { paths: vec![home.display().to_string()] }, ..Default::default() };
             let a = assess(&action, &GuardConfig::default(), &ctx);

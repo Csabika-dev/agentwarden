@@ -21,19 +21,37 @@ pub fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("aw-int-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let home = dir.join("home");
-    let env = Env { appdata: home.join("AppData").join("Roaming"), local_appdata: home.join("AppData").join("Local"), npm_global: vec![dir.join("usr-lib").join("node_modules")], home, data: dir.join("data"), strict: false };
+    let (appdata, local_appdata) = (home.join(crate::guard::SETTINGS), home.join(crate::guard::LOCAL_SETTINGS));
+    let env = Env { appdata, local_appdata, prefixes: vec![dir.join("usr")], apps: vec![dir.join("Applications")], home, data: dir.join("data"), strict: false };
     for folder in [&env.appdata, &env.local_appdata] {
         std::fs::create_dir_all(folder).unwrap();
     }
     Scratch { dir, env }
 }
 
+/// A usual place for the check program, and one with a space in it.
+pub const PLAIN: &str = if cfg!(windows) { r"C:\AgentWarden\warden-guard.exe" } else { "/opt/agentwarden/warden-guard" };
+pub const SPACED: &str = if cfg!(windows) { r"C:\Program Files\AgentWarden\warden-guard.exe" } else { "/Users/jo/Library/Application Support/AgentWarden/warden-guard" };
+
+/// What a tool's settings hold for one of those two: on Windows the bare path, or `windows` with
+/// the path in it, and one form for all on Linux and macOS.
+pub fn line(program: &str, rest: &str, windows: &str) -> String {
+    let form = if cfg!(windows) { windows } else { "'{}'" };
+    format!("{} {rest}", form.replace("{}", program))
+}
+
+/// A file that stands for the check program (it only has to be there, and to be allowed to run).
+pub fn stand_in(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
 impl Scratch {
-    /// A file that stands for the check program (only its presence matters here).
     pub fn program(&self) -> PathBuf {
-        let path = self.dir.join("AgentWarden").join("warden-guard.exe");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, b"").unwrap();
+        let path = self.dir.join("AgentWarden").join(crate::guard::PROGRAM);
+        stand_in(&path);
         path
     }
 
@@ -169,7 +187,7 @@ fn a_file_that_cannot_be_read_is_not_touched() {
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(why.contains(&file.display().to_string()), "{why}");
         assert_eq!(std::fs::read(&file).unwrap(), bytes, "{id}");
-        assert!(preview(&s.env, Some(&program), id, true, false).is_err());
+        assert!(preview(&s.env, Ok(&program), id, true, false).is_err());
         // Removing from a file that cannot be read is refused too. A file that can be read
         // and merely has nothing of AgentWarden's in it is left alone without complaint.
         assert_eq!(unprotect(&app, &s.env, Some(&program), id, true, "user").is_err(), id != "cursor", "{id}");
@@ -191,7 +209,7 @@ fn every_tool_can_be_protected_and_put_back() {
     // A tool that is not there is not written to.
     let Err(Fail(status, why)) = protect(&app, &s.env, &program, "codex", true, "user") else { panic!() };
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(why.contains("was not found on this PC"));
+    assert!(why.contains(concat!("was not found on ", this_pc!())), "{why}");
     assert!(!s.env.home.join(".codex").exists());
 
     s.install_all();
@@ -204,8 +222,10 @@ fn every_tool_can_be_protected_and_put_back() {
         assert_eq!(entry["skill"], true);
         let tried = ["claude-code", "codex", "copilot", "gemini"].contains(&tool.id());
         assert_eq!(entry["built_from_docs"], !tried);
+        assert_eq!(entry["tested_on"].as_array().unwrap().iter().any(|s| s == "Windows"), tried);
         let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), !tried);
+        assert_eq!(checks.iter().any(|c| c.starts_with("Tested with the real program on Windows") && c.ends_with(&format!("not yet on {SYSTEM}."))), tried && !tool.tested_on().contains(&SYSTEM), "{checks:?}");
         assert!(!entry["limits"].as_array().unwrap().is_empty());
         // What was written is what the dialect of that tool is registered for.
         let found = hooks_in(tool, &tool.hook_file(&s.env));
@@ -275,9 +295,8 @@ fn notices_when_protection_stops_working() {
     std::fs::write(&file, &good).unwrap();
 
     // 3. The hook points to another copy of AgentWarden, then to a program that is gone.
-    let moved = s.dir.join("Other place").join("warden-guard.exe");
-    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
-    std::fs::write(&moved, b"").unwrap();
+    let moved = s.dir.join("Other place").join(crate::guard::PROGRAM);
+    stand_in(&moved);
     protect(&app, &s.env, &moved, "gemini", false, "user").ok().unwrap();
     assert_eq!(status(Some(&moved)).0, "protected");
     assert!(status(Some(&program)).2.contains("another copy of AgentWarden"));
@@ -286,6 +305,17 @@ fn notices_when_protection_stops_working() {
     let (state, _, checks) = status(Some(&program));
     assert_eq!(state, "needs_attention");
     assert!(checks.contains("no longer there"), "{checks}");
+    // 4. It is there, but this system may not start it, which copies on some disks do.
+    #[cfg(unix)]
+    {
+        stand_in(&moved);
+        std::fs::set_permissions(&moved, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        let (state, next, checks) = status(Some(&moved));
+        assert_eq!(state, "needs_attention");
+        assert!(checks.contains("does not run: warden-guard has no permission to run.") && !checks.contains("is in place"), "{checks}");
+        assert!(next.starts_with("Allow it in a terminal with chmod +x '") && next.ends_with("Other place/warden-guard', then click Protect."), "{next}");
+        std::fs::remove_file(&moved).unwrap();
+    }
 
     // What broke is recorded once, not on every look at the list.
     let before = events(&app).len();
@@ -402,6 +432,7 @@ fn a_change_of_profile_shows_until_protect_is_clicked_again() {
 }
 
 /// What AgentWarden 0.2.1 wrote for these tools, taken from its files.
+#[cfg(windows)]
 fn by_021(id: &str, program: &Path, strict: bool) -> Value {
     let run = |event: &str| format!("& '{}' hook {id} {event}", program.display());
     match id {
@@ -434,7 +465,8 @@ fn by_021(id: &str, program: &Path, strict: bool) -> Value {
 }
 
 /// An update alone changes nothing: what 0.2.1 set up still checks each step, so it counts, and
-/// the light stays green. (Claude Code has a test of its own.)
+/// the light stays green. (Claude Code has a test of its own.) It wrote these on Windows only.
+#[cfg(windows)]
 #[test]
 fn what_021_wrote_still_counts_and_can_be_updated() {
     for (id, strict) in ["codex", "copilot", "gemini"].into_iter().flat_map(|id| [(id, false), (id, true)]) {
@@ -519,7 +551,7 @@ fn a_failure_halfway_is_recorded_with_what_was_written() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(why.contains("SKILL.md"), "{why}");
     // The first file was written, and the log says so instead of saying nothing.
-    assert!(std::fs::read_to_string(&file).unwrap().contains("warden-guard.exe"));
+    assert!(std::fs::read_to_string(&file).unwrap().contains(crate::guard::PROGRAM));
     let log = std::fs::read_to_string(app.audit.path()).unwrap();
     let event: Value = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|e| e["action"] == "integration.protected").expect("recorded");
     assert_eq!(event["details"]["files"], json!([file]));
@@ -556,7 +588,7 @@ fn a_file_saved_by_someone_else_in_between_is_not_overwritten() {
     // Trying again works, on top of their change.
     protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("\"sonnet\"") && text.contains("warden-guard.exe"));
+    assert!(text.contains("\"sonnet\"") && text.contains(crate::guard::PROGRAM));
 }
 
 #[test]
@@ -579,7 +611,7 @@ fn a_settings_file_that_is_a_link_stays_a_link() {
     }
     protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
     assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink(), "the link was replaced by a file");
-    assert!(std::fs::read_to_string(&real).unwrap().contains("warden-guard.exe"));
+    assert!(std::fs::read_to_string(&real).unwrap().contains(crate::guard::PROGRAM));
     unprotect(&app, &s.env, Some(&program), "claude-code", false, "user").ok().unwrap();
     assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read_to_string(&real).unwrap(), CLAUDE_SETTINGS);
@@ -603,7 +635,7 @@ fn a_huge_settings_file_is_left_alone() {
     let Err(Fail(status, why)) = protect(&app, &s.env, &program, "cursor", false, "user") else { panic!("must be refused") };
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(why.contains("larger than 1 MB"), "{why}");
-    assert!(preview(&s.env, Some(&program), "cursor", false, false).is_err());
+    assert!(preview(&s.env, Ok(&program), "cursor", false, false).is_err());
     assert_eq!(std::fs::metadata(&file).unwrap().len(), huge.len() as u64);
     let entry = entry_of(&s.env, Some(&program), "cursor");
     assert!(entry["status"] == "off" && entry["checks"].to_string().contains("could not be read"), "{entry}");
@@ -630,7 +662,7 @@ fn an_empty_list_of_the_persons_own_survives_protect_and_remove() {
         // Written a second time for another profile, so what AgentWarden made has to be
         // remembered across changes, not worked out from the file as it is then.
         protect(&app, &Env { strict: true, ..s.env.clone() }, &program, id, false, "user").ok().unwrap();
-        assert!(std::fs::read_to_string(&file).unwrap().contains("warden-guard.exe"));
+        assert!(std::fs::read_to_string(&file).unwrap().contains(crate::guard::PROGRAM));
         unprotect(&app, &s.env, Some(&program), id, false, "user").ok().unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original, "{id}");
     }
@@ -647,9 +679,10 @@ fn an_empty_list_of_the_persons_own_survives_protect_and_remove() {
     // from the moment the protection is removed.
     let file = gemini::GeminiCli.hook_file(&s.env);
     std::fs::remove_file(&file).unwrap();
-    let npm = s.env.appdata.join("npm");
-    std::fs::create_dir_all(&npm).unwrap();
-    std::fs::write(npm.join("gemini.cmd"), "").unwrap();
+    // (Without the file only its installation says that Gemini CLI is there.)
+    let npm = if cfg!(windows) { s.env.appdata.join("npm").join("gemini.cmd") } else { s.dir.join("usr/lib/node_modules/@google/gemini-cli/package.json") };
+    std::fs::create_dir_all(npm.parent().unwrap()).unwrap();
+    std::fs::write(npm, "").unwrap();
     protect(&app, &s.env, &program, "gemini", false, "user").ok().unwrap();
     let theirs = std::fs::read_to_string(&file).unwrap().replacen('{', "{\n  \"theme\": \"dark\",", 1);
     std::fs::write(&file, &theirs).unwrap();
@@ -690,7 +723,7 @@ async fn a_request_that_goes_away_keeps_its_turn_until_its_work_is_done() {
     let (started, finished) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (first_app, s1, f1) = (app.clone(), started.clone(), finished.clone());
     let first = tokio::spawn(async move {
-        blocking(&first_app, move |_, _, _| {
+        blocking(&first_app, move |_, _| {
             s1.store(true, Ordering::SeqCst);
             std::thread::sleep(std::time::Duration::from_millis(400));
             f1.store(true, Ordering::SeqCst);
@@ -705,7 +738,7 @@ async fn a_request_that_goes_away_keeps_its_turn_until_its_work_is_done() {
     first.abort();
     assert!(first.await.is_err_and(|e| e.is_cancelled()));
     let f2 = finished.clone();
-    let waited = blocking(&app, move |_, _, _| Ok(f2.load(Ordering::SeqCst))).await.ok().unwrap();
+    let waited = blocking(&app, move |_, _| Ok(f2.load(Ordering::SeqCst))).await.ok().unwrap();
     assert!(waited, "the second change started while the first was still working");
 }
 
@@ -737,14 +770,14 @@ fn the_preview_shows_every_file_and_hides_secrets() {
     let file = claude::ClaudeCode.hook_file(&s.env);
     std::fs::write(&file, CLAUDE_SETTINGS).unwrap();
 
-    let shown = preview(&s.env, Some(&program), "claude-code", true, false).ok().unwrap();
+    let shown = preview(&s.env, Ok(&program), "claude-code", true, false).ok().unwrap();
     let files = shown["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
     assert_eq!((files[0]["path"].as_str().unwrap(), files[0]["exists"].as_bool()), (file.to_str().unwrap(), Some(true)));
     let (before, after) = (files[0]["before"].as_str().unwrap(), files[0]["after"].as_str().unwrap());
     assert!(!before.contains("sk-ant") && !after.contains("sk-ant"), "the key is not shown");
     assert!(before.contains("\"ANTHROPIC_API_KEY\": \"[hidden]\"") && before.contains("my-lint.exe"));
-    assert!(after.contains("warden-guard.exe") && after.contains("\"claude-code\"") && !before.contains("warden-guard"));
+    assert!(after.contains(crate::guard::PROGRAM) && after.contains("\"claude-code\"") && !before.contains("warden-guard"));
     assert_eq!((files[1]["exists"].as_bool(), &files[1]["before"]), (Some(false), &Value::Null));
     assert!(files[1]["after"].as_str().unwrap().contains("name: agentwarden-safety"));
     // Looking changes nothing.
@@ -752,18 +785,20 @@ fn the_preview_shows_every_file_and_hides_secrets() {
     assert!(!s.env.home.join(".claude").join("skills").exists());
 
     // Without the skill: one file. Already protected: nothing to show. Removing: shown too.
-    assert_eq!(preview(&s.env, Some(&program), "claude-code", false, false).ok().unwrap()["files"].as_array().unwrap().len(), 1);
+    assert_eq!(preview(&s.env, Ok(&program), "claude-code", false, false).ok().unwrap()["files"].as_array().unwrap().len(), 1);
     let app = s.app();
     protect(&app, &s.env, &program, "claude-code", true, "user").ok().unwrap();
-    assert_eq!(preview(&s.env, Some(&program), "claude-code", true, false).ok().unwrap()["files"], json!([]));
-    let removal = preview(&s.env, Some(&program), "claude-code", true, true).ok().unwrap();
+    assert_eq!(preview(&s.env, Ok(&program), "claude-code", true, false).ok().unwrap()["files"], json!([]));
+    let removal = preview(&s.env, Ok(&program), "claude-code", true, true).ok().unwrap();
     assert_eq!(removal["files"][1]["after"], Value::Null, "the skill file goes");
     assert!(!removal["files"][0]["after"].as_str().unwrap().contains("warden-guard"));
 
-    // Without the check program nothing can be written, and the preview says so (on Linux and
-    // macOS: that Guard mode does not work there, which is why there is no such program).
-    let Err(Fail(_, why)) = preview(&s.env, None, "claude-code", true, false) else { panic!() };
-    assert!(why.contains(if cfg!(windows) { "warden-guard.exe" } else { "Windows only" }), "{why}");
+    // Without the check program nothing can be written, and the preview says why. What was
+    // written can still be looked at and taken out.
+    let missing = NotUsable::not_ready("is missing next to wardend", "Install AgentWarden again");
+    let Err(Fail(_, why)) = preview(&s.env, Err(&missing), "claude-code", true, false) else { panic!() };
+    assert_eq!(why, format!("AgentWarden's check program ({}) is missing next to wardend. Install AgentWarden again, then click Protect.", crate::guard::PROGRAM));
+    assert!(preview(&s.env, Err(&missing), "claude-code", true, true).is_ok());
     assert_eq!(hide_secrets("{ \"password\": \"a\\\"b\", \"tokens\": 5, \"name\": \"x\" }"), "{ \"password\": \"[hidden]\", \"tokens\": 5, \"name\": \"x\" }");
     // A password inside an address, under a name that says nothing.
     assert_eq!(hide_secrets("{ \"DATABASE_URL\": \"postgres://admin:hunter2secret@db.example.com:5432/app\" }"), "{ \"DATABASE_URL\": \"postgres://admin:[hidden]@db.example.com:5432/app\" }");

@@ -9,7 +9,8 @@
 //!   order mark included, is quietly ignored and the action runs.
 //! - Codex runs a new or changed hook only after the person approved it in Codex's own
 //!   review screen (/hooks). AgentWarden never writes that approval; it shows the step.
-//! - The command runs through PowerShell, where a quoted path alone only prints itself.
+//! - The command runs through PowerShell, where a quoted path alone only prints itself. On Linux
+//!   and macOS it runs through the person's own shell if that is sh, bash or zsh.
 //! - Codex calls its shell tool "Bash" whatever shell runs it; on Windows that is PowerShell.
 use std::path::{Path, PathBuf};
 
@@ -20,12 +21,14 @@ use warden_core::guard::ActionKind;
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::{self, J};
 use super::payload::{action, all_text, answer, compact, file, folder, object, patch_kind, reason, refused, silent, text};
-use super::{lines, read, save_lines, settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
-use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
+use super::places::{self, this_pc, Traces};
+use super::{lines, read, save_lines, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
+use crate::guard::{Dialect, HookEvent, HookReply, Outcome, PROGRAM};
 
 pub struct Codex;
 
 const ID: &str = "codex";
+const NPM: &str = "@openai/codex";
 
 /// `hooks = false` (or the older `codex_hooks = false`) under `[features]`.
 fn hooks_switched_off(config: &str) -> bool {
@@ -134,7 +137,7 @@ impl Codex {
     /// One entry per event. `older`: as AgentWarden up to 0.2.1 wrote them, without the end of a
     /// session, and two of them without a name for Codex's list.
     fn entries_with(env: &Env, program: &Path, older: bool) -> Vec<(&'static str, J)> {
-        let command = |event: &str| shell::bare_or_powershell(program, ID, event);
+        let command = |event: &str| shell::here(program, ID, event, shell::bare_or_powershell);
         let mut before = vec![("timeout", J::from(ASK_TIMEOUT))];
         if env.strict {
             before.push(("onFailure", "block".into()));
@@ -214,12 +217,14 @@ impl Tool for Codex {
 
     /// Tried with the real Codex CLI 0.180.0 on Windows, with a stand-in for OpenAI's servers
     /// (tests/codex-real-e2e.mjs). `notes` says what was not tried.
-    fn tested(&self) -> bool {
-        true
+    fn tested_on(&self) -> &'static [&'static str] {
+        &["Windows"]
     }
 
     fn installed(&self, env: &Env) -> bool {
-        env.home.join(".codex").is_dir() || env.appdata.join("npm").join("codex.cmd").is_file()
+        env.home.join(".codex").is_dir()
+            || env.appdata.join("npm").join("codex.cmd").is_file()
+            || places::found(env, &Traces { npm: NPM, homebrew: &["Caskroom/codex", "Cellar/codex"], programs: &["codex"], apps: &["Codex"] })
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -240,7 +245,7 @@ impl Tool for Codex {
     }
 
     fn problems(&self, env: &Env) -> Vec<Problem> {
-        const APPROVE: &str = "Close Codex if it is open and start it in a terminal. It says \"Hooks need review\": choose \"Review hooks\", check that the new entries start warden-guard.exe, and press t to trust them. (Later: type /hooks. In the desktop app: Settings, then Hooks.) AgentWarden cannot do this step for you.";
+        let approve = || format!("Close Codex if it is open and start it in a terminal. It says \"Hooks need review\": choose \"Review hooks\", check that the new entries start {PROGRAM}, and press t to trust them. (Later: type /hooks. In the desktop app: Settings, then Hooks.) AgentWarden cannot do this step for you.");
         let config = Self::config(env);
         let config_text = read(&config).ok().flatten().unwrap_or_default();
         let mut out = vec![];
@@ -252,15 +257,15 @@ impl Tool for Codex {
         }
         match self.approved(env) {
             Approved { current, all, .. } if current == all => {}
-            Approved { any: 0, .. } => out.push(Problem::waiting("Codex has not approved AgentWarden's check yet. Codex skips a new or changed hook until you approve it yourself.", APPROVE)),
+            Approved { any: 0, .. } => out.push(Problem::waiting("Codex has not approved AgentWarden's check yet. Codex skips a new or changed hook until you approve it yourself.", approve())),
             // After an update of the check: what is new waits, what checks each step is as it was.
             Approved { current, all, before: true, .. } => out.push(Problem::out_of_date(
                 format!("Codex still asks AgentWarden before each step, but its approval covers {current} of the {all} entries of AgentWarden's check as they are now. Codex skips the others until you approve them yourself."),
-                APPROVE,
+                approve(),
             )),
             Approved { current, all, .. } => out.push(Problem::waiting(
                 format!("Codex's approval covers {current} of the {all} entries of AgentWarden's check as they are now. Codex skips a new or changed hook until you approve it yourself."),
-                APPROVE,
+                approve(),
             )),
         }
         for file in project_configs(&config_text) {
@@ -296,7 +301,7 @@ impl Tool for Codex {
     }
 
     fn notes(&self, env: &Env) -> Vec<String> {
-        let version = settings(&env.appdata.join("npm").join("node_modules").join("@openai").join("codex").join("package.json")).and_then(|p| Some(p.get("version")?.as_str()?.to_string()));
+        let version = places::npm_packages(env, NPM).first().and_then(|p| places::npm_version(p));
         let mut notes = vec![
             "Codex needs version 0.174.0 or newer for the check to work as described.".to_string(),
             "Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI. The desktop app and the editor extension use the same settings, but were not tried.".to_string(),
@@ -308,23 +313,30 @@ impl Tool for Codex {
         notes
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        let mut out = vec![
             "Codex's built-in web search runs on OpenAI's servers and is neither checked nor looked at.",
             "Codex reads files through shell commands, so AgentWarden sees a command, not a file being opened.",
             "What Codex types into a command that is already running is not checked.",
             "Of a command that runs longer than about ten seconds, AgentWarden only sees the last part of what it prints.",
             "Codex skips the check until you approve it in /hooks, and again after every change to it (for example when you chose the Strict profile and clicked Protect).",
-            "A project that you trust in Codex can switch the check off with its own .codex\\config.toml. AgentWarden looks for that in the project's main folder only.",
+            if cfg!(windows) {
+                "A project that you trust in Codex can switch the check off with its own .codex\\config.toml. AgentWarden looks for that in the project's main folder only."
+            } else {
+                "A project that you trust in Codex can switch the check off with its own .codex/config.toml. AgentWarden looks for that in the project's main folder only."
+            },
             "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds.",
             "If you do not answer a question within about 30 seconds, Codex may go on with something else, or stop. The step itself never runs without your answer.",
             "If the check itself fails or takes too long, Codex goes on without it (the Strict profile makes it stop instead, from Codex 0.174.0).",
             "If another hook of yours rewrites a command, the rewritten command runs without AgentWarden seeing it.",
             "Results of calls that failed may not be looked at, except what a failed command printed.",
-            "ChatGPT tasks that are steered from OpenAI's cloud are not covered, even when they work on this PC.",
-            "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; Codex's fallback to the old command prompt cannot start it.",
+            concat!("ChatGPT tasks that are steered from OpenAI's cloud are not covered, even when they work on ", this_pc!(), "."),
             "If you moved Codex's settings folder (CODEX_HOME), AgentWarden does not find it.",
-        ]
+        ];
+        if cfg!(windows) {
+            out.insert(out.len() - 1, "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; Codex's fallback to the old command prompt cannot start it.");
+        }
+        out
     }
 
     fn restart_hint(&self) -> &'static str {
@@ -417,7 +429,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, PLAIN, SPACED};
 
     const D: &CodexDialect = &CodexDialect;
 
@@ -515,20 +527,21 @@ mod tests {
     fn writes_the_entries_of_the_fact_sheet() {
         let mut s = scratch("codex-entries");
         let doc = |env: &Env, program: &str| jsonedit::value(&Codex.layout().add(None, &Codex.entries(env, Path::new(program)).unwrap(), &[]).unwrap()).unwrap();
+        let run = |event: &str| line(PLAIN, &format!("hook codex {event}"), "{}");
         assert_eq!(
-            doc(&s.env, r"C:\AgentWarden\warden-guard.exe"),
+            doc(&s.env, PLAIN),
             json!({ "hooks": {
-                "SessionStart": [{ "matcher": "startup|resume|clear|compact|fork", "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook codex SessionStart", "timeout": 10, "statusMessage": "AgentWarden session start" }] }],
-                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook codex PreToolUse", "timeout": 120, "statusMessage": "AgentWarden check" }] }],
-                "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook codex PostToolUse", "timeout": 30, "statusMessage": "AgentWarden scan" }] }],
-                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook codex UserPromptSubmit", "timeout": 10, "statusMessage": "AgentWarden request" }] }],
-                "SessionEnd": [{ "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook codex SessionEnd", "timeout": 3, "statusMessage": "AgentWarden session end" }] }],
+                "SessionStart": [{ "matcher": "startup|resume|clear|compact|fork", "hooks": [{ "type": "command", "command": run("SessionStart"), "timeout": 10, "statusMessage": "AgentWarden session start" }] }],
+                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": run("PreToolUse"), "timeout": 120, "statusMessage": "AgentWarden check" }] }],
+                "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": run("PostToolUse"), "timeout": 30, "statusMessage": "AgentWarden scan" }] }],
+                "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": run("UserPromptSubmit"), "timeout": 10, "statusMessage": "AgentWarden request" }] }],
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": run("SessionEnd"), "timeout": 3, "statusMessage": "AgentWarden session end" }] }],
             } })
         );
         // A folder with a space: a quoted path alone would only print itself, so the call operator.
-        assert_eq!(doc(&s.env, r"C:\Program Files\AgentWarden\warden-guard.exe")["hooks"]["PreToolUse"][0]["hooks"][0]["command"], r"& 'C:\Program Files\AgentWarden\warden-guard.exe' hook codex PreToolUse");
+        assert_eq!(doc(&s.env, SPACED)["hooks"]["PreToolUse"][0]["hooks"][0]["command"], line(SPACED, "hook codex PreToolUse", "& '{}'"));
         s.env.strict = true;
-        let strict = doc(&s.env, r"C:\AgentWarden\warden-guard.exe");
+        let strict = doc(&s.env, PLAIN);
         assert_eq!(strict["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"], "block");
         assert!(strict["hooks"]["PostToolUse"][0]["hooks"][0].get("onFailure").is_none());
         // Only the two members Codex allows at the top of the file.

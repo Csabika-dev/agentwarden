@@ -9,27 +9,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Result};
 use serde_json::Value;
 
-pub use crate::guard::PROGRAM;
 
 /// The command for this system: in `windows`' form there, for sh on Linux and macOS.
 pub fn here(program: &Path, id: &str, event: &str, windows: fn(&Path, &str, &str) -> String) -> String {
     if cfg!(windows) { windows(program, id, event) } else { posix(program, id, event) }
 }
 
-/// Text for sh in single quotes, where nothing means anything. A quote cannot be in them, and
-/// fish reads a backslash there too, so these two stand between the quoted parts. After a `$`
-/// the quotes end and begin again: Grok looks for `$NAME` in the text of a command, whatever
-/// the quotes say, and does not run a hook with a variable that is not set.
+/// A path for sh. (The quoting is in warden-core: the check of add-ons knows AgentWarden's own
+/// entries by the same text.)
 fn sh_quote(path: &Path) -> String {
-    let mut out = String::from("'");
-    for c in path.to_string_lossy().chars() {
-        match c {
-            '\'' | '\\' => out.extend(['\'', '\\', c, '\'']),
-            '$' => out.push_str("$''"),
-            _ => out.push(c),
-        }
-    }
-    out + "'"
+    warden_core::chain::sh_quote(&path.to_string_lossy())
 }
 
 /// The reverse of [`sh_quote`].
