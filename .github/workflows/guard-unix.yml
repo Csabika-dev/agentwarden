@@ -1,0 +1,107 @@
+# Guard mode on Linux and macOS while it is being built, on its own branch only. Goes away
+# when that branch is merged: ci.yml and macos.yml run the same tests then.
+name: Guard mode on Linux and macOS
+
+on:
+  push:
+    branches: [guard-unix]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The end-to-end tests with the real Claude Code (the steps of e2e.yml). On macOS they are
+  # e2e-macos.yml's: GitHub's Macs are scarce, and two runs would wait for the same ones.
+  e2e:
+    name: end to end
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    uses: ./.github/workflows/e2e.yml
+    with:
+      os: ${{ matrix.os }}
+
+  guard:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Mac with an Intel chip is the one that is often free. Windows: nothing may change there.
+        os: [ubuntu-24.04, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      # OpenSSL for reqwest's native-tls; the shells an AI tool may run a hook with.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config zsh fish dash
+
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: systemd user manager
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: guard-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            guard-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+            ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: cargo test (the rules and the service)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p warden-core -p wardend --no-fail-fast 2>&1 | tee test.log
+
+      # How long one check takes that a tool waits for, with the program as people get it.
+      - name: Speed of the hook program
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release -p wardend --bin warden-guard
+          WARDEN_GUARD_PROGRAM="$PWD/target/release/warden-guard" cargo test -p wardend --test hook_program a_call_is_quick -- --nocapture 2>&1 | tee speed.log
+
+      # Installed as a person does it, an AI tool protected, a step checked, and removed again.
+      - name: setup.sh for real (install, protect, uninstall)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: /bin/bash tests/setup-unix-real.sh "$RUNNER_TEMP/aw setup" 7912
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.os }}"
+            [ -f test.log ] && grep -E '^test result:' test.log | awk '{p+=$4; f+=$6; i+=$8} END {printf "%d passed, %d failed, %d ignored\n\n", p, f, i}'
+            [ -f test.log ] && { grep -E '^test .* FAILED$' test.log | sed -n '1,60p' | sed 's/^/- /' || true; }
+            [ -f speed.log ] && { grep -E '^warden-guard, ' speed.log | sed 's/^/- /' || true; }
+            true
+          } | tee -a "$GITHUB_STEP_SUMMARY"

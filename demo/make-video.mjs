@@ -183,7 +183,7 @@ async function recordSandbox() {
   fs.cpSync(path.join(root, 'demo', 'victim-project'), path.join(SANDBOX_DIR, 'demo', 'victim-project'), { recursive: true });
   fs.mkdirSync(path.join(SANDBOX_DIR, 'bin'), { recursive: true });
   for (const f of fs.readdirSync(BIN).filter(f => f.endsWith('.exe'))) fs.copyFileSync(path.join(BIN, f), path.join(SANDBOX_DIR, 'bin', f));
-  // The built-in reference agent needs an API key and is not used here; the empty folder keeps
+  // The built-in agent needs an API key and is not used here; the empty folder keeps
   // AgentWarden.ps1 from installing its packages from the internet.
   fs.mkdirSync(path.join(SANDBOX_DIR, 'agent', 'node_modules'), { recursive: true });
   for (const f of ['agent.mjs', 'package.json']) fs.copyFileSync(path.join(root, 'agent', f), path.join(SANDBOX_DIR, 'agent', f));

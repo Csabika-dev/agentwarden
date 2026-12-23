@@ -51,7 +51,7 @@ switched off ([updates.md](features/updates.md)).
 | `warden-analyzer` | The alert watcher: fixed rules, then Claude's explanation in a fixed JSON form |
 | `warden-tray` | The Windows tray icon |
 | `warden-try` | Guard mode's rules compiled for the browser, for the page where you can try them <!-- TRY-LINK --> |
-| Helpers in `wardend` | `warden-guard` (the check program of Guard mode), `warden-bridge` (inside the sandbox with Claude Code: passes its traffic on and answers its tool checks), `warden-mcp` (relay to a connected tool server, and its host), `warden-verify` (checks an exported record), `warden-release` (signs releases) |
+| Helpers in `wardend` | `warden-guard` (the helper program of Guard mode), `warden-bridge` (inside the sandbox with Claude Code: passes its traffic on and answers its tool checks), `warden-mcp` (relay to a connected tool server, and its host), `warden-verify` (checks an exported record), `warden-release` (signs releases) |
 | `agent/` | The built-in agent (Node.js, official Anthropic SDK) and `lab-probe.js` for the test lab |
 | `crates/wardend/static` | The dashboard: plain HTML, CSS and JavaScript, no build step |
 

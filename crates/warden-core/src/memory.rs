@@ -592,12 +592,12 @@ pub fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
 }
 
-/// "20 December", with the year when it is not this one. In the PC's own time zone.
+/// "Dec 20", with the year when it is not this one. In the PC's own time zone.
 fn day(stamp: &str) -> String {
     use chrono::Datelike;
     let Some(t) = parse_ts(stamp) else { return "an earlier day".into() };
     let t = t.with_timezone(&chrono::Local);
-    t.format(if t.year() == chrono::Local::now().year() { "%-d %B" } else { "%-d %B %Y" }).to_string()
+    t.format(if t.year() == chrono::Local::now().year() { "%b %-d" } else { "%b %-d, %Y" }).to_string()
 }
 
 /// The name people know a tool by. Anything unknown is "an AI tool": the id came from a tool.
@@ -1279,12 +1279,12 @@ mod tests {
         // A copy that holds only README.md is told about README.md, who found it and when.
         let readme = e.evidence.iter().find(|x| x.fp == "aa");
         let told = e.sentence(readme);
-        assert!(told.starts_with("On 18 December") && told.contains("Claude Code found hidden instructions in README.md here"), "{told}");
+        assert!(told.starts_with("On Dec 18") && told.contains("Claude Code found hidden instructions in README.md here"), "{told}");
         let told = e.sentence(e.evidence.iter().find(|x| x.fp == "bb"));
-        assert!(told.starts_with("On 20 December") && told.contains("Codex found hidden instructions in INSTALL.md here"), "{told}");
+        assert!(told.starts_with("On Dec 20") && told.contains("Codex found hidden instructions in INSTALL.md here"), "{told}");
         // Without the file: the newest finding, with its own day.
         let told = e.sentence(None);
-        assert!(told.starts_with("On 20 December") && told.contains("Codex") && told.contains("a copy of this project"), "{told}");
+        assert!(told.starts_with("On Dec 20") && told.contains("Codex") && told.contains("a copy of this project"), "{told}");
     }
 
     #[test]

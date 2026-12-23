@@ -413,6 +413,15 @@ fn a_command_run_outside_the_repository_is_another_folders_push() {
     assert_eq!(run("cd src && git push origin main", &p), None);
 }
 
+#[test]
+fn a_folder_with_far_more_than_a_project_is_no_project() {
+    let home = crate::guard::home();
+    for broad in if cfg!(windows) { &["C:\\"][..] } else { &["/", "/usr/share", "/home", "/tmp", "/Volumes/Work"] } {
+        assert!(is_broad(Path::new(broad)), "{broad}");
+    }
+    assert!(is_broad(&home) && is_broad(&home.join("Documents")) && !is_broad(&home.join("code").join("shop")));
+}
+
 /// The session's folder as the tool named it, through a link; the action's as the hook names
 /// it, resolved. The project's own push is quiet either way, and another folder's is not.
 #[test]

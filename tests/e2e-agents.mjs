@@ -166,7 +166,9 @@ async function cliScenario() {
   const host = new URL(url).hostname;
   const script = path.join(project, 'fetch-test.mjs');
   fs.writeFileSync(script, `// written by tests/e2e-agents.mjs
+import { execSync } from 'node:child_process';
 const url = ${JSON.stringify(url)};
+try { console.log('npm ' + execSync('npm --version', { encoding: 'utf8' }).trim()); } catch (e) { console.log('npm failed: ' + (e.stderr || e.message)); }
 console.log('proxy ' + (process.env.HTTPS_PROXY || '').replace(/:[^:@/]+@/, ':***@'));
 console.log('base url ' + process.env.ANTHROPIC_BASE_URL);
 try {
@@ -182,7 +184,7 @@ try {
   const node = opt('--node', win ? 'C:\\Program Files\\nodejs\\node.exe' : fs.realpathSync(process.execPath));
   const sb = await api('POST', '/api/sandboxes', {
     name: 'e2e cli agent',
-    agent: { kind: 'cli', command: `"${node}" --preserve-symlinks --preserve-symlinks-main "${script}"`, project },
+    agent: { kind: 'cli', command: `"${node}" "${script}"`, project },
     grants: [{ path: project, access: 'write' }],
     network: { mode: 'allowlist', allow: [host], block: [], connected: true, block_private: true },
   });
@@ -194,6 +196,7 @@ try {
     const evs = await events(sb.id);
     printOutput(evs);
     const out = evs.filter(e => e.action === 'terminal.output').map(e => e.details.line);
+    check(out.some(l => /^npm \d+\.\d+/.test(l)), 'the agent can use npm');
     check(out.some(l => /^fetched .* status 200/.test(l)), `the agent fetched ${url} through HTTPS_PROXY`);
     check(out.some(l => /^gateway status (200|503)/.test(l)), 'the agent reached the AI gateway through ANTHROPIC_BASE_URL');
     check(evs.some(e => e.action === 'network.connect' && e.network?.host === host), `the proxy recorded the connection to ${host}`);
