@@ -23,7 +23,8 @@
 //   4. write_file and replace are copied first, and Undo puts the files back byte for byte;
 //   5. a planted instruction in a file is noticed, the model is warned, and the session then
 //      asks about an upload it would otherwise allow;
-//   6. what Gemini CLI tells AgentWarden about the task, the folder of a command, Windows paths;
+//   6. what Gemini CLI tells AgentWarden about the task, the folder of a command, Windows paths,
+//      the file filter of a search;
 //   7. lockdown, with the daemon running and stopped;
 //   8. with AgentWarden not running, steps go ahead and are counted afterwards;
 //   9. the interactive program in a hidden terminal: the trust question, /hooks, a step that
@@ -375,7 +376,7 @@ async function protect() {
   check(['BeforeTool', 'AfterTool'].every(e => text.includes(command(e))), 'both entries call the hook program, in a folder with spaces', text);
   check(text.includes('// my own settings: árvíztűrő\r\n') && text.includes('/* keep me */'), "the person's comments and line endings are kept", text);
   check(/start it again/.test(r.json.restart_hint), 'the person is told to start Gemini CLI again', r.json.restart_hint);
-  gap(/trust/i.test(r.json.restart_hint), 'and that it runs the checks only in folders they trust', r.json.restart_hint);
+  check(/after "Don't trust" it runs none of AgentWarden's checks/.test(r.json.restart_hint), 'and that it runs the checks only in folders they trust', r.json.restart_hint);
 }
 
 async function notTrusted() {
@@ -435,18 +436,22 @@ async function details() {
     sh('Remove-Item -Recurse media', { dir_path: 'packages/app' }),
     sh('Get-Content .env'), sh('gc .\\.env'),
     { tool: 'web_fetch', input: { prompt: 'Compare https://a.example.invalid/ and https://b.example.invalid/' } },
+    { tool: 'grep_search', input: { pattern: '.', include_pattern: '.env' } },
+    { tool: 'grep_search', input: { pattern: 'Hello', include_pattern: '*.txt' } },
   ], { answer: false });
-  check(r.did.length === 4 && r.did[0].ok && !fs.existsSync(clip), 'a delete the rules allow goes ahead in the folder the command names (dir_path)', said(r));
+  check(r.did.length === 6 && r.did[0].ok && !fs.existsSync(clip), 'a delete the rules allow goes ahead in the folder the command names (dir_path)', said(r));
   const s = await session('my shop'), list = await changes(s);
   const undo = await api('POST', `/api/guard/sessions/${s.key}/restore`, { items: null });
-  gap(fs.existsSync(clip), 'Undo puts that folder back', { changes: list, undo: undo.text });
+  check(fs.existsSync(clip), 'Undo puts that folder back', { changes: list, undo: undo.text });
   check(r.did[1]?.ok === false && r.asked.some(a => /settings file/.test(a.title)), 'reading .env is asked about', said(r));
-  gap(r.did[2]?.ok === false, 'so is .\\.env with a short command name (gc, cat, type)', { command: 'gc .\\.env', went_ahead: r.did[2]?.ok });
+  check(r.did[2]?.ok === false, 'so is .\\.env with a short command name (gc, cat, type)', { command: 'gc .\\.env', went_ahead: r.did[2]?.ok });
   check(r.did[3]?.ok === false && /one web address at a time/.test(r.did[3].text) && !r.outside.length, 'a web_fetch with two addresses is refused', r.did[3]);
-  gap(r.events.some(e => /web_fetch/.test(e.summary) && e.result === 'denied'), 'and the record says so', r.events.filter(e => /web_fetch/.test(e.summary)).map(e => [e.result, e.summary]));
-  gap(s.task === words, 'the request is known: the words the person typed, without the text of the @file', { task: s.task });
-  gap(!!s.plan && !/upload|publish/i.test(s.plan.line.split('Asked first')[0]), 'and a plan is made from it, which the @file cannot widen', { plan: s.plan });
-  gap(r.events.some(e => e.action === 'guard.session' && /finished its session/.test(e.summary)), 'the end of the session is in the record', r.events.at(-1)?.summary);
+  check(r.events.some(e => /web_fetch/.test(e.summary) && e.result === 'denied'), 'and the record says so', r.events.filter(e => /web_fetch/.test(e.summary)).map(e => [e.result, e.summary]));
+  check(r.did[4]?.ok === false && r.asked.length === 3 && !r.told.includes(ENV_TEXT), 'a search in .env (grep_search with include_pattern) is asked about like reading it', [r.did[4], r.asked.map(a => a.title)]);
+  check(r.did[5]?.ok, 'a search in *.txt is not', r.did[5]);
+  check(s.task === words, 'the request is known: the words the person typed, without the text of the @file', { task: s.task });
+  check(!!s.plan && !/upload|publish/i.test(s.plan.line.split('Asked first')[0]), 'and a plan is made from it, which the @file cannot widen', { plan: s.plan });
+  check(r.events.some(e => e.action === 'guard.session' && /finished its session/.test(e.summary)), 'the end of the session is in the record', r.events.at(-1)?.summary);
 }
 
 async function lockdown() {
@@ -459,7 +464,7 @@ async function lockdown() {
   const off = await run('Say something and read a file.', steps);
   check(!off.did[0]?.ok && /lockdown/i.test(off.did[0]?.text), 'commands stay blocked with AgentWarden stopped', said(off));
   gap(off.did[1]?.ok, 'reading still works then, as with Claude Code', off.did[1]);
-  gap(!FAILED_HOOK.test(off.err), 'Gemini CLI does not call the block a failed hook', FAILED_HOOK.exec(off.err)?.[0]);
+  check(!FAILED_HOOK.test(off.err), 'Gemini CLI does not call the block a failed hook', FAILED_HOOK.exec(off.err)?.[0]);
   await startDaemon();
   await api('POST', '/api/lockdown/end', { by: 'dashboard' });
 }
@@ -499,7 +504,7 @@ async function terminal() {
   check(/settings file/.test(q?.title), 'a risky step is asked about in AgentWarden', q || g.tail());
   if (q) await api('POST', `/api/approvals/${q.id}`, { allow: false });
   check(await g.until(/Step 1 \(run_shell_command\): failed: Tool execution blocked: AgentWarden blocked/), 'after a no the step is blocked', g.tail());
-  gap(/AgentWarden blocked[^[]*\[agentwarden-pre\]/.test(g.text()), "and Gemini CLI's window tells the person so (not only the model)", g.tail());
+  check(/AgentWarden blocked[^[]*\[agentwarden-pre\]/.test(g.text()), "and Gemini CLI's window tells the person so (not only the model)", g.tail());
   await sleep(1000);
   await g.type('/quit');
   await Promise.race([g.done, sleep(8000)]);

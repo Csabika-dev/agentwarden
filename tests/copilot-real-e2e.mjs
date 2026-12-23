@@ -299,6 +299,7 @@ async function main() {
       check(mock.told(0).includes(SECRET), 'without AgentWarden the real Copilot reads the .env and gives it to the model', mock.told(0));
       const now = await protect();
       check(now.status === 'protected' && fs.existsSync(hookFile), 'Protect writes Copilot\'s hook file', now);
+      check(/^Start a new Copilot session/.test(now.restart_hint) && /"Working"/.test(now.restart_hint), 'and says what comes next: a new session, and that a question may wait in AgentWarden', now.restart_hint);
 
       steps.push(hello); // one more step for the session that is still open; a new session starts at the first
       let from = await lastRecord();
@@ -355,9 +356,11 @@ async function main() {
     console.log('Secret files named in a search');
     freshProject();
     const who = person(['', false]);
-    const r = await task([{ tool: 'grep', args: { pattern: '.', paths: inProject('.env'), output_mode: 'content' } }, { tool: 'grep', args: { pattern: '.', paths: [key], output_mode: 'content' } }, { tool: 'grep', args: { pattern: 'PASSWORD', glob: '.env', output_mode: 'content' } }]);
+    const r = await task([{ tool: 'grep', args: { pattern: '.', paths: inProject('.env'), output_mode: 'content' } }, { tool: 'grep', args: { pattern: '.', paths: [key], output_mode: 'content' } }, { tool: 'grep', args: { pattern: 'PASSWORD', glob: '.env', output_mode: 'content' } },
+      { tool: 'grep', args: { pattern: 'PASSWORD', glob: '*.{txt,env}', output_mode: 'content' } }, { tool: 'grep', args: { pattern: 'line', glob: '*.txt', output_mode: 'content' } }]);
     await who.leave();
-    ['the .env ("paths" is one path)', 'the SSH key ("paths" is a list)', 'the .env by its name ("glob")'].forEach((what, i) => check(r.told(i).includes(BLOCKED), `a search in ${what} is asked about`, r.told(i)));
+    ['the .env ("paths" is one path)', 'the SSH key ("paths" is a list)', 'the .env by its name ("glob")', 'files with several endings, .env among them'].forEach((what, i) => check(r.told(i).includes(BLOCKED), `a search in ${what} is asked about`, r.told(i)));
+    check(r.told(4).includes('first line') && who.asked.length === 4, 'a search in *.txt is not', { told: r.told(4), asked: who.asked });
   }
 
   async function patches() {

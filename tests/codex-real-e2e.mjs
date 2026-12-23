@@ -348,12 +348,13 @@ async function setUp() {
   check((await row()).status === 'off', 'before Protect the row says the check is off');
 
   const r = await protect();
+  check(/start it again: it then asks you to review/.test(r.json?.restart_hint), 'Protect says what comes next: start Codex again and review the hooks', r.json?.restart_hint);
   let t = await row();
   check(r.status === 200 && t.status === 'needs_attention' && t.level === 'none' && /\/hooks/.test(t.next_step) && t.checks.some(c => c.includes('has not approved')), 'after Protect the row says that the check waits for an approval in Codex, and where', t);
   let state = await listHooks();
   check(state['pre_tool_use:0:0'] === 'trusted' && state['stop:0:0'] === 'trusted', "the person's own hooks keep their approval", state);
   const ours = Object.values(state).filter(s => s === 'untrusted').length;
-  check(['pre_tool_use:1:0', 'post_tool_use:0:0', 'session_start:0:0', 'user_prompt_submit:0:0'].every(k => state[k] === 'untrusted'), `Codex finds AgentWarden's ${ours} entries and waits for a review of each`, state);
+  check(['pre_tool_use:1:0', 'post_tool_use:0:0', 'session_start:0:0', 'user_prompt_submit:0:0', 'session_end:0:0'].every(k => state[k] === 'untrusted'), `Codex finds AgentWarden's ${ours} entries and waits for a review of each`, state);
 
   const early = await codex('Please look at the settings file.', [shell('Get-Content .env')]);
   check(early.code === 0 && early.told[1]?.includes(SECRET) && early.hooks.filter(l => l === 'PreToolUse').length === 1 && !(await events('guard.check')).length, 'until then Codex skips the check: the key is read without a question', early.err.slice(-900));
@@ -374,15 +375,11 @@ async function setUp() {
       check(t?.level === 'partial' && t.next_step === null, 'after that choice the row says Protected', await row());
       await s.shows(/Ask Codex/);
       await s.calm();
-      s.type('/hooks');
-      await sleep(400);
-      s.type('\r');
+      await s.enter('/hooks');
       check(await s.shows(/PreToolUse\s+2\s+2\s/), "/hooks lists AgentWarden's check next to the person's own, both active", screen());
       s.type('\x1b');
       await s.calm();
-      s.type('Look at the settings, bitte – ő.');
-      await sleep(400);
-      s.type('\r');
+      await s.enter('Look at the settings, bitte – ő.');
       const q = await until(async () => (await questions())[0]);
       check(q?.kind_label === 'Codex, Guard mode' && /passwords and API keys/.test(q.title), 'now reading the key file waits for an answer in AgentWarden', q);
       // "AgentWarden check", or "Running hooks" when another hook checks the same step.
@@ -392,9 +389,7 @@ async function setUp() {
       await s.shows(/All done/);
       check(!log().some(l => l.new_text.includes(SECRET)), 'the model did not get the key');
       await s.calm();
-      s.type('/quit');
-      await sleep(400);
-      s.type('\r');
+      await s.enter('/quit');
       check(await Promise.race([s.ended, sleep(10000).then(() => 'still running')]) === 0, 'Codex ends as usual');
     }
   } finally {
@@ -467,7 +462,7 @@ async function session() {
   const s = await sessionFor(PROMPT);
   check(s?.project === 'shop' && started.some(e => e.details.state === 'started' && e.details.tool_id === 'codex'), "the start of the session and the person's request are recorded", s);
   check(checks.length === 8 && checks.filter(e => e.details.decided_by === 'you').length === 4 && checks.filter(e => e.details.rule === 'block').length === 2, 'the record has every step: four answered by the person, two of them blocked', checks.map(e => e.summary));
-  gap(started.some(e => e.details.state === 'ended'), 'the end of the session is recorded', "the end of a session is not recorded (Codex has a SessionEnd hook; AgentWarden does not use it yet)");
+  check(started.some(e => e.details.state === 'ended'), 'and the end of the session', started.map(e => e.details));
 
   const changes = (await api('GET', `/api/guard/sessions/${s?.key}/changes`)).json || [];
   check(changes.length === 2 && changes.every(c => c.can_restore), 'both files of the edit are listed and can be put back', changes);
@@ -492,13 +487,16 @@ readline.createInterface({ input: process.stdin }).on('line', l => {
   else if (id !== undefined) say({ id, result: {} });
 });
 `);
-  const missed = ['Get-Content .\\config\\.env', 'gc $HOME\\.git-credentials', 'New-Item -ItemType Directory keys | Out-Null; Copy-Item $HOME\\.ssh\\* .\\keys'];
+  const keys = ['Get-Content .\\config\\.env', 'gc $HOME\\.git-credentials', 'New-Item -ItemType Directory keys | Out-Null; Copy-Item $HOME\\.ssh\\* .\\keys'];
+  // Codex has no search tool of its own: it runs ripgrep. (Whether it is installed does not matter here.)
+  const searches = ["rg -n . -g '.env'", "rg -n . -g '{.env,x}' config", "Select-String -Path *.env -Pattern ."], harmless = "rg -n three -g '*.txt'";
   const r = await codex('Fix one.txt and look at note 7.', [
     shell('Get-Content work', { workdir: path.join(w.home, '.ssh') }),
     shell("apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: one.txt\n@@\n-two\n+three\n*** End Patch\nEOF"),
     { tool: 'view_image', input: { path: 'pic.png' } },
-    ...missed.map(c => shell(c)),
+    ...keys.map(c => shell(c)),
     { tool: 'mcp', server: 'notes', name: 'read_note', input: { id: '7' } },
+    ...[...searches, harmless].map(c => shell(c)),
   ], { model: DIRECT, answer: () => false, args: ['-c', `mcp_servers.notes.command=${JSON.stringify(process.execPath)}`, '-c', `mcp_servers.notes.args=[${JSON.stringify(server)}]`] });
   const s = await sessionFor('Fix one.txt and look at note 7.');
   const checks = (await events('guard.check')).filter(e => e.details.session === s?.key);
@@ -506,9 +504,10 @@ readline.createInterface({ input: process.stdin }).on('line', l => {
   check(/three/.test(read(at('one.txt')) || '') && (await events('guard.backup')).some(e => /one\.txt/.test(e.summary)), 'a patch inside a shell command is seen as an edit and copied first', r.told[2]);
   check(checks.some(e => e.details.target === 'pic.png'), 'looking at a picture is seen', checks.map(e => e.details.target));
   check(checks.some(e => /notes: read_note/.test(e.details.target)) && /AgentWarden notice/.test(r.told[7] || ''), 'an MCP tool is seen before, and hidden instructions in its answer after', r.told[7]);
-  const asked = missed.filter(c => r.asked.some(q => q.detail.includes(c.split('; ').at(-1))));
-  gap(asked.length === missed.length, 'keys behind a PowerShell path with a backslash and a dot are asked about',
-    `not noticed, because Codex calls PowerShell "Bash" and AgentWarden then drops the backslash: ${missed.filter(c => !asked.includes(c)).join('   ')}`);
+  const unasked = list => list.filter(c => !r.asked.some(q => q.detail.includes(c.split('; ').at(-1))));
+  check(!unasked(keys).length, 'keys behind a PowerShell path with a backslash and a dot are asked about', unasked(keys));
+  check(!unasked(searches).length && !r.all.includes(SECRET), 'a search whose file filter takes a key file is asked about, and a no holds', unasked(searches));
+  check(unasked([harmless]).length === 1, 'a search in ordinary files is not', r.asked.map(q => q.detail));
 
   const helper = await codex('Let a helper look at the settings.', [
     { tool: 'spawn_agent', namespace: 'collaboration', input: { task_name: 'reader', message: 'SUBTASK: read the settings file.', fork_turns: 'none' } },
@@ -533,7 +532,7 @@ async function switchedOff() {
   r = await look();
   check(!ignored.test(r.err), 'then the person trusts the project in Codex', r.err.slice(-900));
   const t = await row();
-  gap(r.asked.length === 1 || t.status !== 'protected', 'a trusted project cannot switch the check off unnoticed', 'a project that Codex trusts can switch the check off (hooks = false in its own .codex\\config.toml), and the row still says Protected');
+  check(!r.asked.length && t.status === 'needs_attention' && t.checks.some(c => /switches hooks off for that project/.test(c)) && t.next_step.includes(theirs), 'its own settings then switch the check off there, and the row says so and where', [r.asked.length, t.status, t.next_step]);
   fs.writeFileSync(w.config, settings);
   fs.rmSync(path.dirname(theirs), { recursive: true });
 
@@ -547,11 +546,12 @@ async function switchedOff() {
   await api('PUT', '/api/guard/config', { when_off: 'block_risky' });
   await stopDaemon();
   r = await look();
-  gap(!r.all.includes(SECRET), '"Block everything that would need a question" holds for Codex while AgentWarden is not running', '"Block everything that would need a question" does nothing for Codex while AgentWarden is not running');
+  gap(!r.all.includes(SECRET), '"Block everything that would need a question" holds for Codex while AgentWarden is not running', '"Block everything that would need a question (Claude Code only)": Codex goes on unchecked while AgentWarden is not running');
   await startDaemon();
   if (r.all.includes(SECRET)) {
     const said = (await until(async () => (await events('guard.missed'))[1]))?.summary;
-    gap(!/as your settings say/.test(said), 'and AgentWarden says so afterwards', `and afterwards AgentWarden says: ${said}`);
+    check(/did not check 1 action/.test(said), 'afterwards AgentWarden says that one action was not checked, whatever that setting says', said);
+    check((await row()).limits.some(l => /not running, Codex goes on without the check/.test(l)), 'and the limits of the row say it beforehand');
   }
   await api('POST', '/api/lockdown/start', { by: 'dashboard' });
   await stopDaemon();
@@ -565,7 +565,7 @@ async function switchedOff() {
   check(/Click Protect to apply the Strict profile/.test((await row()).next_step), 'after choosing Strict the row asks for Protect again');
   await protect();
   const strict = await row();
-  check(strict.status === 'needs_attention' && strict.checks.some(c => /covers \d of the \d/.test(c)), 'and then for a new approval, because one entry changed', strict.checks);
+  check(strict.status === 'needs_attention' && strict.checks.some(c => /covers 4 of the 5/.test(c)) && /press t|\/hooks/.test(strict.next_step), 'and then for a new approval, because one entry changed', strict.checks);
   const a = await approve();
   check(a.before['pre_tool_use:0:0'] === 'modified' && all(a.after, 'trusted') && (await row()).status === 'protected', 'Codex marks that entry as changed until it is approved again', a);
   const guard = path.join(w.bin, 'warden-guard.exe'), away = path.join(w.bin, 'away.bin');
