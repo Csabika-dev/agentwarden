@@ -507,7 +507,7 @@ fn joined_reasons(cs: &[Concern], n: usize) -> String {
     let mut text = shown.join(" ");
     if cs.len() > n {
         let more = cs.len() - n;
-        text.push_str(&format!(" The command has {more} more step{} like {}.", if more == 1 { "" } else { "s" }, if more == 1 { "this" } else { "these" }));
+        text.push_str(&format!(" AgentWarden has {more} more reason{} to ask about this command.", if more == 1 { "" } else { "s" }));
     }
     text
 }
@@ -615,7 +615,7 @@ fn command_writes_settings(app: &AppRef, s: &SessionView, a: &Action, repo: Opti
     if !command.to_ascii_lowercase().contains("config") && !command.contains(".git") {
         return false;
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     let ctx = crate::guard::context_in(app, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     if a.cwd.is_none() {

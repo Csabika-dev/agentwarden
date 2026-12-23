@@ -95,6 +95,10 @@ built first. What is different on the other two, and which tests ran there:
    Claude Code asks you about every delete (nothing was saved first) and
    everything the rules would ask about; in the other tools these are refused
    and can be tried again. Harmless steps go on, and are counted as not checked.
+   So are results that nobody looked at for hidden instructions.
+8. **When a tool's message cannot be read** (half a message, or something that is
+   no JSON), nobody can say what the step would do. Claude Code asks you then; the
+   other tools are told no, and why.
 
 The light: **red** when AgentWarden blocked something or found hidden
 instructions in the last 15 minutes and you have not looked yet (a text that
@@ -117,6 +121,7 @@ went unchecked stay on the light until you have seen them, also after a restart.
 
 ```
 AI tool ── runs before/after each action ──> warden-guard hook <tool> <event>
+                                                  │  GET /guard/hello (is that AgentWarden?)
                                                   │  POST /guard/hook (own token)
                                                   ▼
                                     wardend: guard/hook.rs
@@ -148,28 +153,49 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
 - **The hook program** (`wardend/src/bin/warden-guard.rs`) is small and has no
   async runtime or HTTP library. It reads the tool's message (up to 16 MB; an
   action whose message is larger is refused, and a result that large is noted
-  as not checked for hidden instructions; a message nested deeper than 64
-  levels is passed on with the deep part as text, so it is still checked),
-  reads its token from `<data>/secrets/guard.token`, posts to the daemon and
-  prints the answer. It finds the daemon through `warden-guard.json` next to
-  itself, which the daemon writes at every start (data folder, port, process
-  id, AgentWarden's own files). The daemon looks every two seconds whether both
-  files are there and puts them back if something removed them (`guard.config`
-  problem `hook_file` with `repaired`). Whatever goes wrong, it prints nothing and
+  as not checked for hidden instructions),
+  reads its token from `<data>/secrets/guard.token`, has the daemon prove that
+  it is AgentWarden, sends the message and prints the answer. What strict JSON
+  readers refuse is mended first (`warden-core/src/mend.rs`), so it is still
+  checked: half an emoji, as a text ends that was cut in the wrong place (it
+  becomes `\ufffd`), bytes that are no UTF-8, a byte order mark, and parts nested
+  deeper than 64 levels (they are passed on as text). It finds the
+  daemon through `warden-guard.json` next to itself, which the daemon writes at
+  every start (data folder, port, process id, AgentWarden's own files). The
+  daemon looks every two seconds whether both files are there and puts them back
+  if something removed them (`guard.config` problem `hook_file` with `repaired`).
+- **Nobody else is told anything.** Once AgentWarden has ended, any program can
+  listen on its port, even one that another user of the computer started. So each
+  connection of the hook program begins with a random number, and only a program
+  that answers it with the right hash gets the token and the message
+  (`guard/proof.rs`: HMAC-SHA256 of the number and the port, with the token as
+  the key). Any other answer means that AgentWarden is not running, and nothing
+  of it reaches the tool. As long as the process that `warden-guard.json` names
+  may still be your `wardend`, it counts as "did not answer" instead: a damaged
+  token file does not switch the check off.
+- **Without an answer.** Whatever goes wrong, the hook program prints nothing and
   exits with 0, which every tool reads as "no opinion", so a problem in
   AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the
   answer never came back; nobody said yes to that action. When the daemon took
   the call but gave no usable answer, the program runs the same rules itself and
   has Claude Code ask you about a delete or a risky step (in a mode where Claude
-  Code does not ask, it refuses). Every action that goes ahead without an answer
-  leaves a line in `guard/offline.jsonl`, which the
-  daemon takes in and reports (`guard.missed`). At the start of a Claude Code
+  Code does not ask, it refuses). Every action that goes ahead without an answer,
+  and every result nobody looked at, leaves a line in `guard/offline.jsonl`, which
+  the daemon takes in and reports (`guard.missed`). At the start of a Claude Code
   session it prints one message when the daemon is off. It is a console program on
   purpose: tools that start hooks through a shell wait only for console
   programs. Tools start hooks hidden, so no window shows. Its test variables
   (`WARDEN_GUARD_DATA`, `WARDEN_GUARD_PORT`, `WARDEN_HOME`) work only in debug
   builds: an AI tool passes the project's environment on to its hooks.
+- **A message that still cannot be read** gets an answer that decides, never an
+  error: the daemon takes the body of `/guard/hook` as bytes, and the arguments of
+  a call that are sent as JSON text are held to the same. Before a step it is the
+  finding `disguised` ("do something AgentWarden could not read") on every level:
+  Claude Code asks, everywhere else it is refused (`decided_by` `format`). Lockdown
+  refuses it. A pause lets it go on, but not in Copilot, and not when only the
+  arguments cannot be read. After a step it is recorded as a result that was not
+  checked (`guard.missed`, `unseen`), and the light is yellow.
 - **Allow means "no opinion"**: AgentWarden never tells a tool to skip its own
   permission question.
 - **Questions.** `{stdout, stderr, exit}` is the usual answer of `/guard/hook`.
@@ -190,8 +216,15 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   `guard/state.json` (pause, today's counters), `guard/sessions/<key>/`
   (`session.json`, and `backup/<n>.bin` for the file copies). 200 sessions and
   200 actions per session are kept. A copy is on record before the tool goes
-  on; counters are saved within two seconds. Settings that cannot be read are
-  kept as `guard.json.bad`, the standard settings apply, and the light says so.
+  on; counters are saved within two seconds.
+  The last settings that could be read are kept a second time, in
+  `guard/last-settings.json`. When `guard.json` is damaged or gone at a start,
+  they stay in use and are put back, the damaged file is kept as `guard.json.bad`,
+  and the light says so until you have looked. Without that second copy (the
+  first start of 0.3.0) the Strict level applies until you choose again. A file
+  saved as UTF-16 or with a byte order mark is simply read. One that another
+  program has open is left alone: AgentWarden reads it again every two seconds,
+  and saves nothing over it before.
   A session whose `session.json` is missing or damaged is moved to
   `guard/unreadable/<day>_<key>` (its file copies are still in it), said once on
   the light and in the record, and removed after 30 days. When a session's notes
@@ -279,7 +312,7 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
-  several web addresses at once). `guard.check` also carries `cwd`, `categories`, `tainted`,
+  several web addresses at once, or a message that cannot be read). `guard.check` also carries `cwd`, `categories`, `tainted`,
   `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
   AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
@@ -299,8 +332,9 @@ sentence; `session` is empty for what the hook program stopped while AgentWarden
 `guard.injection`, `guard.session`, `guard.paused`, `guard.resumed`,
 `guard.config` (also for a problem with the settings or the hook program),
 `guard.backup`, `guard.restore`, `guard.trust`, `guard.missed` (actions that
-went ahead unchecked, by reason, with the `tools`, and `asked`: those the hook
-program had the tool ask about because no answer came in time).
+went ahead unchecked, by reason, with the `tools`; `unseen`: results nobody
+looked at for hidden instructions; and `asked`: those the hook program had the
+tool ask about because no answer came in time).
 
 A session has `ended` (the time its tool said it was over, or null: also null
 again once it goes on), `changes`, and `undoable`: how many of the changes Undo
@@ -336,8 +370,9 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   project, a private address, a question AgentWarden asks itself (in bypass
   mode, answered on the dashboard) that is not asked again after a yes, a
   project marked not trusted, trust and the incident report, lockdown (also with
-  the daemon stopped), the second opinion against `tests/mock-ollama.mjs`, and a
-  calm session at the end. `AW_E2E_PORT` picks another port than 7891.
+  the daemon stopped), the second opinion against `tests/mock-ollama.mjs`, a
+  calm session, and half an emoji in a command and in a result (both are still
+  checked). `AW_E2E_PORT` picks another port than 7891.
 
 ## Honest limits
 
