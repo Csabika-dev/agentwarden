@@ -16,6 +16,12 @@ pub struct Human {
     pub tone: &'static str,
 }
 
+/// What follows the sentence of an entry that stands for `n` of its kind (`repeated`: a program can
+/// make thousands of them in a second, and the AI gateway writes one).
+pub fn within_seconds(n: u64) -> String {
+    if n > 1 { format!(" ({n} times within 10 seconds)") } else { String::new() }
+}
+
 pub fn describe(e: &Event) -> Human {
     use crate::{hz_agents, hz_changes, hz_guard, hz_integrations, hz_lab, hz_localai, hz_mcp, hz_setup, hz_trust, hz_update, hz_anomaly, hz_chain, hz_health, hz_lockdown, hz_memory, hz_netwatch, hz_review, hz_vault, hz_decoy, hz_runlater, hz_publish, hz_auditcheck};
     let summary = hz_agents::sentence(e)
@@ -42,6 +48,7 @@ pub fn describe(e: &Event) -> Human {
         .or_else(|| hz_publish::sentence(e))
         .or_else(|| hz_auditcheck::sentence(e))
         .unwrap_or_else(|| sentence(e));
+    let summary = summary + &within_seconds(e.details.get("repeated").and_then(Value::as_u64).unwrap_or(1));
     let tone = hz_agents::tone(e)
         .or_else(|| hz_mcp::tone(e))
         .or_else(|| hz_changes::tone(e))
@@ -456,6 +463,7 @@ fn sentence(e: &Event) -> String {
         }
         "approval.flood" => "The agent is asking for permission too often; extra requests are refused automatically so you are not spammed.".into(),
         // ---- AI API
+        "api.request" if ds(e, "path").as_deref() == Some("/v1/messages/count_tokens") => format!("The agent asked how long a request to the AI model ({}) would be. That is free.", res.trim_start_matches("anthropic:")),
         "api.request" => format!("The agent sent a request to the AI model ({}).", res.trim_start_matches("anthropic:")),
         "api.response" => {
             let model = ds(e, "model").unwrap_or_else(|| res.trim_start_matches("anthropic:").to_string());
@@ -677,6 +685,8 @@ mod tests {
         };
         assert_eq!(api("api.redaction", json!({"redacted": {"aws_access_key": 1}})), "The agent tried to send a key or password (AWS access key) to the AI. AgentWarden took it out before anything left this PC.");
         assert_eq!(api("api.blocked", json!({"reason": "no provider API key configured"})), "AgentWarden refused a request of the agent to the AI: no API key is set.");
+        assert_eq!(api("api.blocked", json!({"reason": "request names no model", "repeated": 37})), "AgentWarden refused a request of the agent to the AI: request names no model. (37 times within 10 seconds)");
+        assert!(api("api.request", json!({"path": "/v1/messages/count_tokens"})).starts_with("The agent asked how long a request to the AI model"));
         assert_eq!(api("api.blocked", json!({"reason": "budget of $5.00 reached ($5.0123 spent); further requests will be refused"})), "AgentWarden refused a request of the agent to the AI: the spending limit of $5.00 is reached.");
         assert_eq!(api("api.blocked", json!({"reason": "request names no model"})), "AgentWarden refused a request of the agent to the AI: request names no model.");
     }

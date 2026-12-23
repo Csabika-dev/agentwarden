@@ -225,7 +225,15 @@ fn the_end_of_the_main_program_is_recorded_with_its_exit_code() {
         eprintln!("skipped: {why}");
         return;
     }
-    for (n, script, code) in [(1, "sleep 0.5; exit 3", Some(3)), (2, "sleep 0.5; sleep 0.3 & exit 3", Some(3)), (3, "sleep 0.5; sleep 3 & exit 3", None)] {
+    // What a program leaves running ends with it, because the terminal hangs up, unless it asked
+    // not to be told (as with nohup).
+    let left = "trap '' HUP; sleep 0.5; sleep";
+    for (n, script, code) in [
+        (1, "sleep 0.5; exit 3".to_string(), Some(3)),
+        (2, "sleep 0.5; sleep 3 & exit 3".to_string(), Some(3)),
+        (3, format!("{left} 0.3 & exit 3"), Some(3)),
+        (4, format!("{left} 3 & exit 3"), None),
+    ] {
         let sb = format!("e2e-exit{n}-{}", std::process::id());
         let ws = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&sb);
         std::fs::create_dir_all(&ws).unwrap();
@@ -238,7 +246,7 @@ fn the_end_of_the_main_program_is_recorded_with_its_exit_code() {
         };
         let env = vec![("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string())];
         let limits = Limits { memory_mb: 256, cpu_percent: 0, max_processes: 32, low_priority: false };
-        let agent = iso.launch(&id, LaunchSpec { sandbox_id: sb.clone(), cmdline: script.into(), cwd: ws.clone(), env, limits }, sink).expect("the sandbox starts");
+        let agent = iso.launch(&id, LaunchSpec { sandbox_id: sb.clone(), cmdline: script.clone(), cwd: ws.clone(), env, limits }, sink).expect("the sandbox starts");
         wait_for("the sandbox to end", Duration::from_secs(15), || events.lock().unwrap().iter().any(|d| d.action == "sandbox.exited"));
         let ev = events.lock().unwrap();
         let ends: Vec<_> = ev.iter().filter(|d| d.action == "process.exit" && d.details["main"] == true).map(|d| d.details["exit_code"].as_i64()).collect();

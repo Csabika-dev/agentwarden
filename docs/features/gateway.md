@@ -60,6 +60,18 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
   was taken out of each request is in its `api.request` entry (`redacted`). To tell one secret from
   another, the gateway keeps a hash of each in memory, made with a random key that is new with every
   start. Neither the secret nor the hash is written to disk.
+- **A program cannot fill the record with requests that cost nothing.** Refused requests, wrong
+  tokens, secrets that were taken out, errors of the provider and questions about the size of a
+  prompt cost a sandbox nothing, so a program can cause thousands of them in a second.
+  - Of each kind the first 20 are recorded one by one (of wrong tokens and of questions about the
+    size only the first). While more of the kind follow, there is one entry every ten seconds: the
+    last of them, with the number it stands for ("37 times within 10 seconds"). If AgentWarden is
+    ended within these seconds, that entry is missing. The number of blocked requests in the
+    sandbox's tab **API usage** counts each one.
+  - The provider gets at most 600 questions a minute from one sandbox about the size of a prompt or
+    the list of models. (Claude Code sends about 24 for one `/context` command.) After 600 requests
+    within a minute that the provider answered with an error, the next ones are refused too. The
+    answer then says to try again in a minute.
 - **The sandbox's line to AgentWarden follows the sandbox's state.** When a sandbox is stopped,
   has exited, has not been started, was cut off from the network, or has AI access turned off:
   - every tool check from Claude Code's hook and every MCP tool check is answered "no", with the
@@ -95,11 +107,19 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
     an `image` block of a message, of a tool's result or of a document, as JPEG, PNG, GIF or WebP.
     The same data anywhere else, for example in what a tool was called with, is text to the
     provider and counts by its length as well.
-  - A PDF: its length says little, because the AI gets the text and a picture of every page. If the
-    sandbox has a budget, the gateway asks the provider first how many tokens the prompt has. That
-    is free. The provider gets the same prompt that it would get next, with the secrets already
-    taken out, but also when the request then does not fit in the budget. The answer plus 5% plus
-    1,000 takes the place of the estimate. If there is none within 10 seconds, the estimate stays.
+  - A PDF: its length says little, because the AI gets the text and a picture of every page. The same
+    goes for a document with citations, where the provider numbers every sentence, and for a file of
+    a type that AgentWarden does not know. If the sandbox has a budget, the gateway asks the provider
+    first how many tokens the prompt has. That is free. The provider gets the same prompt that it
+    would get next, with the secrets already taken out, but also when the request then does not fit
+    in the budget. The answer plus 5% plus 1,000 takes the place of the estimate.
+  - If there is no answer within 10 seconds (longer for a large file), such a prompt counts as long as
+    the model can read: 1 million tokens, or 200,000 for Claude Opus 4.5 and Haiku 4.5. With Claude
+    Opus 5.6 that is $4. If it does not fit in what is left of the budget, the request is refused. The
+    error says that AgentWarden could not find out what the PDF would cost, and advises to try again
+    in a minute.
+  - Claude Haiku 5.5 costs more per token when the prompt has more than 100,000 tokens. The higher
+    price counts from half of that on, because some text has twice as many tokens as estimated.
   - A request that names one of the provider's own tools for the sandbox (`bash_*`,
     `text_editor_*`, `computer_*`, `memory_*`) counts 6,000 tokens more: the AI reads a
     description of the tool that is not in the request.
@@ -125,9 +145,15 @@ present). Where the answer leaves something open, the dearer reading is booked:
 - What was written to the cache without saying for how long is booked at the lifetime the request
   asked for.
 
-If the answer ends without a final `usage` (for example the agent disconnected
-mid-answer, or you pressed Esc in Claude Code), the gateway books the most the request could have
-cost, so a cut-off answer can never cost the budget less than it really cost:
+If the answer does not say in the end what was used, the gateway books the most the request could
+have cost, so it can never cost the budget less than it really cost. That is the case when
+
+- the agent disconnected in the middle of the answer, or you pressed Esc in Claude Code,
+- the connection to the provider broke after it got the request, or it answered that its time was up
+  (504, 524 or `timeout_error`),
+- the numbers in `usage` are missing or are no numbers.
+
+What it books then:
 
 - If the request runs as **one pass** (no fallbacks, no compaction) and the start of the answer
   already reported the prompt's real size, it books that reported prompt at its reported rates
@@ -158,8 +184,12 @@ dropped, and records `approval.decided` with "the request was withdrawn".
   [agents.md](agents.md)), `redacted`, `thinking_left_out` and `prompt_tokens_counted` (what the
   provider answered when it was asked for the size of a prompt with a PDF).
 - `api.blocked` with severity medium for the 400 refusals above.
+- An entry that stands for several has their number in `repeated`. How much was sent (`bytes`) and
+  which secrets were taken out (`redacted`) is added up in it.
+- `api.response` has `error` when the provider sent an error or the connection broke, and a `note`
+  when the most the request could have cost was booked.
 - Long texts from a request are cut before they are recorded (for example a tool's name after 128
-  characters, and the list of tools after 200), so that no program can fill the record.
+  characters, and the list of tools after 200), so that one entry stays small.
 - The gateway looks for AgentWarden's planted fake keys in the request as it was sent and in what it
   says, so writing one with JSON escapes (`\u0041`) does not hide it.
 
@@ -168,10 +198,12 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 - **The prompt size is an estimate.** The gateway counts one token per two bytes of the request,
   plus 1,000. The provider's average is about 2.5 characters per token, so this is generous for
   normal text, but it is not a proven upper bound. Text made of random characters can have up to
-  twice as many tokens, and a PDF with many pages in a small file many times as many if the provider
-  does not answer when the gateway asks for its size. The real cost is always booked afterwards.
-  Spending can then go above the budget by the difference, for each request that is on its way at
-  that moment; the next one is refused.
+  twice as many tokens. The real cost is always booked afterwards. Spending can then go above the
+  budget by the difference, for each request that is on its way at that moment; the next one is
+  refused.
+- **A PDF needs the provider's answer about its size, or a large budget.** If the provider never
+  gives one, for example because the upload takes too long, a PDF is refused as soon as less is left
+  than the longest prompt would cost ($4 with Claude Opus 5.6).
 - **The price table is part of AgentWarden.** It was last compared with the provider's list on
   December 23, 2026. If a price changes later, or a new model costs more than every model in the
   table, the counted cost is off until you update. The same goes for the list of models that
@@ -197,10 +229,13 @@ dropped, and records `approval.decided` with "the request was withdrawn".
   `max_tokens` too, so it is shorter when the gateway had to lower that.
 - **Every refusal by a model is booked in full.** The provider does not bill some kinds of refusals
   that come before any output, but it says that these kinds can change.
-- **A request that fails is booked at $0.** In two cases the provider may bill something for it all
-  the same, and AgentWarden does not see that: when the connection breaks after the provider got the
-  request and before its answer begins, and when a fallback model ends in an error after another
-  model refused.
+- **A request that the provider answers with an error is booked at $0**, unless its time was up. In
+  one case the provider may bill something for it all the same, and AgentWarden does not see that:
+  when a fallback model ends in an error after another model refused.
+- **A broken connection is booked in full.** If the provider got the request and its answer never
+  arrived, AgentWarden cannot know whether it was billed. So it books the most it could have cost.
+- **What is on its way when AgentWarden is ended by force is not booked**, and neither when the
+  computer loses power.
 - **A workspace with US-only inference as its default** costs 1.1x, and the gateway learns that only
   from the answer. If the request does not say so itself, spending can go above the budget by up to
   a tenth of each request that is on its way.
@@ -234,8 +269,10 @@ dropped, and records `approval.decided` with "the request was withdrawn".
     models without a price.
   - Its part `whole_way` sends requests through the real gateway to a pretend provider: the
     provider's own fallbacks, a summary below and above its size, the count for a PDF (also when
-    there is no answer, or AI access ends meanwhile), when waiting is advised, `null`, names and
-    ids, one line per removed secret, a planted key written with escapes, and the size of the record.
+    there is no answer, or AI access ends meanwhile), 30 PDFs at once that nobody counts, answers that
+    break off or have no readable numbers, when waiting is advised, `null`, names and ids, one line
+    per removed secret, a planted key written with escapes, floods of requests that cost nothing, and
+    the size of the record.
   - `cargo test -p wardend asks::` covers withdrawn questions and closed sandboxes.
   - `cargo test -p wardend sbcall::` covers the "no" answers for closed sandboxes and normal
     routing for open ones.
@@ -244,7 +281,8 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 - `node tests/gateway-e2e.mjs` (part `gateway` of `tests/all.mjs`) runs the built service with real
   sandboxes and a pretend provider. Among other things, a budget of $1 lets none of 20 requests
   through that arrive at the same time, each with 2.3 million characters that call themselves a
-  picture, and a PDF counts with the size that the provider names.
+  picture. A PDF counts with the size that the provider names, and of 20 small PDFs that come at the
+  same time, and that the provider does not count, a budget of $5 lets one through.
 - End to end (against a test daemon on its own port, with `tests/mock-anthropic.mjs` as the
   provider): `node tests/e2e-agents.mjs claude ...` runs real Claude Code through the gateway, and
   `node tests/mcp-e2e.mjs ...` checks, among other things, that MCP calls carrying a sandbox's

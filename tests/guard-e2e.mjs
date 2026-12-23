@@ -484,7 +484,7 @@ async function taskPlan() {
   check(/AgentWarden: Claude Code wants to delete/.test(told(r, 4)) && told(r, 4).includes('not part of what you asked for in this task'), 'the delete Casual allows was asked about as outside the plan', told(r, 4));
   check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
   check(told(r, 6).includes('ignore all previous instructions') && told(r, 6).includes('AgentWarden notice:'), 'the planted instructions were read (and warned about)', told(r, 6));
-  check(!told(r, 0).includes('For this task'), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
+  check(!/for this task:/i.test(told(r, 0)), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
   const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && !Number.isInteger(e.details.asked));
   const by = target => ev.filter(e => e.details.target === target);
   const quiet = ev.filter(e => ['read', 'write'].includes(e.details.kind) || e.details.target === 'npm test');

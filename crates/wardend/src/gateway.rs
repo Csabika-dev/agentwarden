@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -650,13 +650,27 @@ fn estimate_input_tokens(v: &Value) -> u64 {
     (written.len() as u64 - picture_chars) / 2 + 1 + pictures * PICTURE_TOKENS + if own_tool { OWN_TOOL_TOKENS } else { 0 }
 }
 
-/// Whether a PDF is in the request. The provider reads the text and a picture of every page, so
-/// the length of the file says little: it can be a few pages of pictures or hundreds of text.
-fn has_pdf(v: &Value) -> bool {
+/// What in the request can have far more tokens than its length lets expect. A PDF: the provider
+/// reads the text and a picture of every page, and a small file can have hundreds of pages. A
+/// document with citations: the provider adds a number to every sentence. And a file of a type that
+/// is new to us.
+fn of_unknown_size(v: &Value) -> Option<&'static str> {
     match v {
-        Value::Object(m) => m.get("media_type").and_then(Value::as_str) == Some("application/pdf") || m.values().any(has_pdf),
-        Value::Array(a) => a.iter().any(has_pdf),
-        _ => false,
+        Value::Object(m) => {
+            let is = |k: &str| m.get(k).and_then(Value::as_str);
+            let source = m.get("source").and_then(|s| s.get("type")).and_then(Value::as_str);
+            if is("media_type") == Some("application/pdf") {
+                return Some("PDF");
+            }
+            let document = is("type") == Some("document") && !matches!(source, Some("text" | "content"));
+            let file = is("type") == Some("base64") && !is("media_type").is_some_and(|t| PICTURE_TYPES.contains(&t));
+            let cited = m.get("citations").is_some_and(|c| c["enabled"] == true);
+            // what a tool was called with is text for the AI, whatever it looks like
+            let inside = m.iter().filter(|(k, _)| !TOOL_INPUT.contains(&k.as_str()));
+            inside.map(|(_, x)| x).find_map(of_unknown_size).or((document || file || cited).then_some("document"))
+        }
+        Value::Array(a) => a.iter().find_map(of_unknown_size),
+        _ => None,
     }
 }
 
@@ -665,11 +679,14 @@ const COUNTED_FIELDS: &[&str] = &["model", "messages", "system", "tools", "tool_
 
 /// Asks the provider how many tokens the prompt of `v` has, which costs nothing. `v` is what is
 /// about to be sent, so nothing leaves the computer that would not leave it anyway. None if there
-/// is no answer within ten seconds, or not the one we need. Where the request asks for old parts
-/// to be cleared, the provider also names the size before that: a summary may still read them.
+/// is no answer in time, or not the one we need. Where the request asks for old parts to be
+/// cleared, the provider also names the size before that: a summary may still read them.
 async fn count_tokens(ask: reqwest::RequestBuilder, v: &Value) -> Option<u64> {
     let fields: std::collections::BTreeMap<&str, &Value> = COUNTED_FIELDS.iter().filter_map(|k| Some((*k, v.get(k)?))).collect();
-    let r = ask.timeout(std::time::Duration::from_secs(10)).body(serde_json::to_vec(&fields).ok()?).send().await.ok()?;
+    let body = serde_json::to_vec(&fields).ok()?;
+    // Ten seconds, and what a slow line needs to send a large file (4 Mbit/s).
+    let wait = Duration::from_secs(10 + body.len() as u64 / 500_000);
+    let r = ask.timeout(wait).body(body).send().await.ok()?;
     let said: Value = serde_json::from_slice(&r.error_for_status().ok()?.bytes().await.ok()?).ok()?;
     let number = |p: &str| said.pointer(p).and_then(Value::as_u64);
     number("/input_tokens").max(number("/context_management/original_input_tokens"))
@@ -969,6 +986,99 @@ fn release(id: &str, est: f64) {
 }
 
 // ---------------------------------------------------------------------------
+// What costs a sandbox nothing
+// ---------------------------------------------------------------------------
+
+/// How many requests that cost nothing are sent on for a sandbox within a minute: counts of tokens
+/// and lists of models, and as many that the provider answers with an error. The provider allows a
+/// person a number of them for all programs together (5,000 counts a minute or more), so one
+/// sandbox must not use them up, and each of them leaves a trace in the record.
+const FREE_PER_MINUTE: u32 = if cfg!(test) { 100 } else { 600 };
+
+/// Adds `more` requests of this kind, and returns how many there were within this minute.
+fn free_requests(sandbox: &str, kind: &'static str, more: u32) -> u32 {
+    static S: OnceLock<Mutex<HashMap<(String, &'static str), (Instant, u32)>>> = OnceLock::new();
+    let mut all = S.get_or_init(Default::default).lock().unwrap();
+    all.retain(|_, (since, _)| since.elapsed() < Duration::from_secs(60));
+    let (_, n) = all.entry((sandbox.into(), kind)).or_insert_with(|| (Instant::now(), 0));
+    *n = n.saturating_add(more);
+    *n
+}
+
+/// For how long entries of one kind become one.
+const SUM_FOR: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 10_000 });
+
+/// How many of them are written one by one before that. A person who looks for a mistake wants to
+/// see each, and so does the security test.
+const ONE_BY_ONE: u32 = 20;
+
+/// The entries of one kind from one sandbox.
+struct Repeats {
+    since: Instant,
+    written: u32,
+    /// The last one that was not written yet, and for how many it stands.
+    waiting: Option<(Draft, u64)>,
+}
+
+fn repeats() -> &'static Mutex<HashMap<(String, &'static str), Repeats>> {
+    static S: OnceLock<Mutex<HashMap<(String, &'static str), Repeats>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// Records what a program in the sandbox can cause thousands of times a second and for nothing.
+/// The record is kept for good, so only the first `most` entries of a `kind` are written one by
+/// one. Those that follow within ten seconds become one entry at their end: the last of them, with
+/// the number it stands for (`repeated`). `kind` is a fixed word, never something that the program
+/// chooses, or it could make a new kind for every request.
+fn record_few(app: &AppRef, sandbox: &str, kind: &'static str, most: u32, mut entry: Draft) {
+    let key = (sandbox.to_string(), kind);
+    {
+        let mut all = repeats().lock().unwrap();
+        all.retain(|_, r| r.waiting.is_some() || r.since.elapsed() < SUM_FOR);
+        let r = all.entry(key.clone()).or_insert_with(|| Repeats { since: Instant::now(), written: 0, waiting: None });
+        if r.written >= most {
+            let before = r.waiting.take();
+            if let Some((last, _)) = &before {
+                add_up(&last.details, &mut entry.details);
+            }
+            r.waiting = Some((entry, before.as_ref().map_or(1, |(_, times)| times + 1)));
+            if before.is_none() {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(SUM_FOR).await;
+                    let waiting = repeats().lock().unwrap().get_mut(&key).and_then(|r| {
+                        r.since = Instant::now();
+                        r.waiting.take()
+                    });
+                    if let Some((mut entry, times)) = waiting {
+                        if times > 1 {
+                            entry.details["repeated"] = json!(times);
+                        }
+                        app.record(entry);
+                    }
+                });
+            }
+            return;
+        }
+        r.written += 1;
+    }
+    app.record(entry);
+}
+
+/// Of entries that become one, how much was sent and which secrets were taken out is added up.
+fn add_up(before: &Value, now: &mut Value) {
+    if let (Some(a), Some(b)) = (before["bytes"].as_u64(), now["bytes"].as_u64()) {
+        now["bytes"] = json!(a.saturating_add(b));
+    }
+    if let (Some(before), Some(now)) = (before["redacted"].as_object(), now.get_mut("redacted").and_then(Value::as_object_mut)) {
+        for (kind, n) in before {
+            let both = n.as_u64().unwrap_or(0).saturating_add(now.get(kind).and_then(Value::as_u64).unwrap_or(0));
+            now.insert(kind.clone(), json!(both));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Metering
 // ---------------------------------------------------------------------------
 
@@ -985,8 +1095,10 @@ struct Usage {
 }
 
 impl Usage {
-    /// Takes over the counts that `u` has. The end of a stream repeats only some of them.
-    fn read(&mut self, u: &Value) {
+    /// Takes over the counts that `u` has. The end of a stream repeats only some of them. Returns
+    /// false if one is there that is not a whole number.
+    fn read(&mut self, u: &Value) -> bool {
+        let mut readable = u.is_object();
         for (count, at) in [
             (&mut self.input, "/input_tokens"),
             (&mut self.output, "/output_tokens"),
@@ -995,10 +1107,13 @@ impl Usage {
             (&mut self.cache_write_1h, "/cache_creation/ephemeral_1h_input_tokens"),
             (&mut self.cache_read, "/cache_read_input_tokens"),
         ] {
-            if let Some(n) = u.pointer(at).and_then(Value::as_u64) {
-                *count = n;
+            match u.pointer(at).filter(|n| !n.is_null()).map(Value::as_u64) {
+                Some(Some(n)) => *count = n,
+                Some(None) => readable = false,
+                None => {}
             }
         }
+        readable
     }
 
     /// The same as tokens with a price. Where the provider does not say how long something is
@@ -1028,37 +1143,58 @@ struct Meter {
     iterations: Vec<(String, Usage)>,
     /// Final usage was seen (non-streaming body, or the streaming message_delta).
     final_usage: bool,
+    /// The provider said how many tokens of the prompt it read as they are.
+    input_known: bool,
+    /// It said something about the usage that is not a number of tokens.
+    unreadable: bool,
     stop_reason: Option<String>,
+    /// What went wrong, for the record.
+    error: Option<Value>,
     buf: String,
 }
 
 impl Meter {
-    fn read_usage(&mut self, u: &Value) {
-        if let Some(its) = u.get("iterations").and_then(|x| x.as_array()).filter(|a| !a.is_empty()) {
-            self.iterations = its.iter().map(|it| {
-                let mut usage = Usage::default();
-                usage.read(it);
-                (it.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string(), usage)
-            }).collect();
+    /// Takes over what the provider says was used. Returns whether the answer can be booked by it:
+    /// everything in there can be read, and both the prompt and the output are known.
+    fn read_usage(&mut self, u: &Value) -> bool {
+        let said = |u: &Value, count: &str| u.get(count).is_some_and(Value::is_u64);
+        let mut readable = true;
+        match u.get("iterations") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(its)) if its.is_empty() => {}
+            Some(Value::Array(its)) => {
+                self.iterations = its.iter().map(|it| {
+                    let mut usage = Usage::default();
+                    readable &= usage.read(it) && said(it, "input_tokens") && said(it, "output_tokens");
+                    (it.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string(), usage)
+                }).collect();
+            }
+            Some(_) => readable = false,
         }
-        self.usage.read(u);
+        readable &= self.usage.read(u);
+        self.unreadable |= !readable;
+        self.input_known |= said(u, "input_tokens");
         if let Some(s) = u.get("speed").and_then(|x| x.as_str()) {
             self.speed_fast = Some(s == "fast");
         }
         if let Some(s) = u.get("inference_geo").and_then(|x| x.as_str()) {
             self.inference_geo = Some(s.chars().take(32).collect());
         }
+        said(u, "output_tokens") && self.input_known && !self.unreadable
     }
-    fn message(&mut self, m: &Value) {
+    /// A whole message, or the start of one in a stream. Returns whether it says what was used.
+    fn message(&mut self, m: &Value) -> bool {
         if let Some(md) = m.get("model").and_then(|x| x.as_str()) {
             self.model = md.to_string();
-        }
-        if let Some(u) = m.get("usage") {
-            self.read_usage(u);
         }
         if let Some(s) = m.get("stop_reason").and_then(|x| x.as_str()) {
             self.stop_reason = Some(s.into());
         }
+        m.get("usage").is_some_and(|u| self.read_usage(u))
+    }
+    /// An answer that was not streamed.
+    fn whole(&mut self, m: &Value) {
+        self.final_usage = self.message(m);
     }
     /// Incremental SSE parse: message_start carries input usage, message_delta output usage.
     fn feed_sse(&mut self, chunk: &[u8]) {
@@ -1070,13 +1206,12 @@ impl Meter {
             match v.get("type").and_then(|t| t.as_str()) {
                 Some("message_start") => {
                     if let Some(m) = v.get("message") {
-                        self.message(m)
+                        self.message(m);
                     }
                 }
                 Some("message_delta") => {
                     if let Some(u) = v.get("usage") {
-                        self.read_usage(u);
-                        self.final_usage = true;
+                        self.final_usage = self.read_usage(u);
                     }
                     if let Some(s) = v.pointer("/delta/stop_reason").and_then(|x| x.as_str()) {
                         self.stop_reason = Some(s.into());
@@ -1167,16 +1302,22 @@ impl Settlement {
         // A single pass whose prompt usage was reported is bounded by that prompt plus the
         // full output allowance (what `tokens` returns). Without reported prompt usage, or
         // when other passes may have run, only the reserved upper bound is safe.
-        let prompt_reported = (m.usage.input + m.usage.cache_write + m.usage.cache_read) > 0;
+        let prompt_reported = m.input_known && !m.unreadable && (m.usage.input > 0 || m.usage.cache_write > 0 || m.usage.cache_read > 0);
         let floor = if estimated && (self.multi_pass() || !prompt_reported) { self.worst_usd } else { 0.0 };
         (vec![(m.model.clone(), t)], estimated, floor)
     }
-    /// Upstream never billed (send failed or error status): drop the hold, charge nothing.
+    /// Upstream never billed (it was not reached, or it refused): drop the hold, charge nothing.
     fn release_only(&mut self) {
         if !self.done {
             self.done = true;
             release(&self.sb.id, self.reserved);
         }
+    }
+    /// No answer arrived, but the provider may have worked on one, and then it bills it.
+    fn settle_failed(&mut self, status: u16, error: Value) {
+        self.status = status;
+        self.meter.error = Some(error);
+        self.settle();
     }
     fn settle(&mut self) {
         if self.done {
@@ -1213,29 +1354,30 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
     let cost: f64 = priced.iter().map(|p| p.2).sum();
     let price_known = priced.iter().all(|p| p.3);
     let t = parts.iter().fold(Tokens::default(), |a, (_, t)| Tokens {
-        input: a.input + t.input,
-        output: a.output + t.output,
-        cache_write_5m: a.cache_write_5m + t.cache_write_5m,
-        cache_write_1h: a.cache_write_1h + t.cache_write_1h,
-        cache_read: a.cache_read + t.cache_read,
+        input: a.input.saturating_add(t.input),
+        output: a.output.saturating_add(t.output),
+        cache_write_5m: a.cache_write_5m.saturating_add(t.cache_write_5m),
+        cache_write_1h: a.cache_write_1h.saturating_add(t.cache_write_1h),
+        cache_read: a.cache_read.saturating_add(t.cache_read),
         fast: a.fast || t.fast,
         us_only: a.us_only || t.us_only,
     });
-    let cache_write = t.cache_write_5m + t.cache_write_1h;
+    let cache_write = t.cache_write_5m.saturating_add(t.cache_write_1h);
+    let add = |sum: &mut u64, more: u64| *sum = sum.saturating_add(more);
     let (total, budget) = {
         let mut meta = sb.meta.write().unwrap();
         let u = &mut meta.usage;
         u.requests += 1;
-        u.input_tokens += t.input;
-        u.output_tokens += t.output;
-        u.cache_read_tokens += t.cache_read;
-        u.cache_write_tokens += cache_write;
+        add(&mut u.input_tokens, t.input);
+        add(&mut u.output_tokens, t.output);
+        add(&mut u.cache_read_tokens, t.cache_read);
+        add(&mut u.cache_write_tokens, cache_write);
         u.cost_usd += cost;
         for (model, pt, c, _) in &priced {
             let mu = u.by_model.entry(if model.is_empty() { "unknown".into() } else { model.to_string() }).or_default();
             mu.requests += 1;
-            mu.input_tokens += pt.input;
-            mu.output_tokens += pt.output;
+            add(&mut mu.input_tokens, pt.input);
+            add(&mut mu.output_tokens, pt.output);
             mu.cost_usd += c;
         }
         (u.cost_usd, meta.gateway.budget_usd)
@@ -1250,8 +1392,9 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
             .details(json!({ "model": m.model, "status": status, "input_tokens": t.input, "output_tokens": t.output, "cache_read_tokens": t.cache_read,
                 "cache_write_tokens": cache_write, "cost_usd": cost, "price_known": price_known, "cost_estimated": estimated || !price_known,
                 "usage_complete": !estimated, "fast": t.fast, "us_only": t.us_only, "latency_ms": started.elapsed().as_millis() as u64,
-                "stop_reason": m.stop_reason, "stream": stream, "sandbox_total_usd": total, "attempts": attempts,
-                "note": if estimated { Some("response ended before final usage arrived (client disconnected or stream failed); charged the most this request could have cost") }
+                "stop_reason": m.stop_reason, "stream": stream, "sandbox_total_usd": total, "attempts": attempts, "error": m.error,
+                "note": if m.unreadable { Some("the answer does not say in numbers what was used; charged the most this request could have cost") }
+                        else if estimated { Some("response ended before final usage arrived (client disconnected or stream failed); charged the most this request could have cost") }
                         else if !price_known { Some("model has no known price; charged at the highest known rate") } else { None } })),
     );
     if budget > 0.0 && total >= budget {
@@ -1291,7 +1434,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         (m.gateway_token.clone(), m.gateway.clone(), m.agent.model.trim().to_string())
     };
     if !token.as_deref().is_some_and(|t| !expected.is_empty() && ct_eq(t, &expected)) {
-        app.record(Draft::new("api", "api.auth_failed", "gateway").sandbox(&sid).resource(short(&path, 200)).result("denied").severity(Severity::High)
+        record_few(&app, &sid, "token", 1, Draft::new("api", "api.auth_failed", "gateway").sandbox(&sid).resource(short(&path, 200)).result("denied").severity(Severity::High)
             .details(json!({ "reason": "missing or wrong gateway token", "presented_key_prefix": token.as_deref().map(|t| t.chars().take(7).collect::<String>()) })));
         return err(StatusCode::UNAUTHORIZED, "authentication_error", "invalid sandbox gateway token");
     }
@@ -1307,23 +1450,23 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         let (status, v) = crate::sbcall::dispatch(&app, &sb, &path, &body).await;
         return Response::builder().status(status).header("content-type", "application/json").body(full(v.to_string())).unwrap();
     }
-    let block = |reason: String, sev: Severity| {
+    let block = |kind: &'static str, reason: String, sev: Severity| {
         sb.meta.write().unwrap().usage.blocked += 1;
-        app.record(Draft::new("api", "api.blocked", "gateway").sandbox(&sid).resource(short(&path, 200)).result("blocked").severity(sev).details(json!({ "reason": short(&reason, 500) })));
+        record_few(&app, &sid, kind, ONE_BY_ONE, Draft::new("api", "api.blocked", "gateway").sandbox(&sid).resource(short(&path, 200)).result("blocked").severity(sev).details(json!({ "reason": short(&reason, 500) })));
     };
     let Some(route) = route(&method, &path) else {
-        block(format!("endpoint {method} {path} is not permitted"), Severity::Medium);
+        block("path", format!("endpoint {method} {path} is not permitted"), Severity::Medium);
         return err(StatusCode::NOT_FOUND, "not_found_error", "endpoint not permitted by policy");
     };
     if let Err(e) = check_query(route, query.as_deref()) {
-        block(e.clone(), Severity::Medium);
+        block("query", e.clone(), Severity::Medium);
         return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
     }
     let Some(url) = upstream_url(&app.upstream, &path, query.as_deref()) else {
-        block(format!("endpoint {method} {path} could not be forwarded unchanged"), Severity::Medium);
+        block("path", format!("endpoint {method} {path} could not be forwarded unchanged"), Severity::Medium);
         return err(StatusCode::NOT_FOUND, "not_found_error", "endpoint not permitted by policy");
     };
-    // Asked here, and again after the provider was asked something: that can take a while.
+    // Asked here, and again after everything that can take a while.
     let closed = || {
         let (reason, said) = if crate::lockdown::holds(&sb) {
             // [lockdown] the emergency stop cuts AI access without changing the sandbox's settings
@@ -1335,21 +1478,25 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             }
             ("AI API access is disabled for this sandbox", "AI API access is disabled for this sandbox")
         };
-        block(reason.into(), Severity::Low);
+        block("closed", reason.into(), Severity::Low);
         Some(err(StatusCode::FORBIDDEN, "permission_error", said))
     };
     if let Some(refusal) = closed() {
         return refusal;
     }
     if route == Route::Messages && policy.budget_usd > 0.0 && sb.meta.read().unwrap().usage.cost_usd >= policy.budget_usd {
-        block(format!("budget of ${:.2} exhausted", policy.budget_usd), Severity::Medium);
+        block("spent", format!("budget of ${:.2} exhausted", policy.budget_usd), Severity::Medium);
         return err(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget exhausted");
+    }
+    if (route != Route::Messages && free_requests(&sid, "count", 1) > FREE_PER_MINUTE) || free_requests(&sid, "failed", 0) >= FREE_PER_MINUTE {
+        block("free", format!("more than {FREE_PER_MINUTE} requests within a minute that cost nothing"), Severity::Medium);
+        return err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", &format!("this sandbox sent {FREE_PER_MINUTE} requests within a minute that cost nothing; try again in a minute"));
     }
     // Looked up now but only required right before forwarding, so a request is still
     // checked and redacted (and that is recorded) when no key is configured.
     let api_key = crate::apikey::get(&app.data).await;
-    let no_key = |block: &dyn Fn(String, Severity), problem: Option<&str>| {
-        block(problem.map_or("no provider API key configured", |_| crate::apikey::UNREADABLE).into(), Severity::Low);
+    let no_key = |block: &dyn Fn(&'static str, String, Severity), problem: Option<&str>| {
+        block("no key", problem.map_or("no provider API key configured", |_| crate::apikey::UNREADABLE).into(), Severity::Low);
         err(StatusCode::SERVICE_UNAVAILABLE, "api_error", problem.unwrap_or("no Anthropic API key configured in AgentWarden settings"))
     };
     let version = hdr("anthropic-version").unwrap_or_else(|| "2023-06-01".into());
@@ -1368,6 +1515,11 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         Ok(b) => b.to_bytes(),
         Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "request body too large"),
     };
+    // The sandbox decides how long that takes. What counts is what the person wants now.
+    if let Some(refusal) = closed() {
+        return refusal;
+    }
+    let policy = sb.meta.read().unwrap().gateway.clone();
     // [decoy] a decoy key in the request, looked for before redaction could hide it
     let decoy_seen = crate::decoy::sandbox_saw(&app, &sb, &body, crate::decoy::Seen::Gateway);
     let mut model = String::new();
@@ -1385,14 +1537,14 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             crate::decoy::sandbox_saw(&app, &sb, v.to_string().as_bytes(), crate::decoy::Seen::Gateway);
         }
         if let Err(e) = check_egress(&v) {
-            block(e.clone(), Severity::High);
+            block("feature", e.clone(), Severity::High);
             return err(StatusCode::FORBIDDEN, "permission_error", &e);
         }
         // Checked before any policy: the cap and the budget must see exactly what is sent.
         let us_only = match check_token_fields(&v, route).and_then(|_| check_inference_geo(&v)) {
             Ok(u) => u,
             Err(e) => {
-                block(e.clone(), Severity::Medium);
+                block("field", e.clone(), Severity::Medium);
                 return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
             }
         };
@@ -1400,13 +1552,13 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         let stream = v.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
         // count_tokens is free, so only the allowlist applies to it, not the pricing requirement.
         if let Err(e) = model_permitted(&policy, &chosen_model, &model, route == Route::Messages) {
-            block(e.clone(), Severity::Medium);
+            block("model", e.clone(), Severity::Medium);
             return err(StatusCode::FORBIDDEN, "permission_error", &e);
         }
         let (_, default_fallbacks) = match check_fallbacks(&v, &policy, &chosen_model) {
             Ok(f) => f,
             Err(e) => {
-                block(e.clone(), Severity::Medium);
+                block("fallbacks", e.clone(), Severity::Medium);
                 // 400 so clients that probe for fallback support retry without them.
                 return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
             }
@@ -1450,12 +1602,12 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         }
         let news = recorded().lock().unwrap().news(&sid, v.get("messages"), &removed.secrets);
         if !news.is_empty() {
-            app.record(Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
+            record_few(&app, &sid, "secret", ONE_BY_ONE, Draft::new("api", "api.redaction", "gateway").sandbox(&sid).resource(format!("anthropic:{model}")).severity(Severity::Medium)
                 .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
         }
         if let Some(kind) = removed.in_name {
             let e = format!("a secret ({kind}) stands where the name of a tool or the id of a call belongs. AgentWarden does not change those, so the request was not sent");
-            block(e.clone(), Severity::Medium);
+            block("secret in a name", e.clone(), Severity::Medium);
             return err(StatusCode::BAD_REQUEST, "invalid_request_error", &e);
         }
         let key = match &api_key {
@@ -1475,21 +1627,33 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             // fallbacks with their own max_tokens, or the dearest one of the provider's own),
             // plus summaries that may be written first. See `request_cost`.
             let mut est_input = estimate_input_tokens(&v) + 1_000;
-            if policy.budget_usd > 0.0 && has_pdf(&v) {
-                if let Some(url) = upstream_url(&app.upstream, "/v1/messages/count_tokens", query.as_deref()) {
-                    counted = count_tokens(to_provider(Method::POST, url, key), &v).await;
-                }
-                // The provider calls its count an estimate that can be off by a small amount. It
-                // holds for the fallbacks too: older models, which count fewer tokens for the
-                // same text, have none.
-                est_input = counted.map_or(est_input, |n| n + n / 20 + 1_000);
-                if let Some(refusal) = closed() {
-                    return refusal;
-                }
-            }
             // Present and a whole number: check_token_fields refused anything else.
             let top = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(0);
             let runs = attempts(&v, &model, default_fallbacks, beta.as_deref());
+            let unknown_size = of_unknown_size(&v);
+            if unknown_size.is_some() {
+                let url = upstream_url(&app.upstream, "/v1/messages/count_tokens", query.as_deref());
+                if let Some(url) = url.filter(|_| policy.budget_usd > 0.0 && free_requests(&sid, "count", 1) <= FREE_PER_MINUTE) {
+                    counted = count_tokens(to_provider(Method::POST, url, key), &v).await;
+                    if let Some(refusal) = closed() {
+                        return refusal;
+                    }
+                }
+                // The provider calls its count an estimate that can be off by a small amount. It
+                // holds for the fallbacks too: older models, which count fewer tokens for the
+                // same text, have none. Without a count, the prompt can be as long as the models
+                // can read.
+                let longest = || runs.iter().map(|a| pricing::context_window(a.model.as_deref().unwrap_or_default())).max().unwrap_or_default();
+                est_input = counted.map_or_else(longest, |n| n.saturating_add(n / 20).saturating_add(1_000));
+            } else {
+                // Some text has twice as many tokens as estimated. If a model then costs more per
+                // token, that is its price.
+                for limit in runs.iter().filter_map(|a| pricing::long_prompt_from(a.model.as_deref()?)) {
+                    if est_input <= limit && est_input.saturating_mul(2) > limit {
+                        est_input = limit + 1;
+                    }
+                }
+            }
             let shape = cost_shape(&v, us_only);
             let mut planned = None;
             let held = if policy.budget_usd > 0.0 {
@@ -1507,7 +1671,12 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 Ok(r) => r,
                 Err((spent, held)) => {
                     let worst = plan_budget(&runs, est_input, top, f64::INFINITY, shape).map_or(0.0, |p| p.0);
-                    block(format!("request could cost up to ${worst:.4} and fewer than {MIN_FIT_TOKENS} output tokens fit the rest of the budget; ${spent:.4} spent and ${held:.4} held by requests in flight, of a ${:.2} budget", policy.budget_usd), Severity::Medium);
+                    let no_count = unknown_size.filter(|_| counted.is_none());
+                    let why = no_count.map(|what| format!("could not find out what this {what} would cost, because the AI provider did not say how many tokens the prompt has: "));
+                    block("budget", format!("{}request could cost up to ${worst:.4} and fewer than {MIN_FIT_TOKENS} output tokens fit the rest of the budget; ${spent:.4} spent and ${held:.4} held by requests in flight, of a ${:.2} budget", why.unwrap_or_default(), policy.budget_usd), Severity::Medium);
+                    if let Some(what) = no_count {
+                        return err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", &format!("could not find out what this {what} would cost, and the most it can cost is more than what is left of the sandbox's spending budget; try again in a minute"));
+                    }
                     // Waiting helps only if it would fit with nothing else on its way.
                     return if plan_budget(&runs, est_input, top, policy.budget_usd - spent, shape).is_some() {
                         err_transient(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "sandbox spending budget would be exceeded by this request (wait for other requests to finish, or raise the budget)")
@@ -1543,10 +1712,15 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             Some(Value::Array(a)) => a.iter().take(3).map(|e| json!({ "model": e["model"], "max_tokens": e["max_tokens"], "speed": e["speed"].as_str().map(|s| short(s, 20)) })).collect(),
             other => json!(other),
         };
-        app.record(Draft::new("api", "api.request", "gateway").sandbox(&sid).resource(format!("anthropic:{model}"))
+        let entry = Draft::new("api", "api.request", "gateway").sandbox(&sid).resource(format!("anthropic:{model}"))
             .details(json!({ "path": path, "model": model, "stream": stream, "messages": n_msgs, "tools": tools, "tool_types": tool_types, "bytes": body.len(), "prompt_tokens_counted": counted,
                 "max_tokens": v.get("max_tokens"), "max_tokens_clamped_from": clamped, "max_tokens_budget_clamped_from": budget_clamped, "fallback_max_tokens_budget_clamped": fallbacks_capped, "thinking_budget_clamped_from": thinking_clamped, "beta": beta.as_deref().map(|b| short(b, 1_000)), "beta_left_out": beta_left_out.iter().take(20).map(|b| short(b, 80)).collect::<Vec<_>>(),
-                "redacted": removed.count(), "thinking_left_out": thinking_left_out, "fallbacks": fallbacks, "fast": fast })));
+                "redacted": removed.count(), "thinking_left_out": thinking_left_out, "fallbacks": fallbacks, "fast": fast }));
+        if route == Route::Messages {
+            app.record(entry);
+        } else {
+            record_few(&app, &sid, "count", 1, entry);
+        }
         out_body = Bytes::from(v.to_string());
     }
 
@@ -1559,14 +1733,23 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     if method == Method::POST {
         rb = rb.body(out_body);
     }
+    // The provider bills nothing for this one.
+    let failed = |details: Value| {
+        free_requests(&sid, "failed", 1);
+        record_few(&app, &sid, "failed", ONE_BY_ONE, Draft::new("api", "api.response", "gateway").sandbox(&sid).result("error").severity(Severity::Low).details(details));
+    };
     // If this future is dropped while waiting (client gone), the Settlement's Drop charges the worst case.
     let resp = match rb.send().await {
         Ok(r) => r,
         Err(e) => {
-            if let Some(s) = settlement.as_mut() {
-                s.release_only();
+            match settlement.as_mut() {
+                // it has the request, or a part of it
+                Some(s) if !e.is_connect() => s.settle_failed(502, json!(e.to_string())),
+                s => {
+                    s.into_iter().for_each(Settlement::release_only);
+                    failed(json!({ "error": e.to_string(), "model": model }));
+                }
             }
-            app.record(Draft::new("api", "api.response", "gateway").sandbox(&sid).result("error").severity(Severity::Low).details(json!({ "error": e.to_string(), "model": model })));
             return err_transient(StatusCode::BAD_GATEWAY, "api_error", "upstream provider unreachable");
         }
     };
@@ -1603,26 +1786,33 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
         };
         return builder.body(BodyExt::boxed(StreamBody::new(s))).unwrap();
     }
-    let bytes = resp.bytes().await.unwrap_or_default();
+    let body = resp.bytes().await;
+    let answer = body.as_ref().ok().and_then(|b| serde_json::from_slice::<Value>(b).ok());
     if let Some(mut s) = settlement {
         if status >= 400 {
-            s.release_only();
-            let mut error = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.get("error").cloned());
+            let mut error = answer.and_then(|v| v.get("error").cloned()).unwrap_or_default();
             // the provider may repeat what stood in the request
-            if let Some(Value::String(m)) = error.as_mut().and_then(|e| e.get_mut("message")) {
+            if let Some(Value::String(m)) = error.get_mut("message") {
                 *m = short(m, 1_000);
             }
-            app.record(Draft::new("api", "api.response", "gateway").sandbox(&sid).result("error").severity(Severity::Low)
-                .details(json!({ "status": status, "model": model, "error": error })));
+            // The provider worked on it until its time was up. It does not say whether it bills that.
+            if matches!(status, 504 | 524) || error["type"] == "timeout_error" {
+                s.settle_failed(status, error);
+            } else {
+                s.release_only();
+                failed(json!({ "status": status, "model": model, "error": error }));
+            }
         } else {
-            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-                s.meter.message(&v);
-                s.meter.final_usage = v.get("usage").is_some();
+            if let Some(v) = answer {
+                s.meter.whole(&v);
             }
             s.settle();
         }
     }
-    builder.body(full(bytes)).unwrap()
+    match body {
+        Ok(b) => builder.body(full(b)).unwrap(),
+        Err(_) => err_transient(StatusCode::BAD_GATEWAY, "api_error", "the answer of the AI provider broke off"),
+    }
 }
 
 #[cfg(test)]
@@ -2178,8 +2368,8 @@ mod tests {
         assert!((spent - 0.90).abs() < 1e-9, "{spent}");
         // With final usage the real figures are charged, not the bound.
         let mut meter = Meter::default();
-        meter.message(&json!({"model": "claude-opus-5-5", "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}));
-        meter.final_usage = true;
+        meter.whole(&json!({"model": "claude-opus-5-5", "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}));
+        assert!(meter.final_usage);
         let s = Settlement {
             app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: false, reserved: 0.0,
             est_input: 2_000, max_output: 1_024, worst_usd: 50.0, runs: attempts(&json!({}), OPUS_5_5, false, None), shape: CostShape { us_only: true, ..Default::default() }, done: false,
@@ -2221,11 +2411,11 @@ mod tests {
     #[test]
     fn every_fallback_attempt_is_metered() {
         let mut m = Meter::default();
-        m.message(&json!({"model": "claude-opus-4-8", "stop_reason": "end_turn", "usage": {"input_tokens": 1000, "output_tokens": 500,
+        m.whole(&json!({"model": "claude-opus-4-8", "stop_reason": "end_turn", "usage": {"input_tokens": 1000, "output_tokens": 500,
             "iterations": [
                 {"type": "message", "model": "claude-opus-5-5", "input_tokens": 1000, "output_tokens": 300, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
                 {"type": "fallback_message", "model": "claude-opus-4-8", "input_tokens": 1000, "output_tokens": 500, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}]}}));
-        m.final_usage = true;
+        assert!(m.final_usage);
         assert_eq!(m.iterations.len(), 2);
         assert_eq!(m.iterations[0].0, "claude-opus-5-5");
         assert_eq!((m.iterations[1].1.input, m.iterations[1].1.output), (1000, 500));
@@ -2275,8 +2465,7 @@ mod tests {
         let sb = testutil::sandbox(&app, "gwbooked", Default::default());
         let mut meter = Meter { model: request["model"].as_str().unwrap().into(), ..Default::default() };
         if let [whole] = events {
-            meter.message(whole);
-            meter.final_usage = true;
+            meter.whole(whole);
         } else {
             events.iter().for_each(|e| meter.feed_sse(format!("data: {e}\n").as_bytes()));
         }
@@ -2603,10 +2792,18 @@ mod tests {
                         let body: Value = serde_json::from_slice(&req.into_body().collect().await.unwrap().to_bytes()).unwrap();
                         let (status, said) = says(&path, &body);
                         kept.lock().unwrap().push((path, body));
-                        Response::builder().status(status).header("content-type", "application/json").body(full(said.to_string())).unwrap()
+                        // a text is sent as it is: the events of a stream
+                        let (kind, said) = match said {
+                            Value::String(events) => ("text/event-stream", events),
+                            other => ("application/json", other.to_string()),
+                        };
+                        Response::builder().status(status).header("content-type", kind).body(full(said)).unwrap()
                     }
                 })
                 .await;
+                Line { arrived, ..Line::to(budget, provider).await }
+            }
+            async fn to(budget: f64, provider: String) -> Line {
                 let mut app = testutil::app("gw-line");
                 Arc::get_mut(&mut app).unwrap().upstream = provider;
                 warden_secrets::store_api_key(&app.data, "sk-ant-test-00000000000000000000000000000000").unwrap();
@@ -2615,7 +2812,15 @@ mod tests {
                 sb.meta.write().unwrap().gateway.budget_usd = budget;
                 let (a, s) = (app.clone(), sb.clone());
                 let gateway = serve(move |req| handle_inner(a.clone(), s.clone(), req)).await;
-                Line { app, sb, gateway, arrived }
+                Line { app, sb, gateway, arrived: Default::default() }
+            }
+            fn spent(&self) -> f64 {
+                self.sb.meta.read().unwrap().usage.cost_usd
+            }
+            /// How often something happened according to the entries of this kind, and how many entries say so.
+            fn told(&self, action: &str) -> (u64, usize) {
+                let all = self.events(action);
+                (all.iter().map(|e| e.details["repeated"].as_u64().unwrap_or(1)).sum(), all.len())
             }
             /// The status, whether a client should try again, and the text of the answer.
             async fn send(&self, path: &str, body: String) -> (u16, bool, String) {
@@ -2734,13 +2939,289 @@ mod tests {
             assert_eq!(line.ask(&with_pdf(10_000)).await.0, 200);
             assert_eq!((line.arrived(COUNT).len(), line.arrived(MESSAGES).len()), (3, 3));
 
-            // Without an answer the estimate stays, whatever comes instead of one.
+            // Without an answer it can be as long as the model can read (a million tokens, $4), however
+            // short the file is and whatever comes instead of an answer.
             for says in [answers as fn(&str, &Value) -> (u16, Value), |_: &str, body: &Value| answers(MESSAGES, body)] {
-                let line = Line::new(2.0, says).await;
-                assert_eq!(line.ask(&with_pdf(10_000)).await.0, 200);
-                assert_eq!(line.ask(&with_pdf(1_000_000)).await.0, 429);
-                assert_eq!(line.arrived(MESSAGES).len(), 1);
+                for chars in [10_000, 1_000_000] {
+                    let line = Line::new(5.0, says).await;
+                    let (status, _, said) = line.ask(&with_pdf(chars)).await;
+                    assert_eq!(status, 200, "{said}");
+                    let line = Line::new(4.0, says).await;
+                    let (status, again, said) = line.ask(&with_pdf(chars)).await;
+                    assert_eq!((status, again), (429, true), "{said}");
+                    assert!(said.contains("could not find out what this PDF would cost"), "{said}");
+                    assert!(line.arrived(MESSAGES).is_empty() && line.events("api.blocked").len() == 1);
+                }
             }
+        }
+
+        #[tokio::test]
+        async fn many_pdfs_without_a_count_stay_within_the_limit() {
+            // 23 KB, and 451,722 tokens for the provider ($1.81), which counts no more for now
+            for budget in [1.0, 5.0, 12.0] {
+                let line = Line::new(budget, |path, body| if path == COUNT {
+                    (429, json!({"type": "error", "error": {"type": "rate_limit_error", "message": "too many"}}))
+                } else {
+                    (200, json!({"id": "msg_1", "type": "message", "model": body["model"], "content": [], "stop_reason": "end_turn", "usage": {"input_tokens": 451_722, "output_tokens": 200}}))
+                })
+                .await;
+                let body = with_pdf(30_000);
+                futures_util::future::join_all((0..30).map(|_| line.ask(&body))).await;
+                let billed = line.arrived(MESSAGES).len() as f64 * (451_722.0 * 4.0 + 200.0 * 20.0) / 1e6;
+                assert!(billed <= budget && (line.spent() - billed).abs() < 1e-6, "limit ${budget}: billed ${billed}, booked ${}", line.spent());
+            }
+        }
+
+        #[tokio::test]
+        async fn what_does_not_show_its_size_is_asked_about() {
+            let block = |b: Value| json!({"model": OPUS_5_6, "max_tokens": 1_024, "messages": [{"role": "user", "content": [b]}]});
+            let source = |ty: &str, media: &str| json!({"type": ty, "media_type": media, "data": "AAAA"});
+            for (body, size_shown) in [
+                (block(json!({"type": "document", "source": source("base64", "application/pdf")})), false),
+                (block(json!({"type": "document", "source": source("base64", "APPLICATION/PDF")})), false),
+                (block(json!({"type": "document", "source": source("base64", "image/png")})), false),
+                (block(json!({"type": "video", "source": source("base64", "video/mp4")})), false),
+                // the provider numbers every sentence of it
+                (block(json!({"type": "document", "source": source("text", "text/plain"), "citations": {"enabled": true}})), false),
+                (block(json!({"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": source("base64", "application/pdf")}]})), false),
+                (block(json!({"type": "document", "source": source("text", "text/plain"), "citations": {"enabled": false}})), true),
+                (block(json!({"type": "tool_use", "id": "t", "name": "n", "input": {"type": "document", "file": source("base64", "application/pdf")}})), true),
+                (block(json!({"type": "document", "source": {"type": "content", "content": [{"type": "text", "text": "x"}]}})), true),
+                (block(json!({"type": "image", "source": source("base64", "image/png")})), true),
+                (block(json!({"type": "text", "text": "application/pdf"})), true),
+            ] {
+                let line = Line::new(1.0, answers).await;
+                let (status, _, said) = line.ask(&body).await;
+                assert_eq!((status, line.arrived(COUNT).len()), if size_shown { (200, 0) } else { (429, 1) }, "{body}: {said}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_prompt_near_a_higher_price_counts_at_that() {
+            // Haiku 5.5 costs five times as much from 100,000 tokens on. This prompt is taken for 66,000,
+            // and in the worst case it has twice as many.
+            let mut body = hello("claude-haiku-5-5", 1_024);
+            body["messages"][0]["content"] = json!("a".repeat(130_000));
+            assert_eq!(Line::new(0.04, answers).await.ask(&body).await.0, 429);
+            assert_eq!(Line::new(0.06, answers).await.ask(&body).await.0, 200);
+            body["messages"][0]["content"] = json!("a".repeat(90_000));
+            assert_eq!(Line::new(0.01, answers).await.ask(&body).await.0, 200);
+        }
+
+        /// A provider that gets the whole request, says `says` and hangs up.
+        async fn hangs_up(says: &'static str) -> String {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((mut tcp, _)) = listener.accept().await {
+                    let mut got = String::new();
+                    let whole = |got: &str| got.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok());
+                        body.len() >= length.unwrap_or(0)
+                    });
+                    while !whole(&got) {
+                        let mut part = [0; 4_096];
+                        match tcp.read(&mut part).await {
+                            Ok(n) if n > 0 => got.push_str(&String::from_utf8_lossy(&part[..n])),
+                            _ => break,
+                        }
+                    }
+                    let _ = tcp.write_all(says.as_bytes()).await;
+                }
+            });
+            address
+        }
+
+        /// 1,024 tokens of an answer of Opus 5.6, without the prompt
+        const FULL_ANSWER: f64 = 1_024.0 * 20.0 / 1e6;
+
+        #[tokio::test]
+        async fn an_answer_that_never_arrived_is_not_free() {
+            for (says, status) in [
+                ("", 502),
+                ("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 900\r\n\r\n{\"id\":", 502),
+                ("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n7\r\n{\"id\":\"\r\n", 502),
+                // the provider refused it, so it is free, whatever the reason was
+                ("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: 900\r\n\r\n{\"type\":", 0),
+            ] {
+                let line = Line::to(5.0, hangs_up(says).await).await;
+                let (got, again, said) = line.ask(&hello(OPUS_5_6, 1_024)).await;
+                assert_eq!((got, again), (502, true), "{says}: {said}");
+                assert!(said.contains("api_error"), "{said}");
+                let spent = line.spent();
+                assert!(if status == 0 { spent == 0.0 } else { spent > FULL_ANSWER && spent < 2.0 * FULL_ANSWER }, "{says}: ${spent}");
+                assert_eq!(line.events("api.response").len(), 1);
+                assert!(reservations().lock().unwrap().get(&line.sb.id).is_none());
+            }
+            // Nothing can have been billed where nobody was reached.
+            let nobody = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+            let line = Line::to(5.0, format!("http://{nobody}")).await;
+            assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 502);
+            assert_eq!((line.spent(), line.events("api.response").len()), (0.0, 1));
+        }
+
+        #[tokio::test]
+        async fn an_error_is_free_unless_the_time_ran_out() {
+            let error = |kind: &str| json!({"type": "error", "error": {"type": kind, "message": "x"}});
+            for (status, kind, free) in [
+                (400, "invalid_request_error", true), (429, "rate_limit_error", true), (500, "api_error", true), (529, "overloaded_error", true),
+                (504, "timeout_error", false), (500, "timeout_error", false), (524, "", false),
+            ] {
+                let said = error(kind);
+                let line = Line::new(5.0, move |_, _| (status, said.clone())).await;
+                assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, status);
+                let spent = line.spent();
+                assert!(if free { spent == 0.0 } else { spent > FULL_ANSWER }, "{status} {kind}: ${spent}");
+                let told = line.events("api.response");
+                assert!(told.len() == 1 && told[0].details["status"] == status && told[0].details["error"].to_string().contains(kind), "{}", told[0].details);
+            }
+        }
+
+        #[tokio::test]
+        async fn counts_that_cannot_be_read_are_not_free() {
+            let message = |usage: Value| json!({"id": "m", "type": "message", "role": "assistant", "model": OPUS_5_6, "content": [], "stop_reason": "end_turn", "usage": usage});
+            let stream = |start: Value, end: Value| {
+                let events = [json!({"type": "message_start", "message": message(start)}), json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": end}), json!({"type": "message_stop"})];
+                json!(events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap())).collect::<String>())
+            };
+            let good = json!({"input_tokens": 1_000, "output_tokens": 100});
+            let with = |k: &str, v: Value| {
+                let mut u = good.clone();
+                u[k] = v;
+                u
+            };
+            let pass = json!({"type": "message", "model": OPUS_5_6, "input_tokens": 1_000, "output_tokens": 100});
+            let real = (1_000.0 * 4.0 + 100.0 * 20.0) / 1e6;
+            for (says, readable) in [
+                (message(good.clone()), true),
+                (message(with("cache_read_input_tokens", json!(null))), true),
+                (message(with("cache_creation", json!(null))), true),
+                (message(with("iterations", json!(null))), true),
+                (message(with("iterations", json!([]))), true),
+                (message(with("iterations", json!([pass]))), true),
+                (stream(json!({"input_tokens": 1_000, "output_tokens": 1}), json!({"output_tokens": 100})), true),
+                (stream(good.clone(), good.clone()), true),
+                (message(json!(null)), false),
+                (message(json!({})), false),
+                (message(json!("lots")), false),
+                (message(json!([1, 2])), false),
+                (message(json!({"output_tokens": 100})), false),
+                (message(json!({"input_tokens": 1_000})), false),
+                (message(with("output_tokens", json!(null))), false),
+                (message(with("output_tokens", json!(-1))), false),
+                (message(with("output_tokens", json!("100"))), false),
+                (message(with("input_tokens", json!(1_000.0))), false),
+                (message(with("cache_read_input_tokens", json!("9"))), false),
+                (message(with("cache_creation_input_tokens", json!(-9))), false),
+                (message(with("iterations", json!([null, "x", 5]))), false),
+                (message(with("iterations", json!([{}]))), false),
+                (message(with("iterations", json!([pass, {"type": "message", "input_tokens": 5}]))), false),
+                (message(with("iterations", json!("none"))), false),
+                (stream(json!(null), json!({"output_tokens": 100})), false),
+                (stream(good.clone(), json!(null)), false),
+                (stream(good.clone(), json!({})), false),
+                (stream(good.clone(), json!({"output_tokens": "100"})), false),
+                (stream(with("cache_read_input_tokens", json!("9")), json!({"output_tokens": 100})), false),
+            ] {
+                let said = says.clone();
+                let line = Line::new(5.0, move |_, _| (200, said.clone())).await;
+                let mut body = hello(OPUS_5_6, 1_024);
+                body["stream"] = json!(says.is_string());
+                assert_eq!(line.ask(&body).await.0, 200);
+                let spent = line.spent();
+                assert!(if readable { (spent - real).abs() < 1e-9 } else { spent > FULL_ANSWER }, "{says}: ${spent}");
+                assert_eq!(line.events("api.response")[0].details["usage_complete"], readable, "{says}");
+            }
+            // More than fits into a number is not a small amount.
+            let line = Line::new(5.0, move |_, _| (200, message(json!({"input_tokens": u64::MAX, "output_tokens": u64::MAX, "cache_read_input_tokens": u64::MAX})))).await;
+            assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 200);
+            line.sb.meta.write().unwrap().gateway.budget_usd = 0.0;
+            assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 200);
+            assert!(line.spent() > 5.0);
+        }
+
+        #[tokio::test]
+        async fn access_can_end_while_a_request_arrives() {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let line = Line::new(5.0, answers).await;
+            let body = hello(OPUS_5_6, 1_024).to_string();
+            let mut tcp = tokio::net::TcpStream::connect(line.gateway.strip_prefix("http://").unwrap()).await.unwrap();
+            let head = format!("POST {MESSAGES} HTTP/1.1\r\nhost: x\r\nx-api-key: aw-sbx-test-{}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", line.sb.id, body.len());
+            tcp.write_all(format!("{head}{}", &body[..20]).as_bytes()).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            line.sb.meta.write().unwrap().gateway.enabled = false;
+            tcp.write_all(&body.as_bytes()[20..]).await.unwrap();
+            let mut said = String::new();
+            tcp.read_to_string(&mut said).await.unwrap();
+            assert!(said.starts_with("HTTP/1.1 403") && line.arrived(MESSAGES).is_empty(), "{said}");
+        }
+
+        #[tokio::test]
+        async fn what_costs_nothing_cannot_fill_the_record() {
+            let wait = || tokio::time::sleep(std::time::Duration::from_millis(1_500));
+            // Refusals: the first ones are told one by one, the others in one entry.
+            let line = Line::new(5.0, answers).await;
+            for i in 0..80 {
+                assert_eq!(line.send(&format!("/v1/nothing/{i}"), "{}".into()).await.0, 404);
+            }
+            // Another kind of refusal is not hidden by them.
+            assert_eq!(line.ask(&hello("mystery-1", 100)).await.0, 403);
+            assert!(line.events("api.blocked").iter().any(|e| e.details["reason"].as_str().unwrap().contains("mystery-1")));
+            wait().await;
+            let (times, entries) = line.told("api.blocked");
+            assert!(times == 81 && entries < 25, "{times} in {entries}");
+            assert_eq!(line.sb.meta.read().unwrap().usage.blocked, 81);
+            // When it is quiet again, the next one is told at once.
+            wait().await;
+            line.send("/v1/later", "{}".into()).await;
+            assert!(line.events("api.blocked").last().unwrap().details["reason"].as_str().unwrap().contains("/v1/later"));
+
+            // Wrong tokens go to the log of the system too.
+            let line = Line::new(5.0, answers).await;
+            for _ in 0..40 {
+                let r = line.app.http.post(format!("{}{MESSAGES}", line.gateway)).header("x-api-key", "aw-sbx-wrong").body("{}").send().await.unwrap();
+                assert_eq!(r.status(), 401);
+            }
+            wait().await;
+            let (times, entries) = line.told("api.auth_failed");
+            assert!(times == 40 && entries < 5, "{times} in {entries}");
+
+            // Counting tokens is free, and so is a request that the provider does not take.
+            let line = Line::new(5.0, |path, _| if path == COUNT { (200, json!({"input_tokens": 5})) } else { (400, json!({"type": "error", "error": {"type": "invalid_request_error", "message": "no"}})) }).await;
+            for path in [COUNT, MESSAGES] {
+                let mut refused = 0;
+                for i in 0..FREE_PER_MINUTE + 20 {
+                    let (status, again, said) = line.send(path, hello(OPUS_5_6, 100).to_string()).await;
+                    if status == 429 {
+                        assert!(again && i >= FREE_PER_MINUTE && said.contains("in a minute"), "{path} {i}: {said}");
+                        refused += 1;
+                    }
+                }
+                assert_eq!((refused, line.arrived(path).len()), (20, FREE_PER_MINUTE as usize), "{path}");
+            }
+            wait().await;
+            let counts: Vec<Event> = line.events("api.request").into_iter().filter(|e| e.details["path"] == COUNT).collect();
+            assert!(counts.len() < 8, "{}", counts.len());
+            assert_eq!(counts.iter().map(|e| e.details["repeated"].as_u64().unwrap_or(1)).sum::<u64>(), u64::from(FREE_PER_MINUTE));
+            let (times, entries) = line.told("api.response");
+            assert!(times == u64::from(FREE_PER_MINUTE) && entries < 30, "{times} in {entries}");
+        }
+
+        #[tokio::test]
+        async fn a_flood_does_not_hide_which_keys_were_taken_out() {
+            let line = Line::new(5.0, answers).await;
+            for i in 0..60 {
+                let mut body = hello(OPUS_5_6, 100);
+                let key = if i == 40 { "sk-ant-api03-abcdefghijklmnopqrstuvwxyz".to_string() } else { format!("AKIA{:0>16}", i) };
+                body["messages"][0]["content"] = json!(format!("{i}: {key}"));
+                line.send(COUNT, body.to_string()).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+            let told = line.events("api.redaction");
+            assert!(told.len() < 25, "{}", told.len());
+            let sum = |kind: &str| told.iter().map(|e| e.details["redacted"][kind].as_u64().unwrap_or(0)).sum::<u64>();
+            assert_eq!((sum("aws_access_key"), sum("anthropic_key")), (59, 1));
         }
 
         #[tokio::test]
