@@ -45,16 +45,16 @@ and AI-gateway protection, but without per-tool checks.
 2. Choose **New sandbox, all options** and set the agent to **Claude Code**.
    - **Project folder:** the only folder Claude Code may change. It is added under Folder
      access with "write".
-   - **Tool approvals:** pick a preset, or keep "Automatic", which follows the sandbox profile:
+   - **When to ask you:** pick a preset, or keep "Automatic", which follows the sandbox profile:
      strict gives careful, developer gives developer, anything else gives balanced.
    - **Task:** what Claude Code should do.
 3. Start the sandbox. When Claude Code wants to do something the settings say to ask about, an
-   approval appears. "Allow once" and "Deny" apply to this call only. "Always allow" and
+   approval appears. "Allow once" and "Block" apply to this call only. "Always allow" and
    "Always block" add a rule.
    - For a command, the approval shows the whole command that will run, not a shortened
      version. A long command scrolls inside its box; read all of it before you answer.
 4. Open the sandbox's **Agent** tab to see every tool call, its decision and its result. Change
-   the preset or the rules there and choose **Save**. Save keeps rules that were added in the
+   the preset or the rules there and choose **Save rules**. Save keeps rules that were added in the
    meantime by an "Always" answer: only your own changes are applied.
 
 **Command-line agents:** set the agent to **Command-line agent** and enter the command line, for

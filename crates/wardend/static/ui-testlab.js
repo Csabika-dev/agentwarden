@@ -88,7 +88,7 @@
   const FIX_TARGET = {
     network: ['network', '[data-net-editor]'],
     folders: ['files', '[data-grants-editor]'],
-    gateway: ['usage', null, 'AI gateway rules'],
+    gateway: ['usage', null, 'Rules for AI requests'],
     limits: ['overview', null, 'Resources'],
     tools: ['agenttools', null, 'Tool rules'], mcp: ['mcp', null],
     analyzer: ['alerts', '[data-watcher]'],
