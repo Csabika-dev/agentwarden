@@ -1691,6 +1691,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "warden-try"
+version = "0.2.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "warden-core",
+]
+
+[[package]]
 name = "wardend"
 version = "0.2.1"
 dependencies = [
