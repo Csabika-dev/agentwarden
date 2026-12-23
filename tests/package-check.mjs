@@ -60,6 +60,9 @@ async function api(p, method, route, body, tokenDir = data) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// "Start with Windows", in the registry key this check uses instead of the real one.
+const startup = () => { const r = run(path.join(sys, 'System32', 'reg.exe'), ['query', `HKCU\\${key}`, '/v', 'AgentWarden']); return r.status === 0 ? r.stdout.split('REG_SZ')[1]?.trim() : null; };
+
 const places = ['-InstallDir', install, '-DataDir', data, '-StartMenuDir', menu, '-RunKey', key, '-Quiet', '-NoBrowser'];
 // Through cmd.exe, like a double-click, with "Press Enter to close" answered.
 const setup = (dir, ...args) => run(path.join(sys, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `"${[path.join(dir, 'Setup.cmd'), ...places, ...args].map(v => `"${v}"`).join(' ')}"`], { cwd: dir, windowsVerbatimArguments: true });
@@ -125,6 +128,11 @@ try {
   const s = setup(dir, '-Port', String(port));
   if (!check(s.status === 0 && s.stdout.includes(`AgentWarden ${version} is installed and running (port ${port})`), `Setup.cmd installs version ${version} (${Math.round((Date.now() - t) / 1000)} s)`, s.stdout + s.stderr)) throw new Error('cannot go on');
   check(!/Building|cargo|Rust/i.test(s.stdout + s.stderr), 'it built nothing');
+  check(startup() === `"${path.join(install, 'warden-tray.exe')}" --background` && /AgentWarden starts with Windows\. Turn that off in the menu of its icon\./.test(s.stdout), 'the first install starts it with Windows, and says so', { startup: startup(), out: s.stdout });
+  // The person turns it off in the menu of the icon: setting up again over it keeps that.
+  run(path.join(sys, 'System32', 'reg.exe'), ['delete', `HKCU\\${key}`, '/v', 'AgentWarden', '/f']);
+  const over = setup(dir);
+  check(over.status === 0 && startup() === null && !/starts with Windows/.test(over.stdout), 'setting up over it keeps "off"', { startup: startup(), out: over.stdout + over.stderr });
   const inst = walk(install);
   check(inst.length > 100 && !inst.some(marked), `none of the ${inst.length} installed files has the mark, so Windows does not ask at every start`, inst.filter(marked).slice(0, 5));
   check(fs.existsSync(path.join(menu, 'AgentWarden.lnk')) && fs.existsSync(path.join(menu, 'Uninstall AgentWarden.lnk')), 'the Start menu entries are there');
@@ -169,7 +177,7 @@ try {
   gone([['the program folder', install], ['the Start menu folder', menu]]);
   check(fs.existsSync(path.join(data, 'secrets', 'wardend.lock')), 'the data folder is still there');
   const s2 = setup(dir, '-Port', String(port));
-  check(s2.status === 0, 'it installs again', s2.stdout + s2.stderr);
+  check(s2.status === 0 && !!startup(), 'it installs again, and starts with Windows again', s2.stdout + s2.stderr);
   await sleep(500); // lets Node notice that its connection to the old, stopped service is closed
   const again = await api(port, 'GET', '/api/sandboxes');
   check((again.json || []).some(b => b.id === sb.json?.id), 'the new install finds the sandbox of the old one', again.text);
