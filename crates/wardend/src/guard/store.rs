@@ -335,6 +335,7 @@ fn problem_text(kind: &str) -> &'static str {
     match kind {
         "settings" => "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
         "hook_file" => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.",
+        "no_start" => "Your AI tools are not being checked: they cannot start AgentWarden's helper program. The list of AI tools on the Protection page says why, and what helps.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
         "failed" => "Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.",
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
@@ -348,7 +349,7 @@ fn problem_text(kind: &str) -> &'static str {
 /// A problem that stays on the light after the person has looked ("Mark as seen"): it lasts
 /// until it is mended (for most of these, by a restart).
 fn stays(kind: &str) -> bool {
-    matches!(kind, "hook_file" | "failed" | "record" | "notes")
+    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "notes")
 }
 
 /// Whether records do not reach the disk right now, or some never will. (A record that was
@@ -981,7 +982,7 @@ impl Guard {
         self.saved_dirty.store(false, Ordering::Relaxed);
         let s = self.saved.lock().unwrap().clone();
         let dir = self.data.join("guard");
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::state::private_dir(&dir);
         // What could not be saved (a full disk, a file another program holds) is tried again.
         if save_notes(&dir.join("state.json"), &s).is_err() {
             self.saved_dirty.store(true, Ordering::Relaxed);
@@ -1008,7 +1009,7 @@ impl Guard {
         let mut failed = None;
         for s in changed {
             let dir = self.session_dir(&s.key);
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::state::private_dir(&dir);
             if let Err(e) = save_notes(&dir.join("session.json"), &s) {
                 failed = Some(format!("{e:#}"));
                 self.sessions.lock().unwrap().dirty.insert(s.key);

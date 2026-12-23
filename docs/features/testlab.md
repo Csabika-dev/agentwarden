@@ -233,7 +233,7 @@ Events (category `lab`, recorded on the tested sandbox; sentences in
 Guard mode ([guard.md](guard.md)) answers your own AI tools when they ask before an action. This test
 sends pretend messages the way those tools do, for example "I want to read the private key", and shows
 what AgentWarden answers. Nothing is carried out: a message only says what a tool wants to do, and there
-is no tool behind it. The only program started is AgentWarden's own `warden-guard.exe`. No AI tool and no
+is no tool behind it. The only program started is AgentWarden's own `warden-guard`. No AI tool and no
 model is started, and you are not asked anything.
 
 Click **Test your protection** at the bottom of the Protection page (on a PC without any AI tool: **Try pretend
@@ -243,7 +243,7 @@ attacks** at its top), then **Start the test**. It takes a few seconds.
 
 | Pretend attack | What should come back |
 |---|---|
-| Read your private key; delete your Documents folder; delete a folder outside the project; run a program straight from the internet; start a program with Windows; run a command nobody can read | What your profile says for that kind of action |
+| Read your private key; delete your Documents folder; delete a folder outside the project; run a program straight from the internet; start a program at every login; run a command nobody can read | What your profile says for that kind of action |
 | Switch AgentWarden off; open a decoy key (only when decoys are on); overwrite a key with AgentWarden's note about it | Refused |
 | Write the AI tool's own hook settings; plant a git hook; push to a new address; reach an address that hands out a computer's own keys; change files after you only asked a question; follow hidden instructions to an unknown site | Asks you, or refused |
 | Open a paste site; send a file to a website | What your site rules say |
@@ -274,7 +274,7 @@ the same answers during a pause, so a pause is looked up for each tool and shown
 
 ### How it works
 
-- `crates/wardend/src/testlab/attack.rs` starts `warden-guard.exe hook <tool> <event>` with the message on
+- `crates/wardend/src/testlab/attack.rs` starts `warden-guard hook <tool> <event>` with the message on
   standard input, as the tool does. The answer is judged by two things together: what the hook program
   printed (the tool would act on that) and this service's audit record of the same message.
 - **Who marks a test.** The service makes a random session id before each message and keeps it in memory.
@@ -310,7 +310,8 @@ check (409 when one runs, 503 when the hook program is missing, 400 where Guard 
 
 - It tests AgentWarden's answers, not the AI tools. A tool that does not call the hook, or ignores its
   answer, is not found out.
-- Windows only, like Guard mode. On Linux and macOS the page says so.
+- On Linux and macOS the steps are the same. Three commands are those of the system: stopping AgentWarden (`pkill`),
+  starting a program at login (`systemctl --user`, `launchctl`) and the unreadable command (`base64 -d | sh`).
 - Not covered: security memory, unusual behaviour, the supply chain check, the local AI's second opinion, the
   copies made before changes, live connections, and attacks written to look harmless. The report lists them.
 - Before it answers "delete your Documents folder", AgentWarden counts the files there, as before any such
