@@ -472,6 +472,20 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let gp = sb.gateway_port.load(Ordering::Relaxed);
     let home = ws.join("home");
     let (mut env, node) = os_env(app, ws, &home);
+    // Claude Code and command-line agents get theirs in `prepare_launch`.
+    #[cfg(not(windows))]
+    let node = match node {
+        Some(n) if !crate::agents::BRIDGED_KINDS.contains(&m.agent.kind.as_str()) => match crate::agents::node_for_sandbox(app, &m.identity, &n, &mut env) {
+            Ok(n) => Some(n),
+            Err(e) if m.agent.kind == "reference" => return Err(e.context("Node.js could not be prepared for this sandbox")),
+            Err(e) => {
+                app.record(Draft::new("tool", "tool.setup_warning", "daemon").sandbox(&m.id).severity(Severity::Low)
+                    .details(json!({ "message": format!("Node.js could not be prepared for this sandbox, so node will not work inside it: {e:#}") })));
+                None
+            }
+        },
+        n => n,
+    };
     env.extend::<Vec<(String, String)>>(vec![
         ("WARDEN_SANDBOX_ID".into(), m.id.clone()),
         ("WARDEN_WORKSPACE".into(), ws.display().to_string()),
@@ -506,6 +520,8 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
             let line = format!("{} --preserve-symlinks --preserve-symlinks-main {}", crate::agents::quote_arg(&node.display().to_string()), crate::agents::quote_arg(&app.agent_dir.join("agent.mjs").display().to_string()));
             line
         }
+        #[cfg(not(windows))]
+        "command" => node.as_ref().map_or_else(|| m.agent.command.clone(), |n| crate::agents::with_node(app, &m.agent.command, n)),
         _ => m.agent.command.clone(),
     };
     let mut cmdline = cmdline;
