@@ -249,6 +249,19 @@ const ROWS = `(() => {
   }
   return '';
 })()`;
+// An empty list says so in the middle of its card: the title, the sentence below it and the button. (null: there is none.)
+const CENTRED = `(() => {
+  if (!document.querySelector('#content .empty')) return null;
+  for (const box of document.querySelectorAll('#content .empty')) {
+    const mid = r => (r.left + r.right) / 2, at = mid(box.getBoundingClientRect());
+    for (const e of box.children) {
+      const r = document.createRange(); r.selectNodeContents(e);
+      const off = Math.round(mid((e.tagName === 'BUTTON' ? e : r).getBoundingClientRect()) - at);
+      if (Math.abs(off) > 3) return off + ' px beside the middle: ' + e.textContent.slice(0, 60);
+    }
+  }
+  return '';
+})()`;
 // Tab from the page heading until the focus is inside the page; the element (or the box its
 // hidden radio button draws) must show a focus ring.
 const FOCUS = `(() => {
@@ -282,6 +295,8 @@ async function look(state, page, { want = [], not = [] } = {}) {
       if (width > 1000) {
         const r = await js(ROWS);
         check(!r, `${tag}: rows fill their card ${r}`);
+        const c = await js(CENTRED);
+        if (c !== null) check(!c, `${tag}: what the empty list says stands in the middle ${c}`);
         const tall = await js('document.documentElement.scrollHeight - innerHeight');
         check(tall === 0, `${tag}: only the page scrolls, not the window as well (${tall} px)`);
       }
@@ -1483,6 +1498,7 @@ try {
       await sleep(900);
       bad.push(...(await js(LONG)).map(x => p + ', ' + x));
       const o = await js(OVERFLOW(1920)); if (o) bad.push(p + ', wider than the screen: ' + o);
+      const c = await js(CENTRED); if (c) bad.push(p + ', ' + c);
     }
     check(tabs.length > 10 && !bad.length, `1920 px: no line of text has more than about 90 letters, on ${pages.length + tabs.length} pages ${bad.slice(0, 4).join(' | ')}`);
     // Below that everything is as wide as it was.
