@@ -1,5 +1,6 @@
 //! Guard mode's routes. Everything under `/api/guard` is for the dashboard (behind its
 //! sign-in); `/guard/hook` takes only the hook program's own token (see `api::guard`).
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -135,8 +136,9 @@ async fn restore(State(app): State<AppRef>, Path(key): Path<String>, Json(b): Js
     done.map(Json).ok_or_else(no_session)
 }
 
-async fn hook(State(app): State<AppRef>, Json(b): Json<Value>) -> Json<Value> {
-    Json(super::hook::handle_safely(&app, b).await)
+/// The body as bytes: a message that is no proper JSON still gets an answer that decides.
+async fn hook(State(app): State<AppRef>, body: Bytes) -> Result<Json<Value>, StatusCode> {
+    super::hook::receive(&app, &body).await.map(Json).ok_or(StatusCode::BAD_REQUEST)
 }
 
 pub fn routes() -> Router<AppRef> {
