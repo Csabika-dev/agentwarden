@@ -1,7 +1,7 @@
 //! Plain-language sentences for the `auditcheck` events (the record checks itself,
 //! wardend/src/auditcheck.rs).
 //!
-//! - `auditcheck.checked`      details {sentence, state, records, fingerprints_matched, known, ...}
+//! - `auditcheck.checked`      details {sentence, state, records, fingerprints_matched, known, settled?, ...}
 //! - `auditcheck.mismatch`     critical; the same details
 //! - `auditcheck.known`        the person said that they know about a mismatch; {sentence}
 //! - `auditcheck.unclear`      a harmless explanation cannot be told from the other one; the same details
@@ -20,9 +20,12 @@ pub fn sentence(e: &Event) -> Option<String> {
         return None;
     }
     let said: String = ds(e, "sentence").unwrap_or_default().chars().filter(|c| !c.is_control()).take(600).collect();
+    // What looked wrong at a start and was explained by a fingerprint.
+    let settled = if d(e, "settled").is_some() { format!(" {}", crate::auditcheck::EXPLAINED) } else { String::new() };
     Some(match e.action.as_str() {
-        "auditcheck.checked" if known(e) => format!("AgentWarden checked its activity record. {said} You said that you know about this."),
-        "auditcheck.checked" => format!("AgentWarden checked its activity record. {said}"),
+        "auditcheck.checked" if known(e) => format!("AgentWarden checked its activity record. {said} You said that you know about this.{settled}"),
+        "auditcheck.checked" => format!("AgentWarden checked its activity record. {said}{settled}"),
+        "auditcheck.mismatch" if ds(e, "kind").is_some_and(|k| crate::auditcheck::gap(&k)) => format!("Warning: the activity record is not complete. {said}"),
         "auditcheck.mismatch" => format!("Warning: the activity record is not what AgentWarden wrote. {said}"),
         "auditcheck.known" => format!("You said that you know about this: {said} It raises no alarm any more; another change will."),
         "auditcheck.unclear" => format!("The activity record needs a look. {said}"),
@@ -67,6 +70,10 @@ mod tests {
         assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("Warning: the activity record is not what AgentWarden wrote. Record #1234 was changed after Dec 5, 14:02.", Some("danger")));
         let e = ev("auditcheck.unclear", serde_json::json!({ "sentence": "An earlier record is gone." }));
         assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("The activity record needs a look. An earlier record is gone.", Some("warning")));
+        let e = ev("auditcheck.mismatch", serde_json::json!({ "sentence": "The newest entries are missing.", "kind": "cut" }));
+        assert_eq!((sentence(&e).unwrap().as_str(), tone(&e)), ("Warning: the activity record is not complete. The newest entries are missing.", Some("danger")));
+        let e = ev("auditcheck.checked", serde_json::json!({ "sentence": "The record is unchanged.", "state": "intact", "settled": ["nohead:4:ab"] }));
+        assert_eq!((sentence(&e).unwrap(), tone(&e)), (format!("AgentWarden checked its activity record. The record is unchanged. {}", crate::auditcheck::EXPLAINED), Some("ok")));
         assert!(sentence(&ev("auditcheck.known", serde_json::json!({ "sentence": "X." }))).unwrap().contains("another change will"));
         assert!(sentence(&ev("auditcheck.other", serde_json::json!({}))).is_none());
     }

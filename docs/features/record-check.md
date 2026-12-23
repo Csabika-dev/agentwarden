@@ -24,7 +24,9 @@ part reads those fingerprints back and compares.
   - "Record #1234 was changed after Dec 5, 14:02."
   - "The record was rewritten after Dec 5, 14:02: something in records #1201 to #1300 was changed, added
     or removed." (The chain fits, only the fingerprint does not. The exact entry cannot be told then.)
-  - "The newest records are missing: on Dec 5, 14:02, the record went up to #1300, now it ends at #1250."
+  - "Entries are missing: on Dec 5, 14:02, the record went up to #1300, but only #1 to #1250 are left of what
+    it held then. … A power cut, a full disk or an older copy that was put back can cause that, and so can
+    somebody who removes entries."
   - "The record's own chain fits together, but it could not be compared with the macOS log: …" It is never
     called intact when nothing could be compared.
 - **Everywhere the same**: the light, the Activity page, the exported record, the readable report, an incident
@@ -38,8 +40,10 @@ part reads those fingerprints back and compares.
   | not compared yet | It fits together, and the comparison of this start is not finished |
   | not confirmed | It fits together, but there was nothing to compare it with: entries that were changed or removed while AgentWarden was stopped would not be noticed |
   | needs a look | "It cannot tell", below |
-  | changed or damaged | The chain or the comparison does not fit. Also when you said that you know about it: whoever gets the file does not know |
-  | not complete | New entries do not reach the disk |
+  | changed or damaged | The chain or the comparison does not fit |
+  | not complete | Entries are missing, or new ones do not reach the disk |
+
+  They go on saying so when you said that you know about it: whoever gets the file does not know.
 
 - **How far it was checked**: the page says "78 entries (57 KB), the first 12 checked 5 minutes ago, 66 written
   since" when the last reading of the whole record is older than its newest entries.
@@ -48,12 +52,25 @@ part reads those fingerprints back and compares.
   goes on saying what is wrong, every start writes a medium entry about it (a critical one when the chain
   itself is broken), and another change raises a new alarm. AgentWarden's own entries after the change are not
   another change.
+- **The newest entries are missing**: fingerprints are written only now and then, so it is the small file next
+  to the record that shows this at the start. It remembers where the record ends. When the record ends earlier,
+  or the small file is gone or damaged, that is a finding of its own. It stays open over any number of starts,
+  until one of two things happens:
+  - The fingerprint of the last time AgentWarden ended shows that no entry is gone. Then nothing was lost, there
+    is no alarm, and an entry says so.
+  - You say **I know about this**. The page then says "Unchanged, apart from what you know about" and names the
+    gap. It raises no alarm any more. The reports still call the record "not complete".
+
+  A power cut looks the same: AgentWarden does not wait for the disk after every entry, so the newest ones can be
+  lost with the power. When the program is only ended, even by force, nothing is lost and nothing is reported.
 - **It cannot tell**: a medium entry and a yellow light, and the page says "Have a look" with both
-  explanations. Three cases:
+  explanations. Four cases:
   - An earlier record is gone and everything in the folder seems to be new. That is what removing AgentWarden
     with its data looks like, and also what somebody can make it look like.
   - Fingerprints written under another folder's name fit only a part of the record: the folder is a copy of
     one that went on being used, or the record was changed.
+  - The small file that remembers where the record ends is missing or damaged, and AgentWarden did not end in
+    order the last time. Then nothing shows whether the newest entries are all there.
   - Not every fingerprint could be read, because the system's log holds more than 200,000 lines in
     AgentWarden's name or took longer than 45 seconds. Nothing is called intact then.
 - **Try it**: "Show me" copies the newest entries into memory, changes one digit and shows that it is
@@ -128,7 +145,13 @@ not be read to its end, the page says that too.
   whole record, not at once: the page can say "unchanged" for some minutes more. The answer names the time of
   the last full check.
 - "I know about this" needs the system's log. Where it cannot be read back, the answer holds until the next
-  start, and the same once its fingerprint has been dropped from the log.
+  start, and the same once its fingerprint has been dropped from the log. An answer about missing entries that
+  only the small file showed is the exception: that finding stays in the record for good, so the answer in the
+  record counts as well once the system's log does not reach back to it.
+- Entries that are cut off the end are noticed when the small file was left as it was, or when a fingerprint
+  named one of them. Somebody who also adapts the small file removes what was written since the last
+  fingerprint without a trace: at most 10 minutes or 1,000 entries.
+- What versions before 0.3.0 noticed at a start stays an entry in the list. It raises no alarm later.
 - Fingerprints written by versions before this one do not name the record they belong to. They can confirm
   it, but a mismatch with them raises no alarm.
 - **Record deleted, or whole folder deleted?** When other files in the folder are older than the record, only
@@ -149,11 +172,14 @@ not be read to its end, the page says that too.
 
 - `daemon.start` at every start. `audit_chain_ok` in it is `null` when the record is long: it has not been read
   to its beginning then, and the result follows in the next entry.
-- `auditcheck.checked` once per start, with the sentence and the numbers.
+- `audit.head_mismatch` or `audit.head_missing` when the record does not end where the small file says, or that
+  file is missing or damaged. It is written before anything else, with a `key` that later starts know it by.
+- `auditcheck.checked` once per start, with the sentence and the numbers. With `settled`, it also says that a
+  fingerprint explained what a start had found; the keys are in it, and it has a fingerprint of its own.
 - `auditcheck.mismatch` (critical), once per finding and start.
 - `auditcheck.unclear` (medium), once per finding and start, until you say that you know about it.
 - `auditcheck.known` when you say that you know about a finding, with a fingerprint of its own in the system's
-  log.
+  log. `also` names what belongs to the same finding.
 
 ## For developers
 
@@ -174,8 +200,16 @@ not be read to its end, the page says that too.
 - API of the record: `GET /api/audit/verify` reads the whole record; `?quick=1` is for a page that asks again and
   again. `ok`, `state` and `says` are the joined answer. It also says which reading it was (`full`), when the whole
   record was last read (`checked`) and how much it covers (`bytes`). `GET /api/status` has the same without reading:
-  `audit: {seq, head_hash, bytes, state, checked, checked_seq}`, `state` being `checking`, `intact`, `changed`,
-  `unclear` or `unconfirmed`, and `checked_seq` the last entry that was there when the whole record was read.
+  `audit: {seq, head_hash, bytes, state, checked, checked_seq, known?}`, `state` being `checking`, `intact`, `gap`
+  (it fits, but entries are missing from before, and the person knows), `changed`, `unclear` or `unconfirmed`;
+  `checked_seq` the last entry that was there when the whole record was read; `known` true while the person knows
+  about what is wrong.
+- The order of writing (`warden_core::audit`): a record first, then `audit.head`, each with one write and without
+  waiting for the disk. A process that ends between them leaves a head file that is one behind, which is fine.
+  `audit.head` is overwritten in place and never emptied; a new one gets its name when it is complete. What a start
+  finds is written into the record before `audit.head` is touched.
+- `cargo test -p warden-core audit::tests` ends a start before each single change of a file, and kills a real
+  process 25 times at a random moment (`WARDEN_TEST_KILLS=500` for more).
 - `node tests/record-load.mjs <folder with wardend.exe>` tries all this with 200,000 entries.
 - Tests use a list in memory in place of the system's log. Unit tests never read the real one through this
   part, and write nothing into it.
