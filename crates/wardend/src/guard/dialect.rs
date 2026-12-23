@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use serde_json::Value;
-use warden_core::guard::{Action, Rule};
+use warden_core::guard::{search_paths, Action, ActionKind, Rule};
 
 /// What a tool's hook message means, in one shape for every tool.
 #[derive(Debug, Clone)]
@@ -44,6 +44,43 @@ pub struct HookReply {
     pub stdout: Option<String>,
     pub stderr: Option<String>,
     pub exit: i32,
+}
+
+/// A search in files, from the arguments of the tool's call: it opens every file its file
+/// filters take, in every place it names (without one, the folder the tool works in).
+pub fn search(input: &Value) -> ActionKind {
+    let (places, filters) = searched(input);
+    ActionKind::Read { paths: search_paths(&places, &filters) }
+}
+
+/// A tool that lists names (what lies in a folder, which files a pattern takes) opens none of
+/// the files: only its places count.
+pub fn listing(input: &Value) -> ActionKind {
+    ActionKind::Read { paths: search_paths(&searched(input).0, &[]) }
+}
+
+/// The places and the file filters among a search tool's arguments, told apart by what their
+/// names say (`path`, `dir_path`, `TargetDirectories`; `glob`, `include_pattern`, `Includes`).
+/// Not by a list for each tool: some do not document theirs, and a place nobody reads is a
+/// search nobody checks.
+fn searched(input: &Value) -> (Vec<String>, Vec<String>) {
+    let (mut places, mut filters) = (vec![], vec![]);
+    for (name, value) in input.as_object().into_iter().flatten() {
+        let name = name.to_ascii_lowercase();
+        let says = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        let list = if says(&["exclude", "ignore"]) {
+            continue; // only makes the search smaller
+        } else if says(&["glob", "include"]) || (says(&["file", "path"]) && says(&["pattern", "filter"])) {
+            &mut filters
+        } else if says(&["path", "dir", "folder", "file", "root", "cwd"]) {
+            &mut places
+        } else {
+            continue;
+        };
+        let texts = value.as_array().map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+        list.extend(texts.iter().filter_map(Value::as_str).filter(|s| !s.trim().is_empty()).map(String::from));
+    }
+    (places, filters)
 }
 
 /// One AI tool's hook format: reads its messages, writes its answers. No I/O.

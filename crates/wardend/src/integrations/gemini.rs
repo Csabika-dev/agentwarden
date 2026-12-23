@@ -18,7 +18,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{group, Layout};
 use super::jsonedit::{obj, J};
-use super::payload::{action, all_text, answer, compact, file, folder, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
+use super::payload::{action, all_text, answer, compact, file, folder, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -156,13 +156,9 @@ fn kind(p: &Value) -> Result<ActionKind, &'static str> {
         "write_file" | "replace" => file(tool, input, &FILE, |paths| ActionKind::Write { paths }),
         "read_file" => file(tool, input, &FILE, |paths| ActionKind::Read { paths }),
         "read_many_files" => file(tool, input, &["include", "paths"], |paths| ActionKind::Read { paths }),
-        // The folder is called "dir_path" in current versions and "path" in older ones.
-        "grep_search" if !text(input, &["include_pattern", "include"]).is_empty() => {
-            // A search for "." in ".env" reads the whole file, so the filter is part of the place.
-            let root = Some(text(input, &["dir_path", "path"]).trim_end_matches(['/', '\\'])).filter(|r| !r.is_empty()).unwrap_or(".");
-            ActionKind::Read { paths: vec![format!("{root}/{}", text(input, &["include_pattern", "include"]))] }
-        }
-        "glob" | "grep_search" | "list_directory" => search(input, &["dir_path", "path"]),
+        // (Older versions called the search "search_file_content".)
+        "grep_search" | "search_file_content" => search(input),
+        "glob" | "list_directory" => listing(input),
         "read_mcp_resource" => ActionKind::Mcp { server: text(input, &["server_name", "server"]).into(), tool: tool.into(), arguments: compact(input) },
         // The addresses are part of a sentence ("summarise https://…").
         "web_fetch" => match urls(text(input, &["prompt", "url"])).as_slice() {
@@ -284,8 +280,8 @@ mod tests {
         assert_eq!(before(D, "BeforeTool", &call("glob", json!({ "pattern": "*", "path": ssh }))).kind, ActionKind::Read { paths: vec![ssh.into()] });
         assert_eq!(before(D, "BeforeTool", &call("list_directory", json!({ "dir_path": ssh }))).kind, ActionKind::Read { paths: vec![ssh.into()] });
         assert_eq!(before(D, "BeforeTool", &call("grep_search", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
-        assert_eq!(before(D, "BeforeTool", &call("grep_search", json!({ "pattern": ".", "include_pattern": ".env" }))).kind, ActionKind::Read { paths: vec!["./.env".into()] });
-        assert_eq!(before(D, "BeforeTool", &call("grep_search", json!({ "pattern": ".", "dir_path": "deploy\\", "include_pattern": ".env*" }))).kind, ActionKind::Read { paths: vec!["deploy/.env*".into()] });
+        assert_eq!(before(D, "BeforeTool", &call("grep_search", json!({ "pattern": ".", "include_pattern": ".env" }))).kind, ActionKind::Read { paths: vec!["**/.env".into()] });
+        assert_eq!(before(D, "BeforeTool", &call("grep_search", json!({ "pattern": ".", "dir_path": "deploy\\", "include_pattern": ".env*" }))).kind, ActionKind::Read { paths: vec!["deploy/**/.env*".into()] });
         assert_eq!(before(D, "BeforeTool", &call("read_mcp_resource", json!({ "uri": "docs://x" }))).kind, ActionKind::Mcp { server: String::new(), tool: "read_mcp_resource".into(), arguments: r#"{"uri":"docs://x"}"#.into() });
         // A file under its older name is still a file; under a name nobody knows, the whole
         // call is looked at as text and never passes as "a file with no name".

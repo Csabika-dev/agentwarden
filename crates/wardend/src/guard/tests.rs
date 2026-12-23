@@ -859,9 +859,13 @@ async fn a_search_is_checked_by_where_it_looks() {
     let (app, proj) = setup("g-grep");
     let home = home_of(&app.data).unwrap();
     let asks = |r: Value| printed(&r)["hookSpecificOutput"]["permissionDecision"] == "ask";
+    let blocks = |r: Value| printed(&r)["hookSpecificOutput"]["permissionDecision"] == "deny";
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "TODO" }))).await));
     assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "TODO", "path": "src", "glob": "*.ts" }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "KEY", "glob": ".env*" }))).await));
+    assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "KEY", "glob": "*.ts {x,.env}" }))).await));
+    // AgentWarden's keys lie below its data folder: nobody is asked about those.
+    assert!(blocks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": ".", "path": app.data }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &proj, "Grep", json!({ "pattern": "PRIVATE KEY", "path": home }))).await));
     assert!(asks(hook(&app, "PreToolUse", message("s1", &home, "Grep", json!({ "pattern": "password" }))).await), "a session started in the home folder");
 }
