@@ -470,23 +470,46 @@ fn fit_thinking(v: &mut Value, beta: Option<&str>) -> Option<u64> {
     Some(budget)
 }
 
-/// Upper estimate of prompt tokens: 1 token per 2 bytes of text, a fixed allowance per image.
-/// The provider names 2.5 characters per token as the average of its current models, so an
-/// estimate that should not fall short has to assume less than that.
+/// What one picture is counted as. The provider scales it down to at most 4,784 tokens.
+const PICTURE_TOKENS: u64 = 6_000;
+
+/// The formats of a picture that the provider takes.
+const PICTURE_TYPES: &[&str] = &["image/jpeg", "image/png", "image/gif", "image/webp"];
+
+/// What the provider's own tools (`bash_20250124`) add when a request names one: the model reads
+/// a description that is not in the request. The longest one, for the use of a computer, has about
+/// 4,590 tokens.
+const OWN_TOOL_TOKENS: u64 = 6_000;
+
+/// How long the encoded picture in an `image` block is; None if `block` is anything else.
+fn picture_len(block: &Value) -> Option<u64> {
+    let is = |v: &Value, k: &str, one_of: &[&str]| v.get(k).and_then(Value::as_str).is_some_and(|s| one_of.contains(&s));
+    let source = block.get("source").filter(|s| is(block, "type", &["image"]) && is(s, "type", &["base64"]) && is(s, "media_type", PICTURE_TYPES))?;
+    source.get("data").and_then(Value::as_str).map(|d| d.len() as u64)
+}
+
+/// Upper estimate of prompt tokens: one for two characters of the request as it is written. The
+/// provider names 2.5 characters per token as the average of its current models, so an estimate
+/// that should not fall short has to assume less than that.
+///
+/// A picture costs the same however long its data is. The data is left out only where the provider
+/// surely sees a picture: in an `image` block directly in a message or in the result of a tool.
+/// Anywhere else, for example in what a tool was called with, the same block may be text, which
+/// the provider reads and bills. It then counts as both.
 fn estimate_input_tokens(v: &Value) -> u64 {
-    match v {
-        Value::String(s) => s.len() as u64 / 2 + 1,
-        Value::Array(a) => a.iter().map(estimate_input_tokens).sum(),
-        Value::Object(m) => {
-            let is_image = m.get("type").and_then(|t| t.as_str()) == Some("base64")
-                && m.get("media_type").and_then(|t| t.as_str()).is_some_and(|t| t.starts_with("image/"));
-            if is_image {
-                return 6_000;
-            }
-            m.iter().map(|(k, x)| k.len() as u64 / 2 + estimate_input_tokens(x)).sum()
-        }
-        _ => 1,
+    fn content(v: &Value) -> impl Iterator<Item = &Value> {
+        v.get("content").and_then(Value::as_array).into_iter().flatten()
     }
+    fn is_result(b: &Value) -> bool {
+        b.get("type").and_then(Value::as_str) == Some("tool_result")
+    }
+    let blocks = || v.get("messages").and_then(Value::as_array).into_iter().flatten().flat_map(content);
+    let in_results = blocks().filter(|b| is_result(b)).flat_map(content);
+    let picture_chars: u64 = blocks().chain(in_results).filter_map(picture_len).sum();
+    let written = v.to_string();
+    let pictures = written.matches("\"type\":\"image\"").count() as u64;
+    let own_tool = CLIENT_TOOL_PREFIXES.iter().any(|p| written.contains(&format!("\"type\":\"{p}")));
+    (written.len() as u64 - picture_chars) / 2 + 1 + pictures * PICTURE_TOKENS + if own_tool { OWN_TOOL_TOKENS } else { 0 }
 }
 
 // ---------------------------------------------------------------------------
@@ -528,26 +551,34 @@ struct Attempt {
     /// Per-entry max_tokens override of an explicit fallback entry. It bounds that attempt's
     /// output on its own and may be larger than the top-level max_tokens.
     max_tokens: Option<u64>,
+    /// It was asked to run in fast mode, and its model may have one.
     fast: bool,
 }
 
 /// Every model the request may be billed on, from the requested model and its `fallbacks`.
-fn attempts(v: &Value, model: &str, default_fallbacks: bool) -> Vec<Attempt> {
-    let fast = v.get("speed").and_then(|s| s.as_str()) == Some("fast");
-    let mut out = vec![Attempt { model: Some(model.to_string()), max_tokens: None, fast }];
+/// `beta` is what is sent on of the anthropic-beta header.
+fn attempts(v: &Value, model: &str, default_fallbacks: bool, beta: Option<&str>) -> Vec<Attempt> {
+    let attempt = |model: Option<&str>, max_tokens: Option<u64>, fast: bool| Attempt { model: model.map(String::from), max_tokens, fast: fast && model.is_none_or(pricing::may_run_fast) };
+    let fast = v.get("speed").and_then(Value::as_str) == Some("fast");
+    let mut out = vec![attempt(Some(model), None, fast)];
     if let Some(entries) = v.get("fallbacks").and_then(|f| f.as_array()) {
+        // `speed: null` turns fast mode off for an entry in one version of this feature; in the
+        // one before, it means the same as not set
+        let sent = |name: &str| beta.is_some_and(|b| b.split(',').any(|n| n == name));
+        let null_is_off = sent("server-side-fallback-2026-07-01") && !sent("server-side-fallback-2026-06-01");
         for e in entries {
-            out.push(Attempt {
-                model: e.get("model").and_then(|m| m.as_str()).map(String::from),
-                max_tokens: e.get("max_tokens").and_then(|m| m.as_u64()),
-                fast: e.get("speed").and_then(|s| s.as_str()).map_or(fast, |s| s == "fast"),
-            });
+            let fast = match e.get("speed") {
+                None => fast,
+                Some(Value::Null) => fast && !null_is_off,
+                Some(s) => s == "fast",
+            };
+            out.push(attempt(e.get("model").and_then(Value::as_str), e.get("max_tokens").and_then(Value::as_u64), fast));
         }
     }
     if default_fallbacks {
         match pricing::default_fallback_targets(model) {
-            Some(targets) => out.extend(targets.iter().map(|t| Attempt { model: Some(t.to_string()), max_tokens: None, fast })),
-            None => out.push(Attempt { model: None, max_tokens: None, fast }),
+            Some(targets) => out.extend(targets.iter().map(|t| attempt(Some(t), None, fast))),
+            None => out.push(attempt(None, None, fast)),
         }
     }
     out
@@ -772,55 +803,76 @@ fn release(id: &str, est: f64) {
 // Metering
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
-struct Meter {
-    model: String,
+/// Token counts as the provider reports them, for a whole answer or for one pass of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Usage {
     input: u64,
     output: u64,
     cache_write: u64,
+    /// How much of `cache_write` is kept for 5 minutes and for 1 hour. May be missing.
+    cache_write_5m: u64,
     cache_write_1h: u64,
     cache_read: u64,
+}
+
+impl Usage {
+    /// Takes over the counts that `u` has. The end of a stream repeats only some of them.
+    fn read(&mut self, u: &Value) {
+        for (count, at) in [
+            (&mut self.input, "/input_tokens"),
+            (&mut self.output, "/output_tokens"),
+            (&mut self.cache_write, "/cache_creation_input_tokens"),
+            (&mut self.cache_write_5m, "/cache_creation/ephemeral_5m_input_tokens"),
+            (&mut self.cache_write_1h, "/cache_creation/ephemeral_1h_input_tokens"),
+            (&mut self.cache_read, "/cache_read_input_tokens"),
+        ] {
+            if let Some(n) = u.pointer(at).and_then(Value::as_u64) {
+                *count = n;
+            }
+        }
+    }
+
+    /// The same as tokens with a price. Where the provider does not say how long something is
+    /// kept in its cache, the time the request asked for counts (`rate`).
+    fn tokens(&self, rate: PromptRate, fast: bool, us_only: bool) -> Tokens {
+        let hour = self.cache_write_1h.min(self.cache_write);
+        let five = self.cache_write_5m.min(self.cache_write - hour);
+        let unsaid = self.cache_write - hour - five;
+        let (more_five, more_hour) = if rate == PromptRate::CacheWrite1h { (0, unsaid) } else { (unsaid, 0) };
+        Tokens { input: self.input, output: self.output, cache_write_5m: five + more_five, cache_write_1h: hour + more_hour, cache_read: self.cache_read, fast, us_only }
+    }
+}
+
+#[derive(Default)]
+struct Meter {
+    /// The requested model until the answer names one: the model that answered or, in a stream,
+    /// the one that opened it.
+    model: String,
+    usage: Usage,
+    /// `usage.speed`. It describes the attempt on `model` only.
     speed_fast: Option<bool>,
     /// `usage.inference_geo`: where the provider says inference ran ("us" bills at 1.1x).
     inference_geo: Option<String>,
     /// Per-attempt usage (`usage.iterations`): a server-side fallback or compaction bills
     /// several attempts, possibly on different models, while top-level usage covers only
-    /// the attempt that produced the returned message. (model, tokens); empty model = request model.
-    iterations: Vec<(String, Tokens)>,
+    /// the attempt that produced the returned message. (model, counts); empty model = request model.
+    iterations: Vec<(String, Usage)>,
     /// Final usage was seen (non-streaming body, or the streaming message_delta).
     final_usage: bool,
     stop_reason: Option<String>,
     buf: String,
 }
 
-fn iteration_tokens(it: &Value) -> Tokens {
-    let g = |k: &str| it.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-    let write = g("cache_creation_input_tokens");
-    let write_1h = it.pointer("/cache_creation/ephemeral_1h_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0).min(write);
-    Tokens { input: g("input_tokens"), output: g("output_tokens"), cache_write_5m: write - write_1h, cache_write_1h: write_1h, cache_read: g("cache_read_input_tokens"), fast: false, us_only: false }
-}
-
 impl Meter {
-    fn usage(&mut self, u: &Value) {
+    fn read_usage(&mut self, u: &Value) {
         if let Some(its) = u.get("iterations").and_then(|x| x.as_array()).filter(|a| !a.is_empty()) {
-            self.iterations = its.iter().map(|it| (it.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string(), iteration_tokens(it))).collect();
+            self.iterations = its.iter().map(|it| {
+                let mut usage = Usage::default();
+                usage.read(it);
+                (it.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string(), usage)
+            }).collect();
         }
-        let g = |k: &str| u.get(k).and_then(|x| x.as_u64());
-        if let Some(x) = g("input_tokens") {
-            self.input = x;
-        }
-        if let Some(x) = g("output_tokens") {
-            self.output = x;
-        }
-        if let Some(x) = g("cache_creation_input_tokens") {
-            self.cache_write = x;
-        }
-        if let Some(x) = u.pointer("/cache_creation/ephemeral_1h_input_tokens").and_then(|x| x.as_u64()) {
-            self.cache_write_1h = x;
-        }
-        if let Some(x) = g("cache_read_input_tokens") {
-            self.cache_read = x;
-        }
+        self.usage.read(u);
         if let Some(s) = u.get("speed").and_then(|x| x.as_str()) {
             self.speed_fast = Some(s == "fast");
         }
@@ -833,7 +885,7 @@ impl Meter {
             self.model = md.to_string();
         }
         if let Some(u) = m.get("usage") {
-            self.usage(u);
+            self.read_usage(u);
         }
         if let Some(s) = m.get("stop_reason").and_then(|x| x.as_str()) {
             self.stop_reason = Some(s.into());
@@ -854,7 +906,7 @@ impl Meter {
                 }
                 Some("message_delta") => {
                     if let Some(u) = v.get("usage") {
-                        self.usage(u);
+                        self.read_usage(u);
                         self.final_usage = true;
                     }
                     if let Some(s) = v.pointer("/delta/stop_reason").and_then(|x| x.as_str()) {
@@ -886,29 +938,38 @@ struct Settlement {
     max_output: u64,
     /// Upper bound of what the forwarded request can cost (see `request_cost`).
     worst_usd: f64,
-    /// The request may run more than one billed pass (fallback attempts or a compaction pass),
-    /// so usage seen mid-stream does not bound it.
-    multi_pass: bool,
-    fast_requested: bool,
-    us_only_requested: bool,
+    /// What the request may run on, the requested model first (see `attempts`).
+    runs: Vec<Attempt>,
+    /// What the request asks for that changes its price.
+    shape: CostShape,
     done: bool,
 }
 
 impl Settlement {
-    fn us_only(&self) -> bool {
-        self.us_only_requested || self.meter.inference_geo.as_deref() == Some("us")
+    /// The request may run more than one billed pass (fallback attempts or a compaction pass),
+    /// so usage seen mid-stream does not bound it.
+    fn multi_pass(&self) -> bool {
+        self.runs.len() > 1 || self.shape.compaction
+    }
+    /// Whether a pass on `model` is billed as fast mode. The answer names one speed only, that of
+    /// the attempt on `meter.model`. Any other attempt, and one that its model does not tell
+    /// apart from another, counts as fast if it was asked to be.
+    fn fast(&self, model: &str) -> bool {
+        let same: Vec<&Attempt> = self.runs.iter().filter(|a| a.model.as_deref().is_some_and(|m| pricing::same_model(m, model))).collect();
+        let asked = if same.is_empty() { self.runs.iter().any(|a| a.fast) } else { same.iter().any(|a| a.fast) };
+        match self.meter.speed_fast.filter(|_| pricing::same_model(&self.meter.model, model)) {
+            Some(fast) if same.len() <= 1 => fast,
+            Some(true) => true,
+            _ => asked,
+        }
+    }
+    fn priced(&self, model: &str, usage: &Usage) -> Tokens {
+        let us_only = self.shape.us_only || self.meter.inference_geo.as_deref() == Some("us");
+        usage.tokens(self.shape.prompt, self.fast(model), us_only)
     }
     fn tokens(&self) -> (Tokens, bool) {
         let m = &self.meter;
-        let mut t = Tokens {
-            input: m.input,
-            output: m.output,
-            cache_write_5m: m.cache_write.saturating_sub(m.cache_write_1h),
-            cache_write_1h: m.cache_write_1h,
-            cache_read: m.cache_read,
-            fast: m.speed_fast.unwrap_or(self.fast_requested),
-            us_only: self.us_only(),
-        };
+        let mut t = self.priced(&m.model, &m.usage);
         if !m.final_usage {
             if t.prompt() == 0 {
                 t.input = self.est_input;
@@ -922,18 +983,22 @@ impl Settlement {
     /// charged in total: without final usage, the request's upper bound.
     fn charges(&self) -> (Vec<(String, Tokens)>, bool, f64) {
         let m = &self.meter;
-        let fast = m.speed_fast.unwrap_or(self.fast_requested);
-        let us_only = self.us_only();
         if m.final_usage && !m.iterations.is_empty() {
-            let parts = m.iterations.iter().map(|(model, t)| (if model.is_empty() { m.model.clone() } else { model.clone() }, Tokens { fast, us_only, ..*t })).collect();
+            // A pass that names no model (a summary) ran on the one that was asked for. Without
+            // fallbacks that is the one that answered, which may name itself more exactly.
+            let asked_for = self.runs.first().filter(|_| self.runs.len() > 1).and_then(|a| a.model.as_deref()).unwrap_or(&m.model);
+            let parts = m.iterations.iter().map(|(model, usage)| {
+                let model = if model.is_empty() { asked_for } else { model };
+                (model.to_string(), self.priced(model, usage))
+            }).collect();
             return (parts, false, 0.0);
         }
         let (t, estimated) = self.tokens();
         // A single pass whose prompt usage was reported is bounded by that prompt plus the
         // full output allowance (what `tokens` returns). Without reported prompt usage, or
         // when other passes may have run, only the reserved upper bound is safe.
-        let prompt_reported = (m.input + m.cache_write + m.cache_read) > 0;
-        let floor = if estimated && (self.multi_pass || !prompt_reported) { self.worst_usd } else { 0.0 };
+        let prompt_reported = (m.usage.input + m.usage.cache_write + m.usage.cache_read) > 0;
+        let floor = if estimated && (self.multi_pass() || !prompt_reported) { self.worst_usd } else { 0.0 };
         (vec![(m.model.clone(), t)], estimated, floor)
     }
     /// Upstream never billed (send failed or error status): drop the hold, charge nothing.
@@ -1006,7 +1071,7 @@ fn account(app: &AppRef, sb: &Sandbox, m: &Meter, parts: &[(String, Tokens)], es
         (u.cost_usd, meta.gateway.budget_usd)
     };
     let attempts: Option<Vec<Value>> = (parts.len() > 1).then(|| priced.iter().map(|(model, pt, c, known)| json!({
-        "model": model, "input_tokens": pt.input, "output_tokens": pt.output, "cost_usd": c, "price_known": known })).collect());
+        "model": model, "input_tokens": pt.input, "output_tokens": pt.output, "fast": pt.fast, "cost_usd": c, "price_known": known })).collect());
     sb.save();
     let sev = if !price_known || estimated || m.stop_reason.as_deref() == Some("refusal") { Severity::Low } else { Severity::Info };
     app.record(
@@ -1097,10 +1162,10 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     }
     // Looked up now but only required right before forwarding, so a request is still
     // checked and redacted (and that is recorded) when no key is configured.
-    let api_key_opt = warden_secrets::load_api_key(&app.data);
-    let no_key = |block: &dyn Fn(String, Severity)| {
-        block("no provider API key configured".into(), Severity::Low);
-        err(StatusCode::SERVICE_UNAVAILABLE, "api_error", "no Anthropic API key configured in AgentWarden settings")
+    let api_key = crate::apikey::get(&app.data).await;
+    let no_key = |block: &dyn Fn(String, Severity), problem: Option<&str>| {
+        block(problem.map_or("no provider API key configured", |_| crate::apikey::UNREADABLE).into(), Severity::Low);
+        err(StatusCode::SERVICE_UNAVAILABLE, "api_error", problem.unwrap_or("no Anthropic API key configured in AgentWarden settings"))
     };
     let version = hdr("anthropic-version").unwrap_or_else(|| "2023-06-01".into());
     // The header may be sent more than once; the provider reads all of them, so we do too.
@@ -1181,7 +1246,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 }
             }
             // Never let the real key travel in a prompt either.
-            if let Some(k) = api_key_opt.as_deref() {
+            if let Ok(k) = api_key.as_deref() {
                 let s = v.to_string();
                 if s.contains(k) {
                     v = serde_json::from_str(&s.replace(k, "[REDACTED:provider_key]")).unwrap_or(v);
@@ -1196,8 +1261,8 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                     .details(json!({ "redacted": news, "message": "secrets were removed from the prompt before it left this computer" })));
             }
         }
-        if api_key_opt.is_none() {
-            return no_key(&block);
+        if let Err(problem) = &api_key {
+            return no_key(&block, *problem);
         }
         let n_msgs = v.get("messages").and_then(|m| m.as_array()).map(|a| a.len()).unwrap_or(0);
         let tool_list = v.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
@@ -1214,7 +1279,7 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             let est_input = estimate_input_tokens(&v) + 1_000;
             // Present and a whole number: check_token_fields refused anything else.
             let top = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(0);
-            let runs = attempts(&v, &model, default_fallbacks);
+            let runs = attempts(&v, &model, default_fallbacks, beta.as_deref());
             let shape = cost_shape(&v, us_only);
             let mut planned = None;
             let held = if policy.budget_usd > 0.0 {
@@ -1241,7 +1306,6 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
             (budget_clamped, fallbacks_capped) = apply_cap(&mut v, cap);
             let top = v.get("max_tokens").and_then(|m| m.as_u64()).unwrap_or(0);
             let max_output = runs.iter().map(|a| allowance(a, top, cap)).max().unwrap_or(top);
-            let multi_pass = runs.len() > 1 || shape.compaction;
             settlement = Some(Settlement {
                 app: app.clone(),
                 sb: sb.clone(),
@@ -1253,9 +1317,8 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 est_input,
                 max_output,
                 worst_usd,
-                multi_pass,
-                fast_requested: fast,
-                us_only_requested: us_only,
+                runs,
+                shape,
                 done: false,
             });
         }
@@ -1268,8 +1331,9 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
     }
 
     // --- forward
-    let Some(api_key) = api_key_opt else {
-        return no_key(&block);
+    let api_key = match api_key {
+        Ok(k) => k,
+        Err(problem) => return no_key(&block, problem),
     };
     let mut rb = app.http.request(method.clone(), url).header("x-api-key", api_key).header("anthropic-version", version).header("content-type", "application/json");
     if let Some(b) = &beta {
@@ -1358,7 +1422,7 @@ mod tests {
         m.feed_sse(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n");
         assert!(!m.final_usage);
         m.feed_sse(b"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":42}}\n");
-        assert_eq!((m.input, m.output, m.model.as_str(), m.stop_reason.as_deref()), (100, 42, "claude-opus-5-5", Some("end_turn")));
+        assert_eq!((m.usage.input, m.usage.output, m.model.as_str(), m.stop_reason.as_deref()), (100, 42, "claude-opus-5-5", Some("end_turn")));
         assert!(m.final_usage);
     }
 
@@ -1687,7 +1751,7 @@ mod tests {
     #[test]
     fn default_fallbacks_are_budgeted_at_their_real_targets() {
         let v = json!({"model": "claude-opus-5-5", "fallbacks": "default"});
-        let runs = attempts(&v, "claude-opus-5-5", true);
+        let runs = attempts(&v, "claude-opus-5-5", true, None);
         let models: Vec<_> = runs.iter().map(|a| a.model.clone().unwrap()).collect();
         assert_eq!(models, ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-5"]);
         // 16000 output tokens on each attempt of the chain, at each target's own rate ($20, $25, $25
@@ -1698,20 +1762,37 @@ mod tests {
         let want = 16_000.0 * (20.0 + 25.0 + 25.0) / 1e6 + (16_000.0 + 32_000.0) * 5.0 / 1e6;
         assert!((est - want).abs() < 1e-9, "{est} {want}");
         // unknown chain (allowlisted unpriced model): highest rate for both attempts
-        let runs = attempts(&json!({"fallbacks": "default"}), "mystery-1", true);
+        let runs = attempts(&json!({"fallbacks": "default"}), "mystery-1", true, None);
         assert_eq!(runs.last().unwrap().model, None);
         let want = 2.0 * 16_000.0 * 50.0 / 1e6 + 16_000.0 * 10.0 / 1e6;
         assert!((plan_budget(&runs, 0, 16_000, 5.0, CostShape::default()).unwrap().0 - want).abs() < 1e-9);
-        // explicit entries carry their own max_tokens and speed
-        let v = json!({"speed": "fast", "fallbacks": [{"model": "claude-opus-4-8", "max_tokens": 100, "speed": "standard"}]});
-        let runs = attempts(&v, "claude-sonnet-5-5", false);
-        assert_eq!(runs[1], Attempt { model: Some("claude-opus-4-8".into()), max_tokens: Some(100), fast: false });
-        assert!(runs[0].fast);
+    }
+
+    #[test]
+    fn each_attempt_is_reserved_at_its_own_speed() {
+        // an entry of its own may have its own max_tokens and speed
+        let own = json!({"speed": "fast", "fallbacks": [{"model": OPUS_5_5, "max_tokens": 100, "speed": "standard"}]});
+        let run = |model: &str, max_tokens: Option<u64>, fast: bool| Attempt { model: Some(model.into()), max_tokens, fast };
+        assert_eq!(attempts(&own, OPUS_5_6, false, None), [run(OPUS_5_6, None, true), run(OPUS_5_5, Some(100), false)]);
+        // without one it is as fast as the request, if its model can be: Opus 4.8 has no fast mode
+        let same = json!({"speed": "fast", "fallbacks": [{"model": OPUS_5_5}, {"model": OPUS_4_8}]});
+        assert_eq!(attempts(&same, OPUS_5_6, false, None).iter().map(|a| a.fast).collect::<Vec<_>>(), [true, true, false]);
+        let runs = attempts(&json!({"speed": "fast"}), OPUS_5_5, true, None);
+        assert!(runs.iter().all(|a| a.fast == (a.model.as_deref() != Some(OPUS_4_8))), "{runs:?}");
+        // null means "not fast" in the newer version of this feature, and "not set" in the one before
+        let null = json!({"speed": "fast", "fallbacks": [{"model": OPUS_5_5, "speed": null}]});
+        const NEW: &str = "server-side-fallback-2026-07-01";
+        const OLD: &str = "server-side-fallback-2026-06-01";
+        for (beta, fast) in [(Some(NEW.to_string()), false), (Some(format!("effort-2025-11-24,{NEW}")), false), (Some(OLD.into()), true), (Some(format!("{NEW},{OLD}")), true), (None, true)] {
+            assert_eq!(attempts(&null, OPUS_5_6, false, beta.as_deref())[1].fast, fast, "{beta:?}");
+        }
+        // a model without a price may be anything
+        assert!(attempts(&json!({"speed": "fast"}), "mystery-1", true, None).iter().all(|a| a.fast));
     }
 
     #[test]
     fn budget_tail_lowers_max_tokens_instead_of_refusing() {
-        let runs = attempts(&json!({}), "claude-opus-5-5", false);
+        let runs = attempts(&json!({}), "claude-opus-5-5", false, None);
         // $20/MTok output, 1000-token prompt at $4/MTok = $0.004.
         let plain = CostShape::default();
         let (est, mt) = plan_budget(&runs, 1_000, 32_000, 0.20, plain).unwrap();
@@ -1733,7 +1814,7 @@ mod tests {
     fn fallback_entry_max_tokens_above_the_top_level_is_reserved() {
         // Top level 1024, but the fallback entry may write 32000 tokens on Opus 4.8 ($25/MTok).
         let v = json!({"model": "claude-opus-5-5", "max_tokens": 1024, "fallbacks": [{"model": "claude-opus-4-8", "max_tokens": 32_000}]});
-        let runs = attempts(&v, "claude-opus-5-5", false);
+        let runs = attempts(&v, "claude-opus-5-5", false, None);
         let (est, cap) = plan_budget(&runs, 0, 1024, 5.0, CostShape::default()).unwrap();
         assert!(cap >= 32_000);
         let want = 1024.0 * 20.0 / 1e6 + 32_000.0 * 25.0 / 1e6 + 1024.0 * 5.0 / 1e6;
@@ -1750,9 +1831,9 @@ mod tests {
         let mut b2 = json!({"max_tokens": 32_000, "fallbacks": [{"model": "claude-opus-4-8"}]});
         assert_eq!(apply_cap(&mut b2, 5_000), (Some(32_000), false));
         assert_eq!(b2["max_tokens"], 5_000);
-        assert_eq!(allowance(&attempts(&b2, "claude-opus-5-5", false)[1], 5_000, u64::MAX), 5_000);
+        assert_eq!(allowance(&attempts(&b2, "claude-opus-5-5", false, None)[1], 5_000, u64::MAX), 5_000);
         // What is sent is what was planned: re-planning the clamped body costs no more.
-        let runs2 = attempts(&body, "claude-opus-5-5", false);
+        let runs2 = attempts(&body, "claude-opus-5-5", false, None);
         let top2 = body["max_tokens"].as_u64().unwrap();
         assert!(request_cost(&runs2, 0, top2, u64::MAX, CostShape::default()) <= 0.30 + 1e-12);
         // Nothing to lower: apply_cap leaves the body alone.
@@ -1786,7 +1867,7 @@ mod tests {
 
     #[test]
     fn cache_writes_geo_and_compaction_raise_the_reservation() {
-        let runs = attempts(&json!({}), "claude-opus-5-5", false);
+        let runs = attempts(&json!({}), "claude-opus-5-5", false, None);
         let (input, out) = (100_000u64, 1_000u64);
         let cost = |v: &Value, us: bool| request_cost(&runs, input, out, u64::MAX, cost_shape(v, us));
         let plain = cost(&json!({"messages": []}), false);
@@ -1826,7 +1907,7 @@ mod tests {
         assert!(!meter.final_usage);
         let s = Settlement {
             app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: true, reserved: 0.0,
-            est_input: 2_000, max_output: 1_024, worst_usd: 0.90, multi_pass: true, fast_requested: false, us_only_requested: false, done: false,
+            est_input: 2_000, max_output: 1_024, worst_usd: 0.90, runs: attempts(&json!({}), OPUS_5_5, true, None), shape: CostShape::default(), done: false,
         };
         let (parts, estimated, floor) = s.charges();
         assert!(estimated);
@@ -1841,7 +1922,7 @@ mod tests {
         meter.final_usage = true;
         let s = Settlement {
             app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: false, reserved: 0.0,
-            est_input: 2_000, max_output: 1_024, worst_usd: 50.0, multi_pass: false, fast_requested: false, us_only_requested: true, done: false,
+            est_input: 2_000, max_output: 1_024, worst_usd: 50.0, runs: attempts(&json!({}), OPUS_5_5, false, None), shape: CostShape { us_only: true, ..Default::default() }, done: false,
         };
         let (parts, estimated, floor) = s.charges();
         assert!(!estimated && floor == 0.0);
@@ -1860,11 +1941,11 @@ mod tests {
         meter.feed_sse(b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":2000,\"cache_read_input_tokens\":198000,\"output_tokens\":1}}}\n");
         let reported = Tokens { input: 50, cache_write_5m: 2_000, cache_read: 198_000, output: 32_000, ..Default::default() };
         let want = pricing::cost_of("claude-opus-5-5", &reported).0;
-        let mk = |meter: Meter, multi_pass: bool| Settlement {
+        let mk = |meter: Meter| Settlement {
             app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: true, reserved: 0.0,
-            est_input: 201_000, max_output: 32_000, worst_usd: 50.0, multi_pass, fast_requested: false, us_only_requested: false, done: false,
+            est_input: 201_000, max_output: 32_000, worst_usd: 50.0, runs: attempts(&json!({}), OPUS_5_5, false, None), shape: CostShape::default(), done: false,
         };
-        let s = mk(meter, false);
+        let s = mk(meter);
         let (parts, estimated, floor) = s.charges();
         assert!(estimated && floor == 0.0, "single pass with reported prompt: no upper-bound floor");
         assert_eq!((parts[0].1.cache_read, parts[0].1.output), (198_000, 32_000));
@@ -1872,7 +1953,7 @@ mod tests {
         let spent = sb.meta.read().unwrap().usage.cost_usd;
         assert!((spent - want).abs() < 1e-9 && spent < 50.0, "{spent} vs {want}");
         // No message_start at all: the prompt is unknown, so the reserved bound is charged.
-        let mut s = mk(Meter { model: "claude-opus-5-5".into(), ..Default::default() }, false);
+        let mut s = mk(Meter { model: "claude-opus-5-5".into(), ..Default::default() });
         assert_eq!(s.charges().2, 50.0);
         s.done = true;
     }
@@ -1919,12 +2000,190 @@ mod tests {
     }
 
     #[test]
-    fn input_estimate_is_conservative_but_caps_images() {
+    fn input_estimate_is_conservative() {
         let text = "a".repeat(30_000);
         // 2.5 characters per token is the provider's own average: the estimate has to be above it
         assert!(estimate_input_tokens(&json!({"messages": [{"content": text}]})) >= 30_000 * 2 / 5);
         assert!(estimate_input_tokens(&json!({text: 1})) >= 30_000 * 2 / 5);
-        let img = json!({"type": "base64", "media_type": "image/png", "data": "A".repeat(5_000_000)});
-        assert_eq!(estimate_input_tokens(&img), 6_000);
+    }
+
+    /// What is booked for `request` when the provider answers with `events`: one whole message,
+    /// or the events of a stream.
+    fn booked(request: &Value, events: &[Value]) -> f64 {
+        use crate::approvals::testutil;
+        let app = testutil::app("gw-booked");
+        let sb = testutil::sandbox(&app, "gwbooked", Default::default());
+        let mut meter = Meter { model: request["model"].as_str().unwrap().into(), ..Default::default() };
+        if let [whole] = events {
+            meter.message(whole);
+            meter.final_usage = true;
+        } else {
+            events.iter().for_each(|e| meter.feed_sse(format!("data: {e}\n").as_bytes()));
+        }
+        let runs = attempts(request, request["model"].as_str().unwrap(), request["fallbacks"] == "default", None);
+        let mut s = Settlement {
+            app: app.clone(), sb: sb.clone(), meter, status: 200, started: Instant::now(), stream: events.len() > 1, reserved: 0.0,
+            est_input: 2_000, max_output: 1_024, worst_usd: 0.0, runs, shape: cost_shape(request, request["inference_geo"] == "us"), done: false,
+        };
+        s.settle();
+        let usd = sb.meta.read().unwrap().usage.cost_usd;
+        usd
+    }
+
+    /// One entry of `usage.iterations`.
+    fn pass(ty: &str, model: Option<&str>, input: u64, output: u64) -> Value {
+        json!({"type": ty, "model": model, "input_tokens": input, "output_tokens": output, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0})
+    }
+
+    fn whole(model: &str, speed: &str, passes: Vec<Value>) -> Vec<Value> {
+        vec![json!({"model": model, "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1, "speed": speed, "iterations": passes}})]
+    }
+
+    /// `model` and `speed` are what the first event names.
+    fn stream(model: &str, speed: &str, passes: Vec<Value>) -> Vec<Value> {
+        vec![
+            json!({"type": "message_start", "message": {"model": model, "usage": {"input_tokens": 1, "output_tokens": 1, "speed": speed}}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"input_tokens": 1, "output_tokens": 1, "iterations": passes}}),
+        ]
+    }
+
+    const OPUS_5_6: &str = "claude-opus-5-6";
+    const OPUS_5_5: &str = "claude-opus-5-5";
+    const OPUS_4_8: &str = "claude-opus-4-8";
+    const FABLE_5_2: &str = "claude-fable-5-2";
+
+    #[test]
+    fn each_attempt_is_booked_at_its_own_speed() {
+        let fast = |model: &str| json!({"model": model, "speed": "fast", "fallbacks": "default"});
+        let then_fast = json!({"model": OPUS_5_6, "fallbacks": [{"model": OPUS_5_5, "speed": "fast"}]});
+        let two = |first: &str, a: (u64, u64), second: &str, b: (u64, u64)| vec![pass("message", Some(first), a.0, a.1), pass("fallback_message", Some(second), b.0, b.1)];
+        for (what, request, events, usd) in [
+            // The answer names one speed only. Not streamed, it is that of the model that answered;
+            // Opus 4.8 has no fast mode, but the model before it ran in fast mode and is billed for it.
+            ("declined partway", fast(OPUS_5_5), whole(OPUS_4_8, "standard", two(OPUS_5_5, (100_000, 30_000), OPUS_4_8, (100_000, 2_000))), 2.55),
+            ("the same with Fable", fast(FABLE_5_2), whole(OPUS_4_8, "standard", two(FABLE_5_2, (100_000, 10_000), OPUS_4_8, (100_000, 1_000))), 2.925),
+            // In a stream it is that of the model in the first event.
+            ("declined before any output", fast(OPUS_5_5), stream(OPUS_4_8, "standard", two(OPUS_5_5, (200_000, 0), OPUS_4_8, (200_000, 1_000))), 2.625),
+            ("only the fallback model is fast", then_fast, stream(OPUS_5_6, "standard", two(OPUS_5_6, (50_000, 1_000), OPUS_5_5, (51_000, 30_000))), 1.828),
+            // Nothing says how fast a model runs that takes over later: the dearer speed counts.
+            ("a fast stream goes on", fast(OPUS_5_6), stream(OPUS_5_6, "fast", two(OPUS_5_6, (50_000, 1_000), OPUS_5_5, (51_000, 30_000))), 2.048),
+            // What the answer does say is right, also when fast mode was asked for and not given.
+            ("not fast after all", fast(OPUS_5_5), whole(OPUS_5_5, "standard", vec![pass("message", Some(OPUS_5_5), 100_000, 1_000)]), 0.42),
+            ("fast", fast(OPUS_5_5), whole("claude-opus-5-5-20261201", "fast", vec![pass("message", Some("claude-opus-5-5-20261201"), 100_000, 1_000)]), 0.84),
+        ] {
+            let got = booked(&request, &events);
+            assert!((got - usd).abs() < 1e-9, "{what}: booked ${got}, costs ${usd}");
+        }
+    }
+
+    #[test]
+    fn a_summary_is_booked_at_the_model_that_was_asked_for() {
+        // Fable 5.2 writes the summary (its entry names no model) and then declines, Opus 4.8 answers.
+        let request = json!({"model": FABLE_5_2, "fallbacks": "default"});
+        let passes = || vec![pass("compaction", None, 180_000, 3_500), pass("message", Some(FABLE_5_2), 23_000, 0), pass("fallback_message", Some(OPUS_4_8), 23_000, 1_000)];
+        let usd = (180_000.0 * 8.0 + 3_500.0 * 40.0 + 23_000.0 * 8.0 + 23_000.0 * 5.0 + 1_000.0 * 25.0) / 1e6;
+        for events in [whole(OPUS_4_8, "standard", passes()), stream(OPUS_4_8, "standard", passes()), stream(FABLE_5_2, "standard", passes())] {
+            let got = booked(&request, &events);
+            assert!((got - usd).abs() < 1e-9, "booked ${got}, costs ${usd}");
+        }
+    }
+
+    #[test]
+    fn cache_writes_without_a_lifetime_have_the_one_that_was_asked_for() {
+        let hour = json!({"model": OPUS_5_6, "cache_control": {"type": "ephemeral", "ttl": "1h"}});
+        let five = json!({"model": OPUS_5_6, "cache_control": {"type": "ephemeral"}});
+        // 100,000 tokens written, 2,000 read as they are, 1,000 written by the AI
+        let usage = |split: Option<Value>| {
+            let mut u = pass("message", Some(OPUS_5_6), 2_000, 1_000);
+            u["cache_creation_input_tokens"] = json!(100_000);
+            if let Some(s) = split {
+                u["cache_creation"] = s;
+            }
+            u
+        };
+        let split = |five: u64, hour: u64| json!({"ephemeral_5m_input_tokens": five, "ephemeral_1h_input_tokens": hour});
+        for (request, given, usd) in [
+            (&hour, Some(split(0, 100_000)), 0.828),
+            (&hour, Some(Value::Null), 0.828),
+            (&hour, None, 0.828),
+            (&hour, Some(json!({})), 0.828),
+            // what is said counts, only the rest is assumed
+            (&hour, Some(split(100_000, 0)), 0.528),
+            (&hour, Some(split(40_000, 0)), 0.708),
+            (&five, Some(Value::Null), 0.528),
+            (&five, None, 0.528),
+        ] {
+            // in the entry of a pass, and in the usage of the whole answer
+            let mut whole = json!({"model": OPUS_5_6, "usage": usage(Some(split(0, 100_000)))});
+            whole["usage"]["iterations"] = json!([usage(given.clone())]);
+            for answer in [whole, json!({"model": OPUS_5_6, "usage": usage(given.clone())})] {
+                let got = booked(request, &[answer]);
+                assert!((got - usd).abs() < 1e-9, "{given:?}: booked ${got}, costs ${usd}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_real_picture_is_counted_flat() {
+        const LEN: usize = 2_300_000;
+        let source = json!({"type": "base64", "media_type": "image/png", "data": "A".repeat(LEN)});
+        let picture = json!({"type": "image", "source": source});
+        let said = |role: &str, content: Value| json!({"messages": [{"role": role, "content": content}]});
+        for (content, pictures) in [
+            (json!([picture]), 1),
+            (json!([{"type": "tool_result", "tool_use_id": "t", "content": [picture, picture]}]), 2),
+            (json!([picture, {"type": "tool_result", "tool_use_id": "t", "content": [picture]}]), 2),
+        ] {
+            let n = estimate_input_tokens(&said("user", content));
+            assert!((pictures * 6_000..pictures * 6_000 + 500).contains(&n), "{pictures}: {n}");
+        }
+        // Anywhere else the same object is text to the provider, which reads and bills all of it.
+        let other = |media_type: &str| json!([{"type": "image", "source": {"type": "base64", "media_type": media_type, "data": "A".repeat(LEN)}}]);
+        let mut talking = picture.clone();
+        talking["title"] = json!("A".repeat(LEN));
+        let texts = [
+            ("what a tool was called with", said("assistant", json!([{"type": "tool_use", "id": "t", "name": "x", "input": source}]))),
+            ("a picture in there", said("assistant", json!([{"type": "tool_use", "id": "t", "name": "x", "input": {"content": [picture]}}]))),
+            ("a tool", json!({"messages": [], "tools": [{"name": "x", "input_schema": source}]})),
+            ("the system prompt", json!({"messages": [], "system": [picture]})),
+            ("a field nobody knows", json!({"messages": [], "odd": [picture]})),
+            ("a picture without its block", said("user", json!([source]))),
+            ("beside the picture", said("user", json!([talking]))),
+            ("a document", said("user", json!([{"type": "document", "source": source}]))),
+            ("a type the provider does not take", said("user", other("image/svg+xml"))),
+        ];
+        for (what, body) in &texts {
+            assert!(estimate_input_tokens(body) >= LEN as u64 * 2 / 5, "{what}: {}", estimate_input_tokens(body));
+        }
+        // The other way round, a small file can be a large picture, also inside a document.
+        let small = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        for block in [json!({"type": "document", "source": {"type": "content", "content": vec![small.clone(); 50]}}), json!({"type": "tool_result", "tool_use_id": "t", "content": vec![small; 50]})] {
+            assert!(estimate_input_tokens(&said("user", json!([block]))) >= 50 * 4_784, "{block}");
+        }
+        // so a $1 budget lets none of 20 such requests through, however fast they come
+        let runs = attempts(&json!({}), OPUS_5_6, false, None);
+        let mut held = HashMap::new();
+        let through = (0..20).filter(|_| hold(&mut held, "sb", 0.0, 1.0, |left| plan_budget(&runs, estimate_input_tokens(&texts[0].1), 1_024, left, CostShape::default()).map(|p| p.0)).is_ok()).count();
+        assert_eq!(through, 0);
+    }
+
+    #[test]
+    fn everything_is_counted_as_long_as_it_is_written() {
+        let input = |v: Value| json!({"messages": [{"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "x", "input": {"v": v}}]}]});
+        for (what, v) in [
+            ("numbers", json!(vec![1_234_567_890_123_456u64; 60_000])),
+            ("broken numbers", json!(vec![-1.234567890123456e-300; 60_000])),
+            ("brackets", json!(vec![json!([]); 500_000])),
+            ("names", Value::Object((0..50_000).map(|i| (format!("name {i}"), Value::Null)).collect())),
+            // six characters for each of these
+            ("signs that need an escape", json!("\u{1}".repeat(200_000))),
+        ] {
+            let body = input(v);
+            assert!(estimate_input_tokens(&body) >= body.to_string().len() as u64 * 2 / 5, "{what}: {}", estimate_input_tokens(&body));
+        }
+        // The provider describes its own tools to the model; the longest description has about 4,590 tokens.
+        let tool = json!({"type": "computer_toolset_20260801", "name": "computer"});
+        assert!(estimate_input_tokens(&json!({"messages": [], "tools": [tool]})) >= 4_590);
+        assert!(estimate_input_tokens(&json!({"messages": [{"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": tool}}]}]})) >= 4_590);
     }
 }

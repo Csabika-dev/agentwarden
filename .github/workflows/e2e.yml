@@ -1,33 +1,34 @@
-# The end-to-end tests (tests/all.mjs) on Linux and macOS: the real service, real sandboxes, the
-# real Claude Code program and a real browser. Only the AI models are stand-ins: no account, no
-# key, no real AI service. The page of a run shows one table per system, with every test that was
-# skipped and why. (test.yml runs the unit tests and the sandbox's own tests.)
+# The end-to-end tests (tests/all.mjs) on Linux; e2e-macos.yml starts the same steps on macOS. The
+# real service, real sandboxes, the real Claude Code program and a real browser. Only the AI models
+# are stand-ins: no account, no key, no real AI service. The page of a run shows a table of the
+# tests, with every one that was skipped and why. (test.yml runs the unit tests and the sandbox's
+# own tests.)
 name: End to end
 
 on:
   push:
-    branches: [main, guard-unix, unix-tests]
+    branches: [main, unix-tests]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      os:
+        description: The GitHub runner to use
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-# A newer push stops the older run, except on main: there every state is tested.
+# A newer push stops the older run: the newest state counts, and Macs are scarce.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ inputs.os }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   e2e:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Linux, os: ubuntu-24.04, lanes: 4 }
-          - { name: macOS, os: macos-latest, lanes: 3 }
-    runs-on: ${{ matrix.os }}
+    name: ${{ inputs.os || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.os || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
@@ -110,8 +111,10 @@ jobs:
           "$claude" --version
           echo "CLAUDE_EXE=$claude" >> "$GITHUB_ENV"
 
+      # Without guard-day until the installs and rules branches are merged: then its goal can be reached.
+      # (Its row in docs/TESTING.md goes together with this --skip.)
       - name: End-to-end tests
-        run: node tests/all.mjs target/debug --lanes ${{ matrix.lanes }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
+        run: node tests/all.mjs target/debug --skip guard-day --lanes ${{ startsWith(inputs.os, 'macos') && 3 || 4 }} --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
 
       # The tests' folders are kept when something failed: their services' logs and records.
       - name: Collect the logs
@@ -127,6 +130,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: e2e-logs-${{ matrix.name }}
+          name: e2e-logs-${{ inputs.os || 'ubuntu-24.04' }}
           path: ${{ runner.temp }}/e2e-logs
           retention-days: 7

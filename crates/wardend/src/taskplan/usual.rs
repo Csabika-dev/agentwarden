@@ -24,7 +24,7 @@ use warden_core::taskplan::asked::{asked, Asked, Judged};
 use warden_core::taskplan::installs::{self, Fetch, Install, Places, Step};
 
 use crate::advise::SessionView;
-use crate::guard::{norm_of, real_path, Changed};
+use crate::guard::{id_of, real_path, Changed};
 use crate::state::AppRef;
 
 /// A list of packages longer than this is not read, and no longer lock file is remembered.
@@ -53,11 +53,11 @@ fn this_command(s: &SessionView, a: &Action, look: Option<&Look>, list: bool) ->
         _ => format!("{} {}", a.tool, warden_core::guard::target_of(a)),
     };
     let cwd = a.cwd.clone().or_else(|| s.project.clone()).unwrap_or_default();
-    let mut all = vec![command.clone(), norm_of(&cwd)];
+    let mut all = vec![command.clone(), id_of(&cwd)];
     if list && crate::fsafe::plain_dir(&cwd.to_string_lossy()).is_some() {
         for p in look.map_or(&[real_path(&cwd)][..], |l| &l.dirs).iter().flat_map(|d| installs::deciding().into_iter().map(|f| d.join(f))) {
             match crate::fsafe::entry(&p) {
-                Some(crate::fsafe::Kind::File { size, mtime }) if !look.is_some_and(|l| l.same(&p)) => all.push(format!("{} {size} {mtime}", norm_of(&p))),
+                Some(crate::fsafe::Kind::File { size, mtime }) if !look.is_some_and(|l| l.same(&p)) => all.push(format!("{} {size} {mtime}", id_of(&p))),
                 _ => {}
             }
         }
@@ -70,7 +70,7 @@ struct Look {
     home: PathBuf,
     /// Whether the settings in the home folder are as they were before the session.
     at_home: OnceCell<bool>,
-    /// The project's folder, as [`norm_of`].
+    /// The project's folder, as [`id_of`].
     top: String,
     at: Places,
     /// The folders the line works in, links looked through: one inside the project can lead out of it.
@@ -101,8 +101,8 @@ impl Look {
         let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
         let decides = warden_core::guard::announced_changes(a, &cfg, &ctx).iter().any(|c| c.path.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), c.delete)));
         let dirs = at.dirs.iter().map(|d| real_path(d)).collect();
-        let look = Look { home, at_home: OnceCell::new(), top: norm_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides };
-        let own_programs = |p: &PathBuf| look.inside(&real_path(p)) && !look.changed.contains_key(&norm_of(&real_path(p)));
+        let look = Look { home, at_home: OnceCell::new(), top: id_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides };
+        let own_programs = |p: &PathBuf| look.inside(&real_path(p)) && !look.changed.contains_key(&id_of(&real_path(p)));
         (look.dirs.iter().all(|d| look.inside(d)) && look.at.runs.iter().all(own_programs)).then_some(look)
     }
 
@@ -141,7 +141,7 @@ impl Look {
     }
 
     fn inside(&self, d: &Path) -> bool {
-        let d = norm_of(d);
+        let d = id_of(d);
         d == self.top || d.starts_with(&format!("{}/", self.top.trim_end_matches('/')))
     }
 
@@ -152,7 +152,7 @@ impl Look {
 
     /// Whether what lies in a folder is the project's own, not a package's or another repository's.
     fn own(&self, d: &Path) -> bool {
-        self.inside(d) && self.up(d).filter(|x| norm_of(x) != self.top).all(|x| !x.file_name().is_some_and(|n| FOREIGN.contains(&n.to_string_lossy().to_lowercase().as_str())) && !there(&x.join(".git")))
+        self.inside(d) && self.up(d).filter(|x| id_of(x) != self.top).all(|x| !x.file_name().is_some_and(|n| FOREIGN.contains(&n.to_string_lossy().to_lowercase().as_str())) && !there(&x.join(".git")))
     }
 
     /// Whether the project has this tool in its `node_modules`.
@@ -167,17 +167,17 @@ impl Look {
 
     /// Whether a file is there as it was before the session.
     fn as_before(&self, p: &Path) -> bool {
-        !self.changed.contains_key(&norm_of(p)) && matches!(crate::fsafe::entry(p), Some(crate::fsafe::Kind::File { .. })) && crate::fsafe::touched(p).is_some_and(|t| t < self.started)
+        !self.changed.contains_key(&id_of(p)) && matches!(crate::fsafe::entry(p), Some(crate::fsafe::Kind::File { .. })) && crate::fsafe::touched(p).is_some_and(|t| t < self.started)
     }
 
     /// Whether a lock file or a setting says what it said before the session, or what an install
     /// that was allowed left there. A setting that is gone says something else than before.
     fn same(&self, p: &Path) -> bool {
         if there(p) {
-            return self.as_before(p) || self.left.get(&norm_of(p)).is_some_and(|l| print_of(p, MAX_LOCK).as_ref() == Some(&l.print));
+            return self.as_before(p) || self.left.get(&id_of(p)).is_some_and(|l| print_of(p, MAX_LOCK).as_ref() == Some(&l.print));
         }
         let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        !installs::decides(&name, true) || !self.changed.contains_key(&norm_of(p))
+        !installs::decides(&name, true) || !self.changed.contains_key(&id_of(p))
     }
 
     /// Whether nothing this session changed says where packages come from.
@@ -206,7 +206,7 @@ impl Look {
         let mut lists: Vec<PathBuf> = match own_list {
             // Those above it count when they name this one as a part of theirs, those below when it names them.
             Some(l) => {
-                let below = format!("{}/", norm_of(&d));
+                let below = format!("{}/", id_of(&d));
                 let changed = self.changed.iter().filter(|(n, _)| l == "package.json" && n.starts_with(&below) && n.ends_with("/package.json") && !n.contains("/node_modules/")).map(|(_, (p, _))| p.clone());
                 self.up(&d).map(|x| x.join(l)).chain(changed).filter(|p| there(p)).collect()
             }
@@ -238,7 +238,7 @@ impl Look {
 
     /// What a list held before the session changed it, or when the last install was done.
     fn before(&self, p: &Path) -> Option<String> {
-        let norm = norm_of(p);
+        let norm = id_of(p);
         if let Some(Left { text: Some(t), .. }) = self.left.get(&norm) {
             return Some(t.clone());
         }
@@ -306,7 +306,7 @@ pub(super) fn remember(app: &AppRef, s: &SessionView, a: &Action) {
         for p in look.up(&d).flat_map(|x| installs::deciding().into_iter().filter(|f| !installs::decides(f, true)).map(|f| x.join(f))) {
             if there(&p) && !look.as_before(&p) && now.len() < MAX_FILES {
                 if let Some(print) = print_of(&p, MAX_LOCK) {
-                    now.insert(norm_of(&p), Left { print, text: text_of(&p, MAX_LIST) });
+                    now.insert(id_of(&p), Left { print, text: text_of(&p, MAX_LIST) });
                 }
             }
         }

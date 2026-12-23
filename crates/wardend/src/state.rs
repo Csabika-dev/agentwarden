@@ -236,7 +236,7 @@ impl ApiTokens {
     /// Writes (overwrites) the token files. Each file is replaced atomically, so
     /// a client polling for it never reads an empty or partial token.
     pub fn write(&self, data: &Path) -> anyhow::Result<()> {
-        std::fs::create_dir_all(data.join("secrets"))?;
+        private_dir(&data.join("secrets"))?;
         write_atomic(&Self::api_path(data), self.user.as_bytes())?;
         write_atomic(&Self::analyzer_path(data), self.analyzer.as_bytes())?;
         write_atomic(&Self::guard_path(data), self.guard.as_bytes())?;
@@ -244,16 +244,90 @@ impl ApiTokens {
     }
 }
 
+/// Makes a folder, and those above it that are missing, for this user alone: AgentWarden's
+/// folders hold keys, copies of the person's files and what their AI tools did. On Windows
+/// they lie in the person's own folders, which other users cannot open anyway.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)
+}
+
+/// The folders AgentWarden makes in its data folder (setup.sh deletes the same ones).
+#[cfg(unix)]
+const DATA_FOLDERS: &[&str] = &[
+    "audit", "logs", "sandboxes", "snapshots", "guard", "integrations", "chain", "memory", "netwatch", "publish", "review", "anomaly", "taskplan", "decoy", "runlater", "auditcheck", "testlab", "runtime",
+    "helpers", "jobs", "update", "secrets",
+];
+
+/// The data folder, closed to the other users of this computer. A new or empty one is closed
+/// itself. One that is in use may hold more than AgentWarden's files (`--data .`), so there
+/// only the folders AgentWarden made in it are, also those an earlier version left open.
+pub fn make_data_dir(data: &Path) -> std::io::Result<()> {
+    private_dir(data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let close = |dir: &Path| {
+            // Not through a link: what it leads to is not AgentWarden's.
+            if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 != 0) {
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            }
+        };
+        if std::fs::read_dir(data)?.next().is_none() {
+            close(data);
+        }
+        DATA_FOLDERS.iter().for_each(|name| close(&data.join(name)));
+    }
+    Ok(())
+}
+
 /// Writes `bytes` to a temporary file next to `path`, then renames it over
 /// `path`. The rename is retried briefly: on Windows it fails while another
 /// process has the old file open without delete sharing (e.g. a script reading it).
+/// On Linux and macOS only this user can read the file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    replace_file(path, bytes, 0o600)
+}
+
+/// As [`write_atomic`], for a file that is not AgentWarden's own (an AI tool's settings): who
+/// may read an existing one stays as the person, or the tool, left it.
+pub fn write_atomic_as_it_was(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o777)
+    };
+    #[cfg(not(unix))]
+    let mode = 0;
+    replace_file(path, bytes, mode)
+}
+
+/// `mode`: who may do what with the new file, on Linux and macOS.
+fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
     // A name of its own for every write: two threads that shared one would put half a file in place.
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
     {
-        let mut f = std::fs::File::create(&tmp)?;
+        #[cfg(not(unix))]
+        let mut f = {
+            let _ = mode;
+            std::fs::File::create(&tmp)?
+        };
+        // Closed to others from its first moment, not only once it is written.
+        #[cfg(unix)]
+        let mut f = {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let _ = std::fs::remove_file(&tmp); // left behind by a crash, with the same process number
+            let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            f
+        };
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -278,7 +352,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 /// The returned file must be kept alive for the life of the daemon; the OS
 /// releases the lock when the process exits, even after a crash.
 pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
-    std::fs::create_dir_all(data.join("secrets"))?;
+    private_dir(&data.join("secrets"))?;
     let p = data.join("secrets").join("wardend.lock");
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
     match f.try_lock() {
@@ -541,6 +615,55 @@ mod tests {
         let t = Instant::now();
         assert!(write_atomic(&dir.join("gone").join("x.json"), b"x").is_err() && t.elapsed() < Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Other accounts on the same computer get neither the keys nor the copies of files.
+    #[cfg(unix)]
+    #[test]
+    fn other_users_cannot_open_what_agentwarden_keeps() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let base = std::env::temp_dir().join(format!("wardend-modes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // A new data folder, and the folder above it that was not there either.
+        let data = base.join("share").join("agentwarden");
+        make_data_dir(&data).unwrap();
+        assert_eq!((mode(&data), mode(data.parent().unwrap())), (0o700, 0o700));
+        // One the person made for it.
+        set(&data, 0o755);
+        make_data_dir(&data).unwrap();
+        assert_eq!(mode(&data), 0o700);
+        // One that holds more: only what is AgentWarden's in it, and nothing behind a link.
+        let theirs = data.join("my photos");
+        for d in [&theirs, &data.join("guard"), &data.join("audit")] {
+            std::fs::create_dir(d).unwrap();
+            set(d, 0o755);
+        }
+        std::os::unix::fs::symlink(&theirs, data.join("snapshots")).unwrap();
+        set(&data, 0o755);
+        make_data_dir(&data).unwrap();
+        assert_eq!([&data, &theirs, &data.join("guard"), &data.join("audit")].map(|p| mode(p)), [0o755, 0o755, 0o700, 0o700]);
+
+        // The keys, also over files that an earlier version left open.
+        ApiTokens::generate().unwrap().write(&data).unwrap();
+        let keys = [ApiTokens::api_path(&data), ApiTokens::analyzer_path(&data), ApiTokens::guard_path(&data)];
+        keys.iter().for_each(|k| set(k, 0o644));
+        ApiTokens::generate().unwrap().write(&data).unwrap();
+        assert_eq!((mode(&data.join("secrets")), keys.map(|k| mode(&k))), (0o700, [0o600; 3]));
+
+        // An AI tool's settings keep the rights they have; a new file is for this user alone.
+        let settings = base.join("settings.json");
+        write_atomic_as_it_was(&settings, b"{}").unwrap();
+        assert_eq!(mode(&settings), 0o600);
+        for m in [0o644, 0o600, 0o664, 0o444] {
+            set(&settings, m);
+            write_atomic_as_it_was(&settings, b"{ }").unwrap();
+            assert_eq!(mode(&settings), m, "{m:o}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Saved by several threads at once (every answer of the AI saves its costs): what is in
