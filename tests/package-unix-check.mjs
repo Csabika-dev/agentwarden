@@ -59,6 +59,8 @@ const env = { ...base, PATH: process.env.PATH.split(':').filter(d => d && !hasRu
 const run = (exe, a, opt = {}) => { const r = spawnSync(exe, a, { env, encoding: 'utf8', input: '', timeout: 1200000, maxBuffer: 1 << 26, ...opt }); return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}${r.error ? `\n[${r.error.code}]` : ''}` }; };
 const setup = (dir, a = [], e = env) => run(path.join(dir, 'setup.sh'), a, { cwd: work, env: e });
 const P = ['--port', String(port), '--no-browser'];
+// What setup says where no program may make a sandbox: a sentence, an administrator's command, sometimes a note in brackets.
+const FIX = /One-time fix, as administrator(?:, [^:\n]*)?:\s+([^]*?)(?=\n\(|$)/;
 
 const answers = () => fetch(`http://127.0.0.1:${port}/`).then(() => true, () => false);
 async function api(method, route, body) {
@@ -167,10 +169,13 @@ try {
   const sdk = run(process.execPath, ['--input-type=module', '-e', "const m = await import('@anthropic-ai/sdk'); console.log(typeof m.default)"], { cwd: path.join(bin, 'agent') });
   check(sdk.out.trim() === 'function', "the built-in agent's npm package is installed and loads", sdk.out);
 
-  if (!/^Sandboxes: this system can run them/m.test(first.out)) {
-    const fix = first.out.split('One-time fix, as administrator:\n')[1]?.split('\n').filter(l => l.startsWith('  ')).map(l => l.slice(2)).join('\n');
-    console.log(`     this system cannot run sandboxes yet; setup says:\n${first.out.split('\n').filter(l => l.startsWith('  ')).join('\n').replace(/^/gm, '     ')}`);
-    if (fix && sudoFix) {
+  // (Only Linux can have that switched off, so only there setup says a word about it.)
+  if (!mac && !/^Sandboxes: this system can run them/m.test(first.out)) {
+    const said = first.out.split('\n').filter(l => l.startsWith('  ')).map(l => l.slice(2)).join('\n');
+    console.log(`     this system cannot run sandboxes yet; setup says:\n${said.replace(/^/gm, '       ')}`);
+    if (sudoFix) {
+      const fix = FIX.exec(said)?.[1];
+      need(!!fix, 'setup names a one-time fix', said);
       const fixed = run('/bin/bash', ['-c', fix]);
       const again = setup(bin, ['--stop']).code === 0 && setup(bin, ['--open', '--no-browser']).code === 0;
       check(fixed.code === 0 && again, 'the one-time fix that setup prints can be run as it stands', fixed.out);
