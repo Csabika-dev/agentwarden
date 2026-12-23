@@ -3,6 +3,7 @@
 //   wardend.exe --data %TEMP%\aw-changes-data --port 7893 --agent-dir agent --no-analyzer
 //   node tests/changes-e2e.mjs --port 7893 --data %TEMP%\aw-changes-data [--work %TEMP%\aw-changes-e2e] [--keep]
 //
+// (Linux and macOS: wardend without .exe, and a symbolic link where Windows has a junction.)
 // Creates a temp project folder (text + binary files) and an "outside" folder, makes a
 // `command` sandbox with a write grant to the project, starts tests/changes-agent.js in it,
 // and checks: checkpoint event, change list, diffs, refusal while running, restore while
@@ -10,15 +11,17 @@
 // Undo everything, undoing the undo, and that nothing outside the folders was touched.
 // Destroys the sandbox and deletes the temp folders at the end (unless --keep).
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { win, SYSTEM } from './system.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => (x.startsWith('--') ? [...a, [x.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true]] : a), []));
 const port = Number(args.port || 7893);
 const data = args.data;
 if (!data) { console.error('--data <daemon data folder> is required'); process.exit(2); }
-const work = args.work || path.join(process.env.TEMP || '.', 'aw-changes-e2e');
+const work = args.work || path.join(os.tmpdir(), 'aw-changes-e2e');
 const token = fs.readFileSync(path.join(data, 'secrets', 'api.token'), 'utf8').trim();
 const base = `http://127.0.0.1:${port}`;
 const node = process.execPath;
@@ -93,12 +96,15 @@ try {
   }
   console.log('--- agent output ---\n' + agentOut + '\n--------------------');
   ok(/done; waiting/.test(agentOut), 'the agent finished its edits');
-  ok(/refused: write a file outside every grant/.test(agentOut) && !fs.existsSync(path.join(outside, 'pwned.txt')), 'Windows refused the write outside every grant');
-  ok(/refused: make a junction docs-link/.test(agentOut), 'Windows refused the agent a junction to a folder outside its grants');
-  ok(/ok: make a junction ws-link/.test(agentOut), 'the agent made a junction into its own workspace (allowed by Windows)');
-  // A junction to a folder outside every grant, as another program could make it
-  // (or a future agent trick): the Changes feature must never go through it.
-  fs.symlinkSync(outside, path.join(proj, 'docs-link'), 'junction');
+  ok(/refused: write a file outside every grant/.test(agentOut) && !fs.existsSync(path.join(outside, 'pwned.txt')), `${SYSTEM} refused the write outside every grant`);
+  ok(/ok: make a junction ws-link/.test(agentOut), `the agent made a junction into its own workspace (allowed by ${SYSTEM})`);
+  ok(/refused: write a file through docs-link/.test(agentOut), 'the agent could write nothing through a link to a folder outside its grants');
+  // A junction to a folder outside every grant: the Changes feature must never go through it.
+  // Windows refuses the agent one, so this script makes it, as another program could.
+  if (win) {
+    ok(/refused: make a junction docs-link/.test(agentOut), 'Windows refused the agent a junction to a folder outside its grants');
+    fs.symlinkSync(outside, path.join(proj, 'docs-link'), 'junction');
+  } else ok(fs.lstatSync(path.join(proj, 'docs-link')).isSymbolicLink(), 'the agent left a link to a folder outside its grants');
   const list = (await api('GET', S('/changes'))).json;
 
   const evs = (await api('GET', `/api/events?${new URLSearchParams({ sandbox: sb, category: 'changes' })}`)).json;

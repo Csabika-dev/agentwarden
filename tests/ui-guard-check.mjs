@@ -1,5 +1,6 @@
-// Looks at the Protection page in headless Microsoft Edge against tests/ui-mock.mjs: every
-// state at 1280, 900 and 390 pixels, light and dark, plus clicks and keyboard-only use.
+// Looks at the Protection page in headless Microsoft Edge (Chrome on Linux and macOS) against
+// tests/ui-mock.mjs: every state at 1280, 900 and 390 pixels, light and dark, plus clicks and
+// keyboard-only use.
 // Writes screenshots to <out> and prints PASS / FAIL lines. No window is shown.
 //
 //   node tests/ui-guard-check.mjs --port 7895 --out <folder> [--shots 0] [--quick]
@@ -8,13 +9,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { EDGE, NO_BROWSER } from '../demo/cdp.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg('port', 7895)), DEBUG = Number(arg('debug-port', 9395));
 const OUT = path.resolve(arg('out', 'ui-guard-check'));
 const SHOTS = arg('shots', '1') !== '0';
 const QUICK = process.argv.includes('--quick');
-const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
+if (!EDGE) { console.error(NO_BROWSER); process.exit(2); }
 const BASE = `http://127.0.0.1:${PORT}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(OUT, { recursive: true });
@@ -39,7 +41,7 @@ for (let i = 0; i < 60 && !wsUrl; i++) {
   await sleep(300);
   try { wsUrl = (await (await fetch(`http://127.0.0.1:${DEBUG}/json/list`)).json()).find(t => t.type === 'page')?.webSocketDebuggerUrl; } catch { /* not up yet */ }
 }
-if (!wsUrl) throw new Error('Edge did not start');
+if (!wsUrl) throw new Error('the browser did not start');
 const ws = new WebSocket(wsUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let nextId = 1;

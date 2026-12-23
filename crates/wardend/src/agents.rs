@@ -1008,7 +1008,7 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         }
     }
     if cmdline.chars().count() >= CMDLINE_MAX {
-        bail!("the agent's command line is too long for Windows ({} characters); remove some MCP servers or shorten the command", cmdline.chars().count());
+        bail!("the agent's command line is too long{} ({} characters); remove some MCP servers or shorten the command", if cfg!(windows) { " for Windows" } else { "" }, cmdline.chars().count());
     }
     // Last, after every check that can fail, so a failed start leaves no drive behind
     // (sandbox::start removes it if the launch itself fails).
