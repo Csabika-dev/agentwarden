@@ -181,8 +181,15 @@ try {
   check(/"permissionDecision":"ask"/.test(g.said), 'Guard mode: the hook program finds it, and it asks before a key is read', g);
   const box = await sandbox();
   check(/hello\n/.test(box) && /it could not read the file/.test(box), 'an agent runs in a sandbox and cannot read the person\'s file', box);
-  if (mac) note(`the log: ${run('ls', ['-l', path.join(data, 'wardend-login.log')]).out}`);
-  else note(`lines in the system's journal with the link that signs in: ${run('sudo', ['journalctl', '--no-pager', '-q', `_UID=${uid}`]).out.split('\n').filter(l => /auth\?t=/.test(l)).length}`);
+  if (mac) check(/^Dashboard: /m.test(read(path.join(data, 'wardend-login.log')) ?? '') && !/auth\?/.test(read(path.join(data, 'wardend-login.log'))), 'its log does not hold the link that signs in', run('ls', ['-l', path.join(data, 'wardend-login.log')]).out);
+  else {
+    // Somebody else on this computer who may read logs (the group adm, as Ubuntu's first user is in it).
+    run('sudo', ['useradd', '-m', '-G', 'adm', 'awother']);
+    const theirs = run('sudo', ['-u', 'awother', 'journalctl', '--no-pager', '-q', '-o', 'cat', `_UID=${uid}`]).out;
+    const link = theirs.match(/http:\S+auth\?t=[0-9a-f]+/g)?.at(-1);
+    const answer = link && run('sudo', ['-u', 'awother', 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}, cookie: %{header_json}', link]).out;
+    check(/AgentWarden daemon listening/.test(theirs) && !link, "another user who may read the system's journal finds no link there that signs in", link ? `it is there, and it signs that user in: ${/303/.test(answer) && /warden_session=/.test(answer)}` : 'that user cannot read the journal here');
+  }
 
   // ---- a second setup
   const again = setup(dir, '--no-browser', '--autostart');

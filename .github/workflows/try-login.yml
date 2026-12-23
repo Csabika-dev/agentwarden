@@ -3,22 +3,28 @@ name: Try login
 on:
   push:
     branches: [unix-tests]
+  workflow_dispatch:
+    inputs:
+      from:
+        description: The run of packages.yml whose downloads are tried
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: try-login
+  group: try-login-${{ inputs.from }}
   cancel-in-progress: true
 jobs:
   login:
-    name: ${{ matrix.os }}
+    name: login, ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, from: 51434326789, name: linux-x64 }
-          - { os: ubuntu-22.04, from: 51434326789, name: linux-x64 }
-          - { os: macos-15-intel, from: 51402834862, name: macos-x64 }
+          - { os: ubuntu-24.04, name: linux-x64 }
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: macos-15-intel, name: macos-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -26,8 +32,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      # The finished package of an earlier run, with this branch's setup.sh: nothing has to be built.
+      # The finished package of another run, with this branch's setup.sh: nothing has to be built.
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ matrix.from }} --repo "$GITHUB_REPOSITORY" -n ${{ matrix.name }} -D "$RUNNER_TEMP/p"
+          FROM: ${{ inputs.from || '51434326789' }}
+        run: gh run download "$FROM" --repo "$GITHUB_REPOSITORY" -n ${{ matrix.name }} -D "$RUNNER_TEMP/p"
       - run: node tests/login-check.mjs "$RUNNER_TEMP"/p/*.tar.gz --throwaway --setup setup.sh
+  unit:
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15-intel]
+    uses: ./.github/workflows/test.yml
+    with:
+      os: ${{ matrix.os }}
