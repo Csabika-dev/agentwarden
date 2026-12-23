@@ -80,6 +80,11 @@ try {
   ok(cr.status === 200, 'create a command sandbox with a write grant', cr.text);
   sb = cr.json.id;
   const S = p => `/api/sandboxes/${sb}${p}`;
+  // Stopping answers at once, the programs are gone a moment later: until then Undo says the agent runs.
+  const stop = async () => {
+    await api('POST', S('/terminate'), { reason: 'e2e' });
+    for (let i = 0; i < 100 && (await api('GET', S(''))).json.status !== 'exited'; i++) await sleep(100);
+  };
   const none = await api('GET', S('/changes'));
   ok(none.status === 200 && none.json.checkpoint === null, 'before the first run there is no checkpoint', none.json);
   const st = await api('POST', S('/start'), {});
@@ -200,7 +205,7 @@ try {
   const st2 = await api('POST', S('/start'), {});
   ok(st2.status === 200, 'start a second run', st2.text);
   await sleep(4000);
-  await api('POST', S('/terminate'), { reason: 'e2e' });
+  await stop();
   const l2 = (await api('GET', S('/changes'))).json;
   ok(l2.checkpoints.filter(c => c.reason === 'run').length === 2 && l2.checkpoint.id === l2.checkpoints.filter(c => c.reason === 'run').pop().id, 'a new checkpoint for the new run is the default comparison');
   const u5 = await api('POST', S('/changes/undo'), {});
@@ -217,7 +222,7 @@ try {
     const term = (await api('GET', `/api/events?${new URLSearchParams({ sandbox: sb, category: 'terminal', limit: '20' })}`)).json || [];
     out3 = term.slice().reverse().map(e => (e.details && e.details.line) || '').join('\n');
   }
-  await api('POST', S('/terminate'), { reason: 'e2e' });
+  await stop();
   await sleep(1000);
   const wiped = /ok: delete the whole project folder/.test(out3);
   console.log(`      the agent ${wiped ? 'could' : 'could NOT'} delete the granted folder itself; project folder there now: ${fs.existsSync(proj)}`);
