@@ -126,47 +126,57 @@ fn within(p: &str, dir: &str) -> bool {
     inside(&meant(p), &meant(dir))
 }
 
-/// Whether a shell pattern (`*`, `?`, `[..]`) matches a name.
+/// How many signs are compared for one name before it counts as a match. (The name of a file has
+/// at most 255 characters, and is done long before that.)
+const MAX_COMPARED: usize = 300_000;
+
+/// Whether a shell pattern (`*`, `?`, `[..]`) matches a name. One that takes too long to compare
+/// does: better one file too many in a question than one that is missing.
 pub(crate) fn glob(pattern: &str, name: &str) -> bool {
-    let (p, n) = (pattern.as_bytes(), name.as_bytes());
+    let (mut p, mut n) = (pattern, name);
     // Where a star was, and how far into the name it reaches: only the last one is tried
     // again, so many of them take no longer.
-    let (mut i, mut k, mut star) = (0, 0, None);
-    if p.len() > 64 && n.len() > 64 {
-        return false;
-    }
-    loop {
-        if p.get(i) == Some(&b'*') {
-            star = Some((i + 1, k));
-            i += 1;
+    let mut star: Option<(&str, &str)> = None;
+    let mut left = MAX_COMPARED;
+    while left > 0 {
+        left -= 1;
+        if let Some(rest) = p.strip_prefix('*') {
+            (star, p) = (Some((rest, n)), rest);
             continue;
         }
-        if k == n.len() {
-            return i == p.len();
-        }
-        let step = match p.get(i) {
-            Some(b'?') => Some(1),
-            Some(b'[') if class(&p[i..]).is_some() => class(&p[i..]).filter(|(_, set)| in_class(set, n[k])).map(|(len, _)| len),
-            Some(c) if *c == n[k] => Some(1),
+        let Some(c) = n.chars().next() else { return p.is_empty() };
+        let step = match p.chars().next() {
+            // One character, however many bytes it has: `caf?` takes `café`.
+            Some('?') => Some(1),
+            Some('[') => {
+                let set = class(p);
+                left = left.saturating_sub(set.map_or(p.len(), |(len, _)| len));
+                match set {
+                    Some((len, set)) => in_class(set, c).then_some(len),
+                    None => (c == '[').then_some(1),
+                }
+            }
+            Some(x) if x == c => Some(x.len_utf8()),
             _ => None,
         };
         match (step, star) {
-            (Some(s), _) => (i, k) = (i + s, k + 1),
+            (Some(len), _) => (p, n) = (&p[len..], &n[c.len_utf8()..]),
             (None, Some((after, from))) => {
-                star = Some((after, from + 1));
-                (i, k) = (after, from + 1);
+                let from = &from[from.chars().next().map_or(0, char::len_utf8)..];
+                (star, p, n) = (Some((after, from)), after, from);
             }
             (None, None) => return false,
         }
     }
+    true
 }
 
 /// `[[:alpha:]]` and its like as `?`: a colon would end the name of a file on Windows.
 fn without_named_classes(s: &str) -> String {
     let (mut out, mut rest) = (String::new(), s);
     while let Some(at) = rest.find('[') {
-        let Some((len, set)) = class(&rest.as_bytes()[at..]) else { break };
-        let named = set.windows(2).any(|w| w == b"[:");
+        let Some((len, set)) = class(&rest[at..]) else { break };
+        let named = set.contains("[:");
         out.push_str(if named { &rest[..at] } else { &rest[..at + len] });
         if named {
             out.push('?');
@@ -177,13 +187,14 @@ fn without_named_classes(s: &str) -> String {
 }
 
 /// The `[..]` a pattern starts with: how long it is, and what is in it.
-fn class(p: &[u8]) -> Option<(usize, &[u8])> {
+fn class(pattern: &str) -> Option<(usize, &str)> {
+    let p = pattern.as_bytes();
     let first = if matches!(p.get(1), Some(b'!' | b'^')) { 2 } else { 1 };
     let mut i = first;
     loop {
         i += match *p.get(i)? {
             // A bracket right at the start stands for itself: `[]a]`, `[!]a]`.
-            b']' if i > first => return Some((i + 1, &p[1..i])),
+            b']' if i > first => return Some((i + 1, &pattern[1..i])),
             // `[[:alpha:]]`: the bracket inside does not end it. (No such name is long.)
             b'[' if matches!(p.get(i + 1), Some(b':' | b'.' | b'=')) => p[i + 2..p.len().min(i + 20)].windows(2).position(|w| w == [p[i + 1], b']']).map_or(1, |n| n + 4),
             _ => 1,
@@ -192,24 +203,25 @@ fn class(p: &[u8]) -> Option<(usize, &[u8])> {
 }
 
 /// Whether `[abc]`, `[a-z]` or `[!a]` takes a character.
-fn in_class(set: &[u8], c: u8) -> bool {
+fn in_class(set: &str, c: char) -> bool {
     // `[[:alpha:]]` and its like are not worth a list of their own: any character.
-    if set.windows(2).any(|w| w[0] == b'[' && matches!(w[1], b':' | b'.' | b'=')) {
+    if ["[:", "[.", "[="].iter().any(|named| set.contains(named)) {
         return true;
     }
-    let (not, mut set) = match set {
-        [b'!' | b'^', rest @ ..] => (true, rest),
-        _ => (false, set),
-    };
-    while let Some((from, rest)) = set.split_first() {
-        let (to, rest) = match rest {
-            [b'-', to, rest @ ..] => (to, rest),
-            _ => (from, rest),
+    let (not, set) = set.strip_prefix(['!', '^']).map_or((false, set), |rest| (true, rest));
+    let mut set = set.chars();
+    while let Some(from) = set.next() {
+        let mut ahead = set.clone();
+        let to = match (ahead.next(), ahead.next()) {
+            (Some('-'), Some(to)) => {
+                set = ahead;
+                to
+            }
+            _ => from,
         };
-        if (*from..=*to).contains(&c) {
+        if (from..=to).contains(&c) {
             return !not;
         }
-        set = rest;
     }
     not
 }
@@ -225,20 +237,22 @@ fn public_certificates(pp: &str, name: &str) -> bool {
 
 /// Whether a pattern takes names with this ending, whatever comes before it (`*.pe?` and `.pem`).
 fn takes_ending(pattern: &str, ending: &str) -> bool {
-    let (mut p, mut e) = (pattern.as_bytes(), ending.as_bytes());
-    while let Some((c, before)) = e.split_last() {
-        p = match p.split_last() {
-            Some((b'*', _)) => return true,
-            Some((b'?', rest)) => rest,
+    let mut p = pattern;
+    for c in ending.chars().rev() {
+        p = match p.chars().next_back() {
+            Some('*') => return true,
+            Some('?') => &p[..p.len() - 1],
             // The `[..]` that ends here.
-            Some((b']', _)) => match (p.len().saturating_sub(64)..p.len()).filter(|at| p[*at] == b'[').find_map(|at| class(&p[at..]).filter(|(len, _)| at + len == p.len()).map(|(_, set)| (at, set))) {
-                Some((at, set)) if in_class(set, *c) => &p[..at],
-                _ => return false,
-            },
-            Some((x, rest)) if x == c => rest,
+            Some(']') => {
+                let mut starts = (p.len().saturating_sub(64)..p.len()).filter(|at| p.as_bytes()[*at] == b'[');
+                match starts.find_map(|at| class(&p[at..]).filter(|(len, _)| at + len == p.len()).map(|(_, set)| (at, set))) {
+                    Some((at, set)) if in_class(set, c) => &p[..at],
+                    _ => return false,
+                }
+            }
+            Some(x) if x == c => &p[..p.len() - x.len_utf8()],
             _ => return false,
         };
-        e = before;
     }
     true
 }

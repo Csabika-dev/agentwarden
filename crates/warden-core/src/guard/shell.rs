@@ -2257,6 +2257,8 @@ impl Look<'_> {
         if self.found.tried > MAX_HITS && self.found.hits.iter().any(|f| f.category == category && as_grave(f)) {
             return;
         }
+        // (A name or an address of the command can stand in the sentence, too.)
+        let what = super::hide_secrets(&what);
         let target = clip(&super::hide_secrets(target), 140);
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
