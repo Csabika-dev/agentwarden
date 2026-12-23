@@ -9,7 +9,8 @@ fn judged(command: &str) -> Assessment {
 
 #[test]
 fn a_word_with_lists_becomes_the_words_bash_makes_of_it() {
-    let words = |w: &str| braces(w, w.find('{'), &mut Room::default());
+    let made = |w: &str, quoted: &[(usize, usize)], sh: Sh| braces(w, quoted, sh, &mut Room::default());
+    let words = |w: &str| made(w, &[], Sh::Bash);
     let cases: &[(&str, &[&str])] = &[
         ("a{,.bak}", &["a", "a.bak"]),
         ("a/{b,c}/d", &["a/b/d", "a/c/d"]),
@@ -24,15 +25,28 @@ fn a_word_with_lists_becomes_the_words_bash_makes_of_it() {
         ("a}{b,c}", &["a}b", "a}c"]),
         ("a${x}{b,c}", &["a${x}b", "a${x}c"]),
         ("{a,${x,y}}", &["a", "${x,y}"]),
+        ("$x/{b,c}", &["$x/b", "$x/c"]),
+        ("${x}/{b,c}", &["${x}/b", "${x}/c"]),
+        ("me@{b,c}", &["me@b", "me@c"]),
         ("{}", &["{}"]),
         ("a", &["a"]),
     ];
     for (word, made) in cases {
         assert_eq!(words(word), *made, "{word}");
     }
-    // Quotes in front: the first `{` that can open a list is a later one, or there is none.
-    assert_eq!(braces("{a,b}{c,d}", Some(5), &mut Room::default()), ["{a,b}c", "{a,b}d"]);
-    assert_eq!(braces("{a,b}", None, &mut Room::default()), ["{a,b}"]);
+    // What stood in quotes is only text, in front of a list, behind one and in one.
+    let quoted = |w: &str, parts: &[(usize, usize)]| made(w, parts, Sh::Bash);
+    assert_eq!(quoted("{a,b}{c,d}", &[(0, 5)]), ["{a,b}c", "{a,b}d"]);
+    assert_eq!(quoted("{a,b}{c,d}", &[(5, 10)]), ["a{c,d}", "b{c,d}"]);
+    assert_eq!(quoted("{a,b}", &[(0, 5)]), ["{a,b}"]);
+    assert_eq!(quoted("{a,b,c}", &[(1, 4)]), ["a,b", "c"]);
+    assert_eq!(quoted("{x,{y,z}}", &[(3, 8)]), ["x", "{y,z}"]);
+    assert_eq!(quoted("{\u{e9},b}", &[(1, 3)]), ["\u{e9}", "b"]);
+    // A part can end behind the word's end, or in the middle of a letter: nothing falls over.
+    assert_eq!(quoted("a{b,c}", &[(0, 1), (5, 40)]), ["a{b,c}"]);
+    assert_eq!(quoted("a\u{e9}{b,c}", &[(0, 2), (30, 40)]), ["a\u{e9}b", "a\u{e9}c"]);
+    // PowerShell's table is no list.
+    assert_eq!(made("[ordered]@{a,b}", &[], Sh::Ps), ["[ordered]@{a,b}"]);
 }
 
 #[test]

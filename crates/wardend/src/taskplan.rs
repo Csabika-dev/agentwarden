@@ -296,11 +296,6 @@ pub fn folder_access(task: &str, chosen: warden_core::platform::Access) -> warde
 
 struct PlanAdviser;
 
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
 fn short(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
@@ -477,8 +472,7 @@ impl Adviser for PlanAdviser {
         if named.is_empty() {
             reason.push_str("Steps like this are never part of a task's plan, so AgentWarden asks first.");
         } else {
-            let verb = if named.len() == 1 { "is" } else { "are" };
-            reason.push_str(&format!("{} {verb} not part of what you asked for in this task{}.", capital(&named.join(" and ")), plan.kind_note()));
+            reason.push_str(&plan.not_asked_for(&named));
             if in_plans.iter().any(|c| plan.proposes(*c)) {
                 reason.push_str(" The local AI thinks this task may need it; you decide.");
             }

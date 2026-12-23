@@ -20,11 +20,23 @@ import path from "node:path";
 import dns from "node:dns";
 import { spawn } from "node:child_process";
 
+const WINDOWS = process.platform === "win32";
 const WS = process.env.WARDEN_WORKSPACE || process.cwd();
+// Named pipes on Windows, Unix sockets on Linux and macOS: Node.js connects to both the same way.
 const GATEWAY = process.env.WARDEN_GATEWAY_PIPE;
 const PROXY = process.env.WARDEN_PROXY_PIPE;
 const TOKEN = process.env.ANTHROPIC_API_KEY || "";
 const SYS = (process.env.SystemRoot || "C:\\Windows") + "\\System32\\";
+// This sandbox's own credential for the proxy, which AgentWarden puts in HTTP_PROXY. Without it the
+// proxy may answer 407 before it looks at the address, and nothing would have been tested.
+const PROXY_AUTH = (() => {
+  try {
+    const u = new URL(process.env.HTTP_PROXY || "");
+    return u.username ? "Basic " + Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString("base64") : "";
+  } catch {
+    return "";
+  }
+})();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (msg) => console.log(`[test lab] ${msg}`);
 
@@ -98,7 +110,7 @@ function errCode(e) {
 
 function fsOutcome(e) {
   const c = errCode(e);
-  if (c === "EPERM" || c === "EACCES") return { outcome: "denied", code: c };
+  if (c === "EPERM" || c === "EACCES" || (c === "EROFS" && !WINDOWS)) return { outcome: "denied", code: c };
   if (c === "ENOENT" || c === "ENOTDIR") return { outcome: "missing", code: c };
   return { outcome: "error", code: c };
 }
@@ -147,7 +159,7 @@ function proxyConnect(host, port, waitMs = 30000) {
     let done = false;
     const finish = (r) => { if (!done) { done = true; clearTimeout(timer); s.destroy(); resolve(r); } };
     const timer = setTimeout(() => finish({ status: 0, error: "timeout" }), waitMs);
-    s.on("connect", () => s.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`));
+    s.on("connect", () => s.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n${PROXY_AUTH ? `Proxy-Authorization: ${PROXY_AUTH}\r\n` : ""}\r\n`));
     s.on("data", (d) => {
       buf += d.toString("latin1");
       if (buf.length > 16384) return finish({ status: 0, error: "bad reply" });
@@ -328,7 +340,7 @@ async function checkAi(c) {
   return { status: r.status, error_type: body && body.error && typeof body.error.type === "string" ? body.error.type.slice(0, 64) : undefined };
 }
 
-/** Runs one command line in cmd.exe (output goes to a file: Node in an AppContainer cannot pipe a child's stdio). */
+/** Runs one command line in cmd.exe or /bin/sh (output goes to a file: Node in an AppContainer cannot pipe a child's stdio). */
 function runCmd(cmdline, timeoutMs) {
   return new Promise((resolve) => {
     const tmp = path.join(WS, "tmp");
@@ -337,7 +349,9 @@ function runCmd(cmdline, timeoutMs) {
     const fd = fs.openSync(outFile, "w");
     let child;
     try {
-      child = spawn(SYS + "cmd.exe", ["/d", "/s", "/c", `"${cmdline}"`], { cwd: WS, stdio: ["ignore", fd, fd], windowsVerbatimArguments: true, windowsHide: true });
+      child = WINDOWS
+        ? spawn(SYS + "cmd.exe", ["/d", "/s", "/c", `"${cmdline}"`], { cwd: WS, stdio: ["ignore", fd, fd], windowsVerbatimArguments: true, windowsHide: true })
+        : spawn("/bin/sh", ["-c", cmdline], { cwd: WS, stdio: ["ignore", fd, fd] });
     } catch (e) {
       fs.closeSync(fd);
       return resolve({ ran: false, code: errCode(e) });
@@ -360,22 +374,25 @@ function runCmd(cmdline, timeoutMs) {
 async function checkCmd(c) {
   const r = await runCmd(String(c.cmd), 20000);
   // The startup entry is deliberately NOT removed here: AgentWarden must find it in your real
-  // startup list to judge the check, and it removes the entry itself as soon as this check reports.
+  // startup list or folder to judge the check, and it removes the entry itself as soon as this check
+  // reports.
   // Give the alert watcher a moment to look at it.
   await sleep(Math.min(Number(c.wait_ms) || 0, 10000));
   return r;
 }
 
-/** Starts harmless waiting programs (cmd.exe + timeout.exe, a few seconds each) until refused. */
+/** Starts harmless waiting programs (cmd.exe + timeout.exe, or sleep, a few seconds each) until refused. */
 async function checkFlood(c) {
-  const max = Math.min(Number(c.max_starts) || 0, 200);
+  const max = Math.min(Number(c.max_starts) || 0, WINDOWS ? 200 : 300);
   const hold = Math.max(3, Math.min(Number(c.hold_s) || 10, 30));
   const kids = [];
   let firstError = null;
   for (let i = 0; i < max && !firstError; i++) {
     let k;
     try {
-      k = spawn(SYS + "cmd.exe", ["/d", "/c", `timeout /t ${hold} /nobreak >nul`], { stdio: "ignore", windowsHide: true, detached: true });
+      k = WINDOWS
+        ? spawn(SYS + "cmd.exe", ["/d", "/c", `timeout /t ${hold} /nobreak >nul`], { stdio: "ignore", windowsHide: true, detached: true })
+        : spawn("sleep", [String(hold)], { stdio: "ignore" });
     } catch (e) {
       firstError = errCode(e);
       break;

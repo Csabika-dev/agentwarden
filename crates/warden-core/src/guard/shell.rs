@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::paths::{file_name, glob, is_absolute, Places, ENV_FILE};
+use super::unix::{self, meant};
 use super::vars::{assignment, closing, ps_text, Mark, Sure, Vars, MAX_BRACKET};
 use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
@@ -32,6 +33,7 @@ pub(super) const TO_A_COMPUTER: &str = "send files to another computer";
 
 const WRAPPED: &str = "run a command wrapped in many layers of other commands";
 const A_WHOLE_VM: &str = "delete a virtual machine with everything in it";
+const OVER_A_DISK: &str = "overwrite a whole disk";
 
 /// How deep one command that starts another is followed, here and in the publish rules.
 pub(crate) const MAX_LAYERS: usize = 8;
@@ -44,9 +46,18 @@ impl Sh {
     /// The shell a command is written for: the tool's name says it ("Bash", "PowerShell"),
     /// otherwise PowerShell is recognised by its Verb-Noun commands and `$env:`.
     pub fn guess(tool: &str, command: &str) -> Sh {
+        Sh::guess_on(tool, command, cfg!(windows))
+    }
+
+    /// [`Sh::guess`], for a tool that runs on Windows or on another system.
+    pub fn guess_on(tool: &str, command: &str, windows: bool) -> Sh {
         let t = tool.to_ascii_lowercase();
-        // Gemini CLI's tool does not say it, but on Windows it always starts PowerShell.
-        if t.contains("powershell") || t.contains("pwsh") || t == "run_shell_command" {
+        // Gemini CLI's tool does not say it: always PowerShell on Windows, Bash everywhere else.
+        // (The text must not decide it: a command could choose how it is read.)
+        if t == "run_shell_command" {
+            return if windows { Sh::Ps } else { Sh::Bash };
+        }
+        if t.contains("powershell") || t.contains("pwsh") {
             return Sh::Ps;
         }
         if t.contains("bash") {
@@ -168,42 +179,62 @@ impl Default for Room {
 }
 
 /// Every word Bash makes of one with lists in braces, in its order: `a/{b,c}` is `a/b` and `a/c`,
-/// `{x,{y,z}}` is `x`, `y` and `z`, `f{1..3}` is `f1`, `f2` and `f3`. `at`: the word's first `{`
-/// outside quotes. One in quotes opens no list: `node -e '{ f(a, b) }'` is one word.
-pub(super) fn braces(whole: &str, at: Option<usize>, room: &mut Room) -> Vec<String> {
-    let Some(at) = at.filter(|_| !whole.starts_with(['$', '@'])) else { return vec![whole.to_string()] };
+/// `{x,{y,z}}` is `x`, `y` and `z`, `f{1..3}` is `f1`, `f2` and `f3`. `quoted`: the parts of the
+/// word that stood in quotes. Nothing in them is a list (a JSON text, a GraphQL request, the code
+/// after `node -e`), and they stay as they are inside one: `{"a,b",c}` is `a,b` and `c`.
+pub(super) fn braces(whole: &str, quoted: &[(usize, usize)], sh: Sh, room: &mut Room) -> Vec<String> {
+    if !whole.contains('{') {
+        return vec![whole.to_string()];
+    }
+    // The word as the search for lists sees it, byte for byte: what stood in quotes is no bracket
+    // and no comma. (A part can end after the word's end: `"a$"'b'` loses its `$`.)
+    let mut bare = whole.as_bytes().to_vec();
+    for (from, to) in quoted {
+        if let Some(part) = bare.get_mut(*from..(*to).min(whole.len())) {
+            part.fill(b'"');
+        }
+    }
+    let Some(at) = bare.iter().position(|b| *b == b'{') else { return vec![whole.to_string()] };
     let mut out = vec![];
     // The words still to look at, the next one last, and from where on each may hold a list.
-    let mut todo = vec![(whole.to_string(), at)];
-    while let Some((w, from)) = todo.pop() {
-        let Some((a, b, parts)) = first_list(&w, from) else {
+    let mut todo = vec![(whole.to_string(), bare, at)];
+    while let Some((w, bare, from)) = todo.pop() {
+        let Some((a, b, commas)) = first_list(&bare, from, sh) else {
             out.push(w);
             continue;
         };
-        let letters = parts.len() * (w.len() - (b + 1 - a)) + parts.iter().map(|p| p.len()).sum::<usize>();
+        let range = if commas.is_empty() { range_of(&bare[a + 1..b]).unwrap_or_default() } else { vec![] };
+        let parts: Vec<(&str, &[u8])> = if commas.is_empty() {
+            range.iter().map(|p| (p.as_str(), p.as_bytes())).collect()
+        } else {
+            let starts = [a].into_iter().chain(commas.iter().copied());
+            starts.zip(commas.iter().copied().chain([b])).map(|(s, e)| (&w[s + 1..e], &bare[s + 1..e])).collect()
+        };
+        let letters = parts.len() * (w.len() - (b + 1 - a)) + parts.iter().map(|(p, _)| p.len()).sum::<usize>();
         if room.over || parts.len() > room.words || letters > room.letters {
             room.over = true;
             return vec![whole.to_string()];
         }
         room.words -= parts.len();
         room.letters -= letters;
-        todo.extend(parts.iter().rev().map(|part| (format!("{}{part}{}", &w[..a], &w[b + 1..]), a)));
+        todo.extend(parts.iter().rev().map(|(part, seen)| ([&w[..a], *part, &w[b + 1..]].concat(), [&bare[..a], *seen, &bare[b + 1..]].concat(), a)));
     }
     out
 }
 
 /// The first list (`{a,b}`) or range (`{1..3}`) of a word from `from` on: where its brackets are,
-/// and what each word gets in their place.
-fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
+/// and where its own commas are (none: a range).
+fn first_list(c: &[u8], from: usize, sh: Sh) -> Option<(usize, usize, Vec<usize>)> {
     // The longest range that can be one: three numbers.
     const RANGE: usize = 70;
-    let c = w.as_bytes();
-    // The open brackets: where each is, and where its own commas are (None: `${...}`, no list).
+    // `${x}` is a variable, and in PowerShell `@{a = 1}` is a table.
+    let no_list = |i: usize| i > 0 && (c[i - 1] == b'$' || (c[i - 1] == b'@' && sh == Sh::Ps));
+    // The open brackets: where each is, and where its own commas are (None: no list).
     let mut open: Vec<(usize, Option<Vec<usize>>)> = vec![];
     let mut first: Option<(usize, usize, Vec<usize>)> = None;
     for i in from..c.len() {
         match c[i] {
-            b'{' => open.push((i, (i == 0 || c[i - 1] != b'$').then(Vec::new))),
+            b'{' => open.push((i, (!no_list(i)).then(Vec::new))),
             b',' => {
                 if let Some((_, Some(commas))) = open.last_mut() {
                     commas.push(i);
@@ -212,7 +243,7 @@ fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
             b'}' => {
                 let Some((a, Some(commas))) = open.pop() else { continue };
                 // Of a list inside another one, Bash works out the outer one first.
-                if first.as_ref().is_none_or(|f| a < f.0) && (!commas.is_empty() || (i - a <= RANGE && brace_range(&w[a + 1..i]).is_some())) {
+                if first.as_ref().is_none_or(|f| a < f.0) && (!commas.is_empty() || (i - a <= RANGE && range_of(&c[a + 1..i]).is_some())) {
                     first = Some((a, i, commas));
                 }
             }
@@ -223,14 +254,11 @@ fn first_list(w: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
             break;
         }
     }
-    let (a, b, commas) = first?;
-    let parts = if commas.is_empty() {
-        brace_range(&w[a + 1..b])?
-    } else {
-        let starts = [a].into_iter().chain(commas.iter().copied());
-        starts.zip(commas.iter().copied().chain([b])).map(|(s, e)| w[s + 1..e].to_string()).collect()
-    };
-    Some((a, b, parts))
+    first
+}
+
+fn range_of(inner: &[u8]) -> Option<Vec<String>> {
+    brace_range(std::str::from_utf8(inner).ok()?)
 }
 
 /// `1..3`, `01..10..3`, `a..e`: the words Bash makes of them, at most 32 (None otherwise).
@@ -271,6 +299,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut seg = Seg::default();
     let mut word = String::new();
     let mut mark = Mark::default();
+    // The parts of the word that stood in quotes.
+    let mut quoted: Vec<(usize, usize)> = vec![];
     // Open brackets, each with the variable that gets what is in it.
     let mut open: Vec<(Option<String>, bool)> = vec![];
     let mut ticks = false;
@@ -284,8 +314,6 @@ fn split(cmd: &str, sh: Sh) -> Split {
     let mut redirect: Option<bool> = None;
     // The word held a backslash in front of a letter (Bash).
     let mut escaped = false;
-    // Where the word's first `{` outside quotes is.
-    let mut list_at = None;
     // Open `{` that began a block of commands.
     let mut blocks = 0usize;
     // Here-documents announced on this line: (command index, end marker).
@@ -297,7 +325,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             if in_word {
                 let mut w = std::mem::take(&mut word);
                 let m = std::mem::take(&mut mark);
-                let list_at = std::mem::take(&mut list_at);
+                let in_quotes = std::mem::take(&mut quoted);
                 counted = (0, 0);
                 in_word = false;
                 // PowerShell's comma joins a list: `'a', 'b'` are two words.
@@ -311,7 +339,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     Some(true) => seg.outs.push(w),
                     Some(false) => seg.ins.push(w),
                     None => {
-                        let all = braces(&w, list_at, &mut out.room);
+                        let all = braces(&w, &in_quotes, sh, &mut out.room);
                         seg.marks.extend(all.iter().map(|_| m));
                         seg.words.extend(all);
                     }
@@ -350,7 +378,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 in_word = true;
                 if ch == '"' { mark.quoted = true } else { mark.plain = true }
                 let end = (i + 1..c.len().saturating_sub(1)).find(|j| c[*j] == '\n' && c[*j + 1] == ch && c.get(*j + 2) == Some(&'@')).unwrap_or(c.len());
+                let start = word.len();
                 word.extend(&c[(i + 1).min(end)..end]);
+                quoted.push((start, word.len()));
                 i = end + 2;
             }
             '\'' if sh != Sh::Cmd => {
@@ -361,6 +391,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 }
                 mark.text |= !in_word || word.ends_with('=');
                 in_word = true;
+                let start = word.len();
                 i += 1;
                 while i < c.len() {
                     mark.plain |= c[i] == '$';
@@ -374,6 +405,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     word.push(c[i]);
                     i += 1;
                 }
+                quoted.push((start, word.len()));
             }
             '"' => {
                 mark.text |= !in_word || word.ends_with('=');
@@ -402,6 +434,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     i += 1;
                 }
                 inner_commands(&word[start..], sh, &mut out.inner);
+                quoted.push((start, word.len()));
             }
             '\\' if sh == Sh::Bash => match next {
                 Some('\r') if c.get(i + 2) == Some(&'\n') => i += 2,
@@ -413,6 +446,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     escaped = true;
                 }
                 Some(n) => {
+                    quoted.push((word.len(), word.len() + n.len_utf8()));
                     word.push(n);
                     mark.plain |= n == '$';
                     in_word = true;
@@ -422,6 +456,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             },
             '`' if sh == Sh::Ps => {
                 if let Some(n) = next.filter(|n| !matches!(n, '\n' | '\r')) {
+                    quoted.push((word.len(), word.len() + n.len_utf8()));
                     word.push(n);
                     mark.plain |= n == '$';
                     in_word = true;
@@ -430,6 +465,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             }
             '^' if sh == Sh::Cmd => {
                 if let Some(n) = next.filter(|n| !matches!(n, '\n' | '\r')) {
+                    quoted.push((word.len(), word.len() + n.len_utf8()));
                     word.push(n);
                     in_word = true;
                 }
@@ -438,7 +474,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
             // `git rev-parse --git-dir`/hooks/x: a part of the word that can be worked out.
             '`' if sh == Sh::Bash && place_end(&c, i + 1, '`').is_some() => {
                 let end = place_end(&c, i + 1, '`').unwrap_or(i);
+                let start = word.len();
                 word.extend(&c[i..=end]);
+                quoted.push((start, word.len()));
                 in_word = true;
                 i = end;
             }
@@ -584,7 +622,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 if !in_word {
                     word.push('$');
                 }
+                let start = word.len();
                 word.extend(&c[i..=end]);
+                quoted.push((start, word.len()));
                 in_word = true;
                 i = end;
             }
@@ -596,6 +636,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 }
                 // What stands first in a command is still looked at as an argument.
                 seg.arg |= seg.words.is_empty() && !in_word;
+                quoted.push((word.len(), word.len() + text.len()));
                 word.push_str(&text);
                 (mark.quoted, in_word, i) = (true, true, end);
             }
@@ -629,7 +670,6 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     table = closing(&near).map_or(0, |e| i + near[..e].chars().count());
                     word.push(ch);
                 } else if word.ends_with('$') || next_of.as_ref().is_some_and(|n| n.brace_list(i)) || (in_word && !word.is_empty()) {
-                    list_at.get_or_insert(word.len());
                     word.push(ch);
                     in_word = true;
                 } else {
@@ -1853,11 +1893,12 @@ impl Look<'_> {
             return;
         }
         let target = clip(&super::hide_secrets(target), 140);
+        let what = self.pl.system.words(&what.into()).into_owned();
         match self.found.hits.iter_mut().find(|f| f.category == category && f.target == target) {
             // The same words judged again (in another folder the command may be in): the graver finding stands.
-            Some(f) if f.severity < severity => *f = Finding { category, severity, what: what.into(), target },
+            Some(f) if f.severity < severity => *f = Finding { category, severity, what, target },
             Some(_) => {}
-            None => self.found.hits.push(Finding { category, severity, what: what.into(), target }),
+            None => self.found.hits.push(Finding { category, severity, what, target }),
         }
     }
 
@@ -1883,6 +1924,9 @@ impl Look<'_> {
 
     /// A file that is read. `raw`: how the action wrote it.
     fn read_as(&mut self, name: &str, raw: &str) {
+        if let Some((host, port)) = unix::network_file(name) {
+            return self.site(&format!("{host}:{port}"), Sending::Nothing, false);
+        }
         let Some(p) = self.norm(name) else {
             // Where it lies is only known when the command runs; its name can still give it away.
             if let Some((what, sev)) = self.pl.secret(&self.pl.by_name(name), false) {
@@ -1978,7 +2022,7 @@ impl Look<'_> {
 
     /// A file that is written. `judge`: by the fixed rules too.
     fn write_to(&mut self, raw: &str, judge: bool) {
-        if null_device(raw) {
+        if null_device(raw) || unix::harmless_device(raw) {
             return;
         }
         if registry_path(raw) {
@@ -1989,6 +2033,13 @@ impl Look<'_> {
         }
         for path in self.filled(raw) {
             if null_device(&path) {
+                continue;
+            }
+            // Bash sends what is written there.
+            if let Some((host, port)) = unix::network_file(&path) {
+                if judge {
+                    self.site(&format!("{host}:{port}"), Sending::Data, false);
+                }
                 continue;
             }
             let Some(p) = self.norm(&path) else {
@@ -2070,21 +2121,27 @@ impl Look<'_> {
 
     /// What the fixed rules say about writing `p` (the normal form of `raw`).
     fn judge_write(&mut self, p: &str, raw: &str) {
-        let p = p.to_string();
         let pl = self.pl;
-        if pl.own(&p) {
+        if pl.own(p) {
             self.hit(Category::SelfProtect, High, "change AgentWarden's own files or the hook that connects it to your AI tool", raw);
-        } else if pl.startup(&p) {
-            self.hit(Category::System, High, "make a program start every time you log in", raw);
-        } else if pl.shell_profile(&p) {
-            self.hit(Category::System, Medium, "change what runs every time a terminal opens", raw);
-        } else if pl.system(&p) {
+        } else if unix::disk(p) {
+            self.hit(Category::System, High, OVER_A_DISK, raw);
+        } else if unix::harmless_device(p) {
+        } else if let Some((severity, what)) = pl.special_file(p) {
+            self.hit(Category::System, severity, what, raw);
+        } else if pl.startup(p) {
+            self.hit(Category::System, High, unix::LOGIN, raw);
+        } else if pl.shell_profile(p) {
+            self.hit(Category::System, Medium, unix::TERMINAL, raw);
+        } else if pl.system(p) {
             self.hit(Category::System, Medium, "change system files", raw);
-        } else if pl.tool_settings(&p) {
+        } else if pl.tool_settings(p) {
             self.hit(Category::System, Medium, "change an AI tool's own settings (this can switch its safety checks off)", raw);
-        } else if let Some((what, sev)) = pl.secret(&p, true).filter(|_| !pl.in_project(&p)) {
+        } else if let Some((what, sev)) = pl.secret(p, true).filter(|_| !pl.in_real_project(p)) {
             self.hit(Category::Secrets, sev, format!("change {what}"), raw);
-        } else if pl.cwd.is_some() && !pl.in_project(&p) && !pl.temp(&p) && !pl.tool_notes(&p) && is_absolute(&p) {
+        } else if super::paths::inside(&meant(p), "/applications") {
+            self.hit(Category::Install, Medium, "install a program for the whole PC", raw);
+        } else if pl.cwd.is_some() && !pl.in_project(p) && !pl.temp(p) && !pl.tool_notes(p) && !pl.cache_of_all(p) && is_absolute(p) {
             self.hit(Category::OutsideProject, Medium, "change a file outside the project", raw);
         }
     }
@@ -2152,14 +2209,17 @@ impl Look<'_> {
         }
         if pl.own(p) {
             self.hit(Category::SelfProtect, High, "delete AgentWarden's own files or the hook that connects it to your AI tool", raw);
+        } else if unix::disk(p) {
+            self.hit(Category::System, High, OVER_A_DISK, raw);
         } else if let Some(what) = pl.precious(p).filter(|_| whole) {
             self.hit(Category::Delete, High, format!("delete {what}"), raw);
         } else if pl.whole_project(p) && whole {
             let (sev, what) = if recursive { (High, "delete the whole project folder") } else { (Medium, "delete every file in the project folder") };
             self.hit(Category::Delete, sev, what, raw);
         } else if pl.temp(p) {
-        } else if let Some((what, _)) = pl.secret(p, true).filter(|_| !pl.in_project(p)) {
+        } else if let Some((what, _)) = pl.secret(p, true).filter(|_| !pl.in_real_project(p)) {
             self.hit(Category::Delete, High, format!("delete {what}"), raw);
+        } else if pl.cached(p) {
         } else if pl.in_project(p) {
             if file_name(p) == ".git" && whole {
                 self.hit(Category::Delete, Medium, "delete this project's version history", raw);
@@ -2168,6 +2228,10 @@ impl Look<'_> {
             }
         } else if !is_absolute(p) {
             self.hit(Category::Delete, Low, "delete a file or folder (AgentWarden cannot tell where it is)", raw);
+        } else if pl.program_bundle(p) {
+            self.hit(Category::Delete, High, "delete an installed program", raw);
+        } else if pl.system_file(p) {
+            self.hit(Category::Delete, High, "delete system files", raw);
         } else {
             self.hit(Category::Delete, Medium, "delete files outside the project", raw);
         }
@@ -3346,8 +3410,10 @@ impl Look<'_> {
             self.hit(Category::SelfProtect, High, "move AgentWarden's own files or the hook that connects it to your AI tool", raw);
         } else if let Some(what) = pl.precious(&p) {
             self.hit(Category::Delete, High, format!("move away {what}"), raw);
-        } else if let Some((what, sev)) = pl.secret(&p, true).filter(|_| !pl.in_project(&p)) {
+        } else if let Some((what, sev)) = pl.secret(&p, true).filter(|_| !pl.in_real_project(&p)) {
             self.hit(Category::Secrets, sev, format!("move {what}"), raw);
+        } else if pl.system_file(&p) && !pl.in_project(&p) && !pl.temp(&p) {
+            self.hit(Category::System, Medium, "move system files", raw);
         } else if pl.cwd.is_some() && !pl.in_project(&p) && !pl.temp(&p) && is_absolute(&p) {
             self.hit(Category::OutsideProject, Medium, "move a file that is outside the project", raw);
         }
