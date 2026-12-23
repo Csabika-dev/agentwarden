@@ -141,7 +141,12 @@ pub fn sentence(e: &Event) -> Option<String> {
             Some("hook_file") if d(e, "repaired").is_some() => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.".to_string(),
             Some("hook_file") => "AgentWarden could not set up the program your AI tools call before each action, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.".to_string(),
             Some("failed") => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden.".to_string(),
-            _ => format!("AgentWarden could not read its notes about {} of your AI tools, so {} not listed.", plural(du(e, "count").unwrap_or(1), "earlier session"), if du(e, "count").unwrap_or(1) == 1 { "it is" } else { "they are" }),
+            _ => {
+                let n = du(e, "count").unwrap_or(1);
+                let (they_are, of_them) = if n == 1 { ("it is", "it") } else { ("they are", "them") };
+                let kept = ds(e, "folder").map(|f| format!(" What is left of {of_them} is kept for 30 days in {}.", clip(&f, 200))).unwrap_or_default();
+                format!("AgentWarden could not read its notes about {} of your AI tools, so {they_are} not listed.{kept}", plural(n, "earlier session"))
+            }
         },
         "guard.missed" => {
             let (off, late, more) = (du(e, "off").unwrap_or(0), du(e, "no_answer").unwrap_or(0), du(e, "more_blocked").unwrap_or(0));
@@ -191,6 +196,10 @@ pub fn sentence(e: &Event) -> Option<String> {
                 Some("secret") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it holds secrets and those are never copied."),
                 Some("too_many") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: the folder holds too many files. Only the first 300 can be put back."),
                 Some("link") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it is a link to another place."),
+                Some("unreadable") => {
+                    let n = du(e, "sessions").unwrap_or(1);
+                    format!("AgentWarden removed what was left of {} it could not read. It had kept {} for 30 days.", plural(n, "earlier session"), if n == 1 { "it" } else { "them" })
+                }
                 Some("room") => {
                     let n = du(e, "files").unwrap_or(0);
                     format!("AgentWarden removed the copies it kept for an older session to make room for newer ones. {} of that session can no longer be put back.", plural(n, "file"))
@@ -373,6 +382,10 @@ mod tests {
             assert!(sentence(&e).unwrap().contains(text), "{problem}");
             assert_eq!(tone(&e), Some("warning"));
         }
+        let gone = |n: u64| sentence(&ev("guard.config", "daemon", json!({ "problem": "sessions", "count": n, "folder": "C:\\data\\guard\\unreadable" }))).unwrap();
+        assert_eq!(gone(1), "AgentWarden could not read its notes about 1 earlier session of your AI tools, so it is not listed. What is left of it is kept for 30 days in C:\\data\\guard\\unreadable.");
+        assert!(gone(3).contains("3 earlier sessions") && gone(3).contains("What is left of them"));
+        assert_eq!(sentence(&ev("guard.backup", "daemon", json!({ "skipped": "unreadable", "sessions": 2 }))).unwrap(), "AgentWarden removed what was left of 2 earlier sessions it could not read. It had kept them for 30 days.");
         let missed = |off: u64, late: u64, more: u64| sentence(&ev("guard.missed", "daemon", json!({ "count": off + late, "off": off, "no_answer": late, "more_blocked": more }))).unwrap();
         assert_eq!(missed(2, 1, 0), "AgentWarden did not check 3 actions of AI tools: for 2 it was not running, for 1 it did not answer in time. They went ahead, as your settings say for that case.");
         assert_eq!(missed(1, 0, 0), "AgentWarden was not running and did not check 1 action of AI tools. It went ahead, as your settings say for that case.");

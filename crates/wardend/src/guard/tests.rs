@@ -347,6 +347,67 @@ async fn where_the_tool_cannot_ask_agentwarden_asks() {
     assert_eq!(super::hook::handle(&app, json!({ "hold": "nonsense" })).await["exit"], 2);
 }
 
+/// Claude Code goes on without an answer once its own time limit is over: AgentWarden answers
+/// ten seconds before that, whatever the installed entry says.
+#[tokio::test]
+async fn a_question_waits_as_long_as_the_installed_hook_allows() {
+    let (app, proj) = setup("g-wait");
+    let secret = fake_key(&app);
+    let settings = super::home_of(&app).join(".claude").join("settings.json");
+    let mut n = 0;
+    let mut ask = |timeout: Value, named: Option<u64>| {
+        let own = json!({ "type": "command", "command": "C:\\AW\\warden-guard.exe", "args": ["hook", "claude-code", "PreToolUse"], "timeout": timeout });
+        write_to(&settings, &json!({ "hooks": { "PreToolUse": [{ "matcher": "*", "hooks": [own] }] } }).to_string());
+        n += 1;
+        let mut msg = message(&format!("s{n}"), &proj, "Read", json!({ "file_path": secret }));
+        msg["permission_mode"] = json!("bypassPermissions");
+        let app = app.clone();
+        async move { super::hook::handle(&app, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": msg, "limit": named })).await["hold"].clone() }
+    };
+    let (new, old) = (Some(super::HOOK_TIMEOUT_SECS), None);
+    for (timeout, named, seconds) in [
+        (json!(150), new, 140),
+        (json!(30), old, 20),
+        // A session that goes on with the entry it read before "Update the check".
+        (json!(150), old, 20),
+        // Settings that were put back, or changed by the person: the shorter one counts.
+        (json!(30), new, 20),
+        (json!(60), new, 50),
+        (json!(12), old, 2),
+        (json!(150), Some(60), 50),
+        // More time than AgentWarden ever asks for.
+        (json!(3600), Some(3600), 140),
+        // Nothing that makes sense, or nothing at all.
+        (json!("150"), new, 20),
+        (json!(-1), new, 20),
+        (json!(null), new, 20),
+        (json!(5), new, 0),
+    ] {
+        assert_eq!(ask(timeout.clone(), named).await["seconds"], seconds, "{timeout} {named:?}");
+    }
+    let _ = std::fs::remove_file(&settings);
+    let mut msg = message("none", &proj, "Read", json!({ "file_path": secret }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    assert_eq!(super::hook::handle(&app, json!({ "tool": "claude-code", "event": "PreToolUse", "payload": msg, "limit": 150 })).await["hold"]["seconds"], 20, "no entry in the settings");
+
+    // The question itself stands for two minutes at most: a late yes leaves time to copy files.
+    let hold = ask(json!(150), new).await;
+    let (a2, id) = (app.clone(), hold["id"].clone());
+    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    let shown = card(&key_of(&app, "s13")).await;
+    let left = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap()["expires_in_s"].as_u64().unwrap();
+    assert!((110..=120).contains(&left), "{left}");
+    waiting.abort();
+
+    // With hardly any time, nobody can answer: a "no", well before the tool gives up.
+    let started = std::time::Instant::now();
+    let hold = ask(json!(12), new).await;
+    assert_eq!(hold["seconds"], 2);
+    let r = printed(&super::hook::handle(&app, json!({ "hold": hold["id"] })).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+}
+
 #[tokio::test]
 async fn a_pause_records_everything_and_ends_by_itself() {
     let (app, proj) = setup("g-pause");
@@ -1045,6 +1106,7 @@ async fn copies_removed_to_make_room_are_said() {
         let f = proj.join(format!("f{i}.txt"));
         std::fs::write(&f, "old").unwrap();
         tool_does(&app, &format!("s{i}"), &proj, "Write", json!({ "file_path": f, "content": "new" }), || std::fs::write(&f, "new").unwrap()).await;
+        hook(&app, "SessionEnd", json!({ "session_id": format!("s{i}"), "cwd": proj })).await;
     }
     let removed: Vec<Event> = events(&app, "guard.backup").into_iter().filter(|e| e.details["skipped"] == "room").collect();
     assert_eq!(removed.len(), 1);
@@ -1054,20 +1116,73 @@ async fn copies_removed_to_make_room_are_said() {
     assert_eq!(warden_core::humanize::describe(&removed[0]).summary, "AgentWarden removed the copies it kept for an older session to make room for newer ones. 1 file of that session can no longer be put back.");
 }
 
+/// A session folder without readable notes (AgentWarden was stopped halfway, a damaged disk) is
+/// said once and kept for a while, instead of a yellow light at every start from then on.
+#[tokio::test]
+async fn a_session_that_cannot_be_read_is_set_aside_and_said_once() {
+    let (app, proj) = setup("g-unreadable");
+    hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git status" }))).await;
+    of(&app).flush();
+    let guard = app.data.join("guard");
+    let (sessions, aside) = (guard.join("sessions"), guard.join("unreadable"));
+    write(sessions.join("aaaaaaaaaa").join("backup").join("1.bin"), "a copy nobody knows of");
+    write(sessions.join("bbbbbbbbbb").join("session.json"), "{ \"key\": \"bbb");
+    std::fs::create_dir_all(sessions.join("cccccccccc").join("backup")).unwrap(); // nothing was saved in it yet
+    write(sessions.join("notes.txt"), "somebody's own file");
+    let day = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).format("%Y-%m-%d").to_string();
+    for name in [format!("{}_oldoldoldo", day(40)), format!("{}_newnewnewn", day(20)), "somebody's own folder".to_string()] {
+        write(aside.join(name).join("session.json"), "?");
+    }
+
+    // As at a start: `of` loads what is in the data folder, and records what it found.
+    let restart = || {
+        super::store::forget_for_test(&app);
+        of(&app)
+    };
+    let g = restart();
+    let state = g.state(&app);
+    assert_eq!((state["light"].as_str(), state["problem"].as_str()), (Some("yellow"), Some("sessions")), "{state}");
+    assert_eq!(g.sessions_json(&app).len(), 1, "the whole one is listed");
+    let said = events(&app, "guard.config");
+    assert_eq!((said.len(), said[0].details["count"].as_u64()), (1, Some(2)));
+    let text = warden_core::humanize::describe(&said[0]).summary;
+    assert!(text.starts_with("AgentWarden could not read its notes about 2 earlier sessions of your AI tools, so they are not listed. What is left of them is kept for 30 days in ") && text.contains("unreadable"), "{text}");
+    for (key, file) in [("aaaaaaaaaa", "backup/1.bin"), ("bbbbbbbbbb", "session.json")] {
+        assert!(!sessions.join(key).exists() && aside.join(format!("{}_{key}", day(0))).join(file).is_file(), "{key}");
+    }
+    assert!(!sessions.join("cccccccccc").exists() && sessions.join("notes.txt").is_file());
+
+    // The next start has nothing to say, and what is older than 30 days goes.
+    let g = restart();
+    assert_eq!((g.state(&app)["problem"].as_str(), events(&app, "guard.config").len()), (None, 1));
+    assert_eq!((g.drop_unreadable(), g.drop_unreadable()), (1, 0));
+    let mut left: Vec<String> = std::fs::read_dir(&aside).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, [format!("{}_newnewnewn", day(20)), format!("{}_aaaaaaaaaa", day(0)), format!("{}_bbbbbbbbbb", day(0)), "somebody's own folder".into()]);
+}
+
 /// The copies of all sessions together do not fill the disk: the oldest session's go first,
-/// and never those of the session that is changing files.
+/// and never those of a session that is still running.
 #[tokio::test]
 async fn the_copies_of_all_sessions_together_stay_under_a_limit() {
     let (app, proj) = setup("g-total");
     super::backup::TEST_TOTAL.lock().unwrap().push((app.data.clone(), 2500));
     let old = "x".repeat(1000);
-    let change = |session: &'static str, name: &'static str| {
-        let (app, proj, old, f) = (app.clone(), proj.clone(), old.clone(), proj.join(name));
+    // Changes files that hold 1000 bytes each.
+    let change = |session: &'static str, names: &'static [&'static str]| {
+        let (app, proj, old) = (app.clone(), proj.clone(), old.clone());
         async move {
-            std::fs::write(&f, old).unwrap();
-            tool_does(&app, session, &proj, "Write", new_text(&f), || std::fs::write(&f, "new").unwrap()).await;
+            for f in names.iter().map(|n| proj.join(n)) {
+                std::fs::write(&f, &old).unwrap();
+                tool_does(&app, session, &proj, "Write", new_text(&f), || std::fs::write(&f, "new").unwrap()).await;
+            }
         }
     };
+    let over = |session: &'static str| {
+        let (app, proj) = (app.clone(), proj.clone());
+        async move { hook(&app, "SessionEnd", json!({ "session_id": session, "cwd": proj })).await }
+    };
+    // How many changes a session has, and how many of them can still be undone.
     let undo = |session: &'static str| {
         let app = app.clone();
         async move {
@@ -1076,27 +1191,43 @@ async fn the_copies_of_all_sessions_together_stay_under_a_limit() {
         }
     };
     let copies = |app: AppRef| async move { call(&app, "GET", "/api/guard/state", None).await.1["copies"].clone() };
-    change("s0", "a.txt").await;
-    change("s1", "b.txt").await;
+    let bytes = |app: AppRef| async move { copies(app).await["bytes"].as_u64().unwrap() };
+    change("s0", &["a.txt"]).await;
+    over("s0").await;
+    change("s1", &["b.txt"]).await;
+    over("s1").await;
     assert_eq!(copies(app.clone()).await, json!({ "bytes": 2000, "limit_bytes": 2500 }));
-    change("s2", "c.txt").await;
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s0").await, undo("s1").await, undo("s2").await), (Some(2000), (1, 0), (1, 1), (1, 1)));
+    change("s2", &["c.txt"]).await;
+    over("s2").await;
+    assert_eq!((bytes(app.clone()).await, undo("s0").await, undo("s1").await, undo("s2").await), (2000, (1, 0), (1, 1), (1, 1)));
     assert_eq!(changes(&app, &key_of(&app, "s0")).await[0]["why_not"], "its copy was removed to make room for newer sessions");
     assert!(!of(&app).session_dir(&key_of(&app, "s0")).join("backup").exists());
-    // One session with more than that keeps all of its own.
-    for name in ["d.txt", "e.txt", "f.txt"] {
-        change("s3", name).await;
-    }
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s1").await, undo("s2").await, undo("s3").await), (Some(3000), (1, 0), (1, 0), (3, 3)));
-    // What was kept to undo an Undo counts, and goes the same way.
+
+    // One session with more than that keeps all of its own, also while another one works.
+    change("s3", &["d.txt", "e.txt", "f.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s1").await, undo("s2").await, undo("s3").await), (3000, (1, 0), (1, 0), (3, 3)));
+    change("s4", &["g.txt"]).await;
+    over("s4").await;
+    assert_eq!((bytes(app.clone()).await, undo("s3").await, undo("s4").await), (4000, (3, 3), (1, 1)));
+
+    // What was kept to undo an Undo counts. Once the session is over, it goes the same way.
     let key = key_of(&app, "s3");
     assert_eq!(restore(&app, &key, json!({})).await["restored"], 3);
-    assert_eq!(copies(app.clone()).await["bytes"], 3009);
-    change("s4", "g.txt").await;
-    assert_eq!((copies(app.clone()).await["bytes"].as_u64(), undo("s3").await), (Some(1000), (3, 0)));
+    assert_eq!((bytes(app.clone()).await, undo("s4").await), (3009, (1, 0)));
+    over("s3").await;
+    change("s5", &["h.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s3").await, undo("s5").await), (1000, (3, 0), (1, 1)));
     assert!(changes(&app, &key).await.iter().all(|c| c["restored"] == true && c["can_restore"] == false));
     assert_eq!(std::fs::read_to_string(proj.join("d.txt")).unwrap(), old, "the files themselves stay as they are");
-    assert_eq!(events(&app, "guard.backup").iter().filter(|e| e.details["skipped"] == "room").count(), 4);
+
+    // Nobody said that s5 is over, and it was not heard of for hours: it is.
+    super::backup::TEST_TOTAL.lock().unwrap().push((app.data.clone(), 1500));
+    change("s6", &["i.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s5").await), (2000, (1, 1)));
+    of(&app).session(&key_of(&app, "s5"), |s| s.last_seen = (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339());
+    change("s6", &["j.txt"]).await;
+    assert_eq!((bytes(app.clone()).await, undo("s5").await, undo("s6").await), (2000, (1, 0), (2, 2)));
+    assert_eq!(events(&app, "guard.backup").iter().filter(|e| e.details["skipped"] == "room").count(), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]

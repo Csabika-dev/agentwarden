@@ -10,7 +10,7 @@
 //! a command rebuilds (`node_modules`, build output). Of a deleted folder the first 300
 //! files are copied, the nearest first; the list of changes then names the folder as
 //! not fully copied. Copies are kept for the 20 newest sessions, and take at most 2 GB
-//! together: the oldest session's go first, never those of the session that is changing files.
+//! together: the oldest session's go first, never those of a session that is still running.
 //!
 //! Putting a file back first keeps the present version (`<n>.now.bin`), so it can be
 //! undone, and refuses when the file changed again after the tool's own change unless
@@ -383,15 +383,17 @@ pub fn before_change(app: &AppRef, g: &Guard, key: &str, action: &Action, cfg: &
 }
 
 /// Copies are kept for the newest sessions only, and up to a total: the oldest session's go
-/// first. Never those of `key`, the session that is changing files or being put back.
+/// first. Never those of `key`, the session that is changing files or being put back, and of
+/// any other that is still running: the person was told that they can undo what it does.
 fn make_room(app: &AppRef, g: &Guard, key: &str) {
     let with_copies = g.sessions_with_copies();
-    let too_many = with_copies.len().saturating_sub(MAX_SESSIONS_WITH_COPIES);
+    let mut holding = with_copies.len();
     let limit = max_total(app.data.as_path());
-    for (i, old) in with_copies.iter().enumerate().filter(|(_, old)| *old != key) {
-        if i >= too_many && g.copied() <= limit {
+    for (old, _) in with_copies.iter().filter(|(old, running)| old != key && !running) {
+        if holding <= MAX_SESSIONS_WITH_COPIES && g.copied() <= limit {
             break;
         }
+        holding -= 1;
         let _ = std::fs::remove_dir_all(g.session_dir(old).join("backup"));
         let removed = g.session(old, |s| {
             let copies = s.files.iter_mut().filter(|f| f.on_disk());
