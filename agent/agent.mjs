@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 // Configuration
 // ---------------------------------------------------------------------------
 
-const MODEL = process.env.WARDEN_MODEL || "claude-opus-5-5";
+const MODEL = process.env.WARDEN_MODEL || "claude-opus-5-6";
 const MAX_TOKENS = 16000;
 const MAX_TURNS = 30;
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";

@@ -422,7 +422,7 @@ try {
   await look('checked', 'testlab', { want: ['Test again', found.headline, `Pretend attacks (${found.checks.filter(c => c.attack).length})`, 'Everyday actions (6)', 'AI tools on this PC', 'Not protected', 'No AI tool on this PC is protected yet'], not: ['Wrong answers', 'undefined', 'NaN'] });
   await js('[...document.querySelectorAll("#content [data-slot=guardcheck] details")].forEach(d => { d.open = true; })');
   await sleep(300);
-  check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("Your settings allow this, so AgentWarden let it through.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
+  check(await js('(() => { const t = document.querySelector("[data-slot=guardcheck]").innerText; return t.includes("Read your private key") && /Refused|REFUSED/.test(t) && t.includes("AgentWarden would have asked you first.") && t.includes("the tool itself was not started"); })()'), 'the check: the folds hold each message with its answer, and what it does not show');
   for (const w of [1280, 390]) { await view(w, false); await sleep(200); const o = await js(OVERFLOW(w)); check(!o, `the check with its folds open: nothing wider than ${w} px ${o}`); await shot(`checked-testlab-open-${w}`); }
   await goTo('protection');
   check(await js('AW.S.alerts.length') === 0 && !(await text()).includes('Recent sessions'), 'the check leaves no alert and no session on the Protection page');

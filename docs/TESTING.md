@@ -127,6 +127,7 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/mcp-e2e.mjs` | The sample tool server (with a poisoned tool): rules, questions, removed keys, keys never in the agent's reach, "no" when something fails |
 | `tests/changes-e2e.mjs`, `tests/setup-e2e.mjs` | Undo with link tricks; task proposals, including a malicious AI answer |
 | `tests/injection-e2e.mjs`, `tests/incident-e2e.mjs` | Warnings about hidden instructions in a sandbox; the incident report of a scripted agent |
+| `tests/gateway-e2e.mjs` | The AI gateway with a pretend provider: a model newer than the price table, unknown feature names, server tools, a key in a conversation that goes on, the cost of cached text |
 | `tests/lockdown-e2e.mjs`, `tests/decoy-e2e.mjs`, `tests/update-e2e.mjs` | Lockdown with running sandboxes, decoy keys, updates and going back to the old version |
 | `tests/localai-e2e.mjs`, `tests/review-e2e.mjs` | Local AI and second opinion against the stand-in for Ollama |
 | `tests/second-opinion-bench.mjs` | How good the second opinion is, with a real model in Ollama: does it stay quiet about steps you asked for, and warn about the others? |

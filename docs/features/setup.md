@@ -45,7 +45,7 @@ The flow also adds:
 ## How to use it
 
 - Click **Run an agent in a sandbox** in the sidebar. The same button is on the welcome page, and each agent that was found has its own **Run in a sandbox** button.
-- **With an Anthropic API key** (Settings), Claude (`claude-opus-5-5`) reads the task and suggests the permissions. One suggestion costs a few cents. It is limited to 30 suggestions per hour.
+- **With an Anthropic API key** (Settings), Claude (`claude-opus-5-6`) reads the task and suggests the permissions. One suggestion costs a few cents. It is limited to 30 suggestions per hour.
 - **Without a key**, built-in rules suggest the permissions from the words in the task. They recognise web, Python, Rust, Go, Java, .NET, Ruby, PHP and git work, as well as research tasks, personal folders that are named, and "in the background / while I play".
 - If Claude cannot be reached, the dialog says so and uses the built-in rules.
 - If you close the dialog before the sandbox is created, for example to add your API key, nothing you typed is lost: the next time it offers **Continue where you stopped**. The New sandbox dialog does the same. The entries are kept only until the page is closed or loaded again.

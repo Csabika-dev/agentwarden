@@ -58,7 +58,7 @@ http.createServer((req, res) => {
     if (msg.includes('FAIL-AI')) return reply(res, 529, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } });
     if (msg.includes('FALLBACK-400') && body.fallbacks) return reply(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: 'fallbacks: not supported for this organization' } });
     reply(res, 200, {
-      id: 'msg_mock', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
+      id: 'msg_mock', type: 'message', role: 'assistant', model: 'claude-opus-5-6',
       content: [{ type: 'text', text: JSON.stringify(MALICIOUS) }],
       stop_reason: 'end_turn', usage: { input_tokens: 1800, output_tokens: 420 },
     });
