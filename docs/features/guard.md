@@ -40,7 +40,8 @@ built first. What is different on the other two, and which tests ran there:
   for a session once you have looked.
 - **Records everything** in the audit log, in plain sentences. Passwords and
   keys that stand in a command or in your request are replaced by `[hidden]`
-  before anything is recorded or shown.
+  before anything is recorded or shown. In an address that is everything in front
+  of the `@`: some sites take the key as the name.
 
 ## How to use it
 
