@@ -986,7 +986,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                     st.outside.push(t, seq, OUTSIDE_TOUCH_MS);
                 }
             }
-            let n = st.procs.push(t, seq, 10_000);
+            // A program in the place of another (`exec`) is no further process.
+            let n = if ev.details["exec"] == true { 0 } else { st.procs.push(t, seq, 10_000) };
             if n >= 20 {
                 out.push(Finding::new(
                     sb,
@@ -1640,6 +1641,15 @@ pub mod tests {
         }
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].rule, "process_storm");
+
+        // Shells that start their command in their own place: 19 processes, 38 programs.
+        let mut e = Engine::default();
+        for i in 0..19 {
+            let mut then = proc_ev(2 * i + 1, i as i64 * 100, "node worker.js");
+            then.details = json!({ "exec": true });
+            let fired = [e.ingest(&proc_ev(2 * i, i as i64 * 100, "sh -c 'node worker.js'")), e.ingest(&then)].concat();
+            assert!(fired.is_empty(), "{fired:?}");
+        }
 
         let mut e = Engine::default();
         let mut fired = vec![];
