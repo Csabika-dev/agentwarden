@@ -446,7 +446,9 @@ await open('none');
 check((await lightSays()).green === 1 && !(await text()).includes('Test your protection'), 'no AI tool: the way to the pretend attacks is there once');
 await click('Try pretend attacks');
 await until('document.querySelector("#content").innerText.includes("Test your protection")', 'the page with the pretend attacks');
-check(await js('AW.S.tab') === 'testlab' && await js('document.activeElement.tagName') === 'H1', 'no AI tool: it opens the Test lab, with the focus on its title');
+check(await js('AW.S.view') === 'guardcheck' && await js('document.activeElement.tagName') === 'H1', 'no AI tool: it opens the test, with the focus on its title');
+await click('Back to Protection');
+check(await js('AW.S.view') === 'protection' && (await focused()).startsWith('Try pretend attacks'), 'and the way back ends at the button that led there');
 // Whether a tool was tried with the real program is the service's to say, tool by tool.
 await open('fine');
 for (const [id, said, never] of [['cursor', "Built from the tool's documentation; not yet tested with the real program.", 'Tried with'], ['codex', 'Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI.', 'documentation'], ['claude-code', 'AgentWarden checks each action before it happens', 'documentation']]) {

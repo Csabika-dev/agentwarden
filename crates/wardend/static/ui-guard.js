@@ -526,8 +526,8 @@ function goTo(root) {
   el.scrollIntoView({ block: 'start' });
 }
 const runSandbox = () => AW.openNewSandbox();
-// [attack lab] the card is on the Test lab page. Nothing starts by itself there.
-const openLab = () => AW.goTab('testlab');
+// [attack lab] a page of its own (ui-attacklab.js). Nothing starts by itself there.
+const openLab = () => AW.attacklab.open();
 
 // ------------------------------------------------------------------ overview: the light
 const btn = (key, cls, ic, label, onclick) => h('button', { type: 'button', key, class: ('btn ' + cls).trim(), 'data-fkey': 'gd-' + key, onclick }, icon(ic), label);
@@ -1143,7 +1143,7 @@ function drawAdjust(box) {
   box.replaceChildren(form);
 }
 
-/** `lab`: the light has no button to the Test lab. */
+/** `lab`: the light has no button to the pretend attacks. */
 function honestNote(lab) {
   return h('div', { class: 'gd-note' },
     h('p', {}, 'This stops many mistakes and attacks, but it is not a wall: a program on your PC could get around it. For work you do not trust, use a sandbox: there, ' + (windowsOnly() ? 'the system itself' : 'Windows') + ' sets the limits.'),

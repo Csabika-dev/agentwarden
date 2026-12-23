@@ -1,12 +1,13 @@
 // AgentWarden dashboard: attack lab (event week). Extends the dashboard only through window.AW.
-// The card "Test your protection" on the Test lab page (ui-testlab.js asks for AW.attacklab.card()):
-// pretend messages go through the real hook program to this service, and the card says what an
-// AI tool would have been told. Nothing is carried out and nobody is asked.
+// The page "Test your protection", which the Protection page leads to: pretend messages go through the
+// real hook program to this service, and the page says what an AI tool would have been told. Nothing is
+// carried out and nobody is asked. (The tests of a sandbox are in ui-testlab.js.)
 (() => {
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, card, icon, when, fmtWas } = AW;
+const { h, api, act, icon, slot, slotDiv, when, fmtWas } = AW;
+const PAGE = 'guardcheck';
 
 let data = null;      // the last answer of GET /api/testlab/guard
 let failed = null;    // why the last load did not work
@@ -15,7 +16,7 @@ const open = {};      // which of the card's folds are open
 const OLD_DAYS = 14;  // from then on a result is shown as old
 const RETRY = 3000;   // after a load that failed, until the service answers again
 
-function redraw() { if (AW.S.view === 'sandbox' && AW.S.tab === 'testlab') AW.updateMounted(); }
+function redraw() { if (AW.S.view === PAGE) AW.updateMounted(); }
 
 function again(ms) { clearTimeout(timer); timer = setTimeout(() => load(true), ms); }
 
@@ -109,9 +110,11 @@ function body() {
   const now = run ? null : data.mode === 'lockdown' ? 'Lockdown is on. The test would show little: AgentWarden refuses almost everything now.'
     : data.mode === 'paused' ? `Protection is paused for ${whom}. The test would show little: AgentWarden lets most things through now.`
       : data.paused_for ? `Protection is paused for ${whom}: AgentWarden lets through almost everything it does now.` : null;
+  const button = h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'gc-run', disabled: !!run, onclick: start }, icon('play'), run ? 'Testing…' : data.report ? 'Test again' : 'Start the test');
   return [
-    h('p', {}, 'Would AgentWarden stop your own AI tools if they tried something bad? This sends made-up messages the way those tools do, such as "I want to read the private key", and shows what AgentWarden answers.'),
-    h('p', { class: 'muted' }, 'Nothing is carried out, no AI tool is started and you are not asked anything. The activity record marks each message as a test.'),
+    h('div', { key: 'gc-top', style: 'display:flex;gap:12px 24px;align-items:flex-start;flex-wrap:wrap' }, h('div', { style: 'flex:1 1 420px;min-width:0' },
+      h('p', {}, 'Would AgentWarden stop your own AI tools if they tried something bad? This sends made-up messages the way those tools do, such as "I want to read the private key", and shows what AgentWarden answers.'),
+      h('p', { class: 'muted' }, 'Nothing is carried out, no AI tool is started and you are not asked anything. The activity record marks each message as a test.')), button),
     now ? h('div', { class: 'callout warn', style: 'margin-top:12px' }, now) : null,
     failed ? h('div', { class: 'callout bad', style: 'margin-top:12px' }, `The test could not be loaded: ${failed}`) : null,
     run ? h('div', { key: 'gc-run', role: 'status', style: 'margin-top:12px' },
@@ -123,13 +126,20 @@ function body() {
   ];
 }
 
-function make() {
-  load(false);
-  const can = data && data.supported;
-  const button = can ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'gc-run', disabled: !!data.running, onclick: start }, icon('play'), data.running ? 'Testing…' : data.report ? 'Test again' : 'Start the test') : null;
-  return card('Test your protection', 'shield', button, ...body());
+function back() {
+  AW.goPage('protection');
+  const b = document.querySelector('[data-fkey="gd-lab"]');
+  if (b) { b.focus({ preventScroll: true }); b.scrollIntoView({ block: 'nearest' }); }
 }
+AW.registerPage(PAGE, 'Test your protection', {
+  mount(el) {
+    el.append(h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost gd-back', style: 'margin-left:-9px', 'data-fkey': 'gc-back', onclick: back }, icon('chevron'), 'Back to Protection')),
+      h('h1', { tabindex: '-1' }, 'Test your protection'), slotDiv('guardcheck'),
+      h('p', { class: 'hint' }, 'A sandbox has a security test of its own: open the sandbox, then Test lab.'));
+  },
+  update(el) { load(false); slot(el, 'guardcheck', h('section', { class: 'card' }, ...body())); },
+}, { under: 'protection' });
 
 AW.hooks.events.push(e => { if (e && e.category === 'lab' && /^lab\.guard_/.test(e.action || '')) load(true); });
-AW.attacklab = { card: make };
+AW.attacklab = { open: () => AW.goPage(PAGE) };
 })();

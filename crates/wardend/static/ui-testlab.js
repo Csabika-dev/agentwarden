@@ -271,19 +271,13 @@
 
   const view = {
     mount(el, sb) {
-      // [attack lab] The check of Guard mode needs no sandbox, so it is here with and without one.
-      if (!sb) {
-        const none = h('div', {});
-        AW.needSandbox(none, 'security test');
-        // No sandbox means no header above, so the page brings its own name.
-        el.append(h('div', { class: 'stack', style: 'gap:16px' }, h('h1', { style: 'font-size:20px' }, 'Test lab'), slotDiv('guardcheck'), none));
-        return;
-      }
-      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('guardcheck'), slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('stories'), slotDiv('history')));
+      // [attack lab] The test of the AI tools outside every sandbox is a page of its own.
+      const outside = () => h('div', {}, h('button', { type: 'button', class: 'btn btn-sm btn-ghost', style: 'margin-left:-9px', 'data-fkey': 'lab-guard', onclick: () => AW.attacklab.open() }, 'Test the protection of the AI tools you already use', icon('chevron')));
+      if (!sb) { AW.needSandbox(el, 'security test'); el.append(outside()); return; }
+      el.append(h('div', { class: 'stack', style: 'gap:16px' }, slotDiv('intro'), slotDiv('active'), slotDiv('report'), slotDiv('stories'), slotDiv('history'), outside()));
       load(sb, true);
     },
     update(el, sb) {
-      slot(el, 'guardcheck', AW.attacklab ? AW.attacklab.card() : null);
       if (!sb) return;
       const s = st(sb.id);
       load(sb, false);

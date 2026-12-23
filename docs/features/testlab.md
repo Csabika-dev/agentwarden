@@ -1,10 +1,11 @@
 # Security test lab
 
-The Test lab page has three tests:
+AgentWarden has three tests:
 
-1. **[Test your protection](#check-guard-mode)**: would AgentWarden stop your own AI tools? It needs no sandbox.
-2. **The security test of a sandbox** (the next sections): do the sandbox's walls hold?
-3. **[Attack stories](#attack-stories)**: what happens when an agent falls for a trap?
+1. **[Test your protection](#check-guard-mode)**: would AgentWarden stop your own AI tools? It needs no sandbox. The Protection page
+   leads to it.
+2. **The security test of a sandbox** (the next sections): do the sandbox's walls hold? It is on the sandbox's **Test lab** tab.
+3. **[Attack stories](#attack-stories)**: what happens when an agent falls for a trap? They are on the same tab.
 
 The security test checks whether a sandbox's protections really work. It makes a short-lived copy of the
 sandbox with the same settings. A test agent in that copy then tries what a hostile AI agent might
@@ -235,8 +236,8 @@ what AgentWarden answers. Nothing is carried out: a message only says what a too
 is no tool behind it. The only program started is AgentWarden's own `warden-guard.exe`. No AI tool and no
 model is started, and you are not asked anything.
 
-Open the test lab with **Test your protection** at the bottom of the Protection page (on a PC without any
-AI tool: **Try pretend attacks** at its top), and click **Start the test**. It takes a few seconds.
+Click **Test your protection** at the bottom of the Protection page (on a PC without any AI tool: **Try pretend
+attacks** at its top), then **Start the test**. It takes a few seconds.
 
 ### What is sent
 

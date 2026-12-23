@@ -100,8 +100,8 @@ button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); c
 .nav-btn > .count { min-width: 20px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; }
 .nav-btn > .count.hot { background: var(--danger-soft); border-color: var(--danger); color: var(--danger-strong); }
 /* Where you are: the background, the weight and the edge say it, in light and in dark. */
-.nav-btn[aria-current="page"], .sb-item[aria-current="true"] { background: var(--panel); color: var(--text); box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--border); }
-.nav-btn[aria-current="page"], .sb-item[aria-current="true"] .name { font-weight: 600; }
+.nav-btn[aria-current], .sb-item[aria-current="true"] { background: var(--panel); color: var(--text); box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--border); }
+.nav-btn[aria-current], .sb-item[aria-current="true"] .name { font-weight: 600; }
 .nav-btn[aria-current]:focus-visible, .sb-item[aria-current]:focus-visible { box-shadow: var(--focus); }
 
 main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -470,7 +470,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 /* Windows contrast themes: their own colours, but the focus and the place in the menu stay visible. */
 @media (forced-colors: active) {
   :focus-visible, .agent-opt input:focus-visible + .box, .seg input:focus-visible + span { outline: 3px solid Highlight; }
-  .nav-btn[aria-current="page"], .sb-item[aria-current="true"] { border: 1px solid Highlight; }
+  .nav-btn[aria-current], .sb-item[aria-current="true"] { border: 1px solid Highlight; }
   .sb-item:not([aria-current="true"]) { border-color: Canvas; }
   .agent-opt input:checked + .box, .seg input:checked + span { outline: 2px solid Highlight; outline-offset: -2px; }
   .dot { forced-color-adjust: none; }
@@ -1604,11 +1604,12 @@ const renderSidebar = gated(() => {
   });
   items.unshift(...lost.map(lostRow));
   patch(ul, items.length ? items : h('li', { key: 'empty', class: 'sb-empty' }, S.sbLoaded ? 'No sandboxes yet' : 'Loading…'));
+  const above = (PAGES.find(p => p.id === S.view) || {}).under; // the page that led here stays marked
   const place = p => p.main ? ['main', p.order] : NAV[p.id] || ['look', 100 + p.order];
   const navBtn = p => h('button', { key: 'page-' + p.id, type: 'button', class: 'nav-btn', 'data-fkey': 'page-' + p.id,
-    'aria-current': S.view === p.id ? 'page' : null, onclick: () => goPage(p.id) }, icon(p.icon), h('span', {}, navName(p)), p.badge ? p.badge() : null);
+    'aria-current': S.view === p.id ? 'page' : p.id === above ? 'true' : null, onclick: () => goPage(p.id) }, icon(p.icon), h('span', {}, navName(p)), p.badge ? p.badge() : null);
   for (const [group, box] of [['main', '#navMain'], ['look', '#navViews'], ['set', '#navSet']]) {
-    patch($(box), PAGES.filter(p => place(p)[0] === group).sort((a, b) => place(a)[1] - place(b)[1]).map(navBtn));
+    patch($(box), PAGES.filter(p => !p.under && place(p)[0] === group).sort((a, b) => place(a)[1] - place(b)[1]).map(navBtn));
   }
   if (S.view === 'system') $('#navSystem').setAttribute('aria-current', 'page'); else $('#navSystem').removeAttribute('aria-current');
   renderTitle();
@@ -3508,10 +3509,11 @@ const AW = window.AW = {
     ready: [],              // [feature U] () => void, called once when the list of sandboxes is first known
   },
   // Adds a page of its own to the sidebar. view: {mount(el), update(el)}; opts.icon, opts.badge() => element | null,
-  // opts.main: above the sandboxes (the front door), opts.order: place among the others (lower first).
+  // opts.main: above the sandboxes (the front door), opts.order: place among the others (lower first),
+  // opts.under: the page that leads to it. It is not in the menu then, and that one stays marked.
   registerPage(id, label, view, opts) {
     const o = opts || {};
-    if (!PAGES.some(p => p.id === id)) PAGES.push({ id, label, icon: o.icon || 'shield', badge: o.badge, main: !!o.main, order: Number.isFinite(o.order) ? o.order : 100 });
+    if (!PAGES.some(p => p.id === id)) PAGES.push({ id, label, icon: o.icon || 'shield', badge: o.badge, main: !!o.main, under: o.under, order: Number.isFinite(o.order) ? o.order : 100 });
     VIEWS[id] = view;
     renderChrome();
   },
