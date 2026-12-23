@@ -12,9 +12,8 @@ instructions aimed at the AI, AgentWarden:
 
 1. records a `tool.injection` event, with severity, the kinds of signal and the matched passages
    (shortened, with secrets redacted). The activity feed says:
-   *"Warning: Claude Code's request to read the file \notes.md returned text that looks like
-   instructions aimed at the AI (possible prompt injection). AgentWarden told Claude Code to
-   treat it as untrusted data and not to follow it."*
+   *"Warning: Claude Code asked to read the file \notes.md. The answer looks like it has hidden
+   instructions for the AI. AgentWarden told Claude Code not to follow them."*
 2. adds a warning for the model right after that tool result. The warning says the content is
    untrusted data, not to follow instructions in it, and to tell the user. It does not quote the
    passage, so it gives the attacker's text no extra weight.

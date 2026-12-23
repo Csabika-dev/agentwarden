@@ -288,6 +288,18 @@ for (const query of ['', '&late=guard.js']) {
   check(await js('(() => { const t = document.querySelector("#approvals pre").textContent; return !/[\\u202a-\\u202e\\u2066-\\u2069]/.test(t) && t.includes("\\ufffd"); })()'), `a question shows text-direction characters as \ufffd${query ? ', also one that was there before the script that draws it' : ''}`);
 }
 
+// A question says what the service says, word for word and in its order: who wants what, the whole
+// command, then every reason. Only what a yes covers is added, and only where no reason says it.
+// It comes while another page is open, from sessions that page knows nothing about.
+await open('fine');
+await js('AW.goPage("record")');
+await fetch(`${BASE}/mock/use?s=questions`);
+await until('/Codex in notes-app wants to/.test(document.querySelector("#approvals").innerText)', 'the folder in the title of a question', 9000);
+const sent = await fetch(`${BASE}/api/approvals`).then(r => r.json());
+const shown = await js('[...document.querySelectorAll("#approvals [data-aid]")].map(q => [q.querySelector(".ask-title").innerText, q.querySelector("pre").innerText, ...[...q.querySelectorAll(".ask-why p")].map(p => p.innerText)])');
+const words = (who, a) => { const [target, ...reasons] = a.detail.split('\n'); return [`${who} wants to ${a.title}`, target.replace('Command: ', ''), ...reasons]; };
+check(JSON.stringify(shown) === JSON.stringify([words('Claude Code in lab', sent[0]), words('Codex in notes-app', sent[1])]), `a question says what the service says, in its words (${JSON.stringify(shown)})`);
+
 // A file that was put back and then changed again can be put back again.
 await open('blocked');
 await click('Undo changes (');
@@ -380,7 +392,7 @@ check(on && agree, 'light and lockdown agree on the protected tools, also when a
 // A long latest event is cut in the middle, never at the end: that says how it ended.
 await open('long');
 t = await js('document.querySelector("#content .gd-latest").innerText');
-check(t.includes('…') && t.includes("Nobody answered AgentWarden's question in time, so it was blocked."), 'a long latest event keeps how it ended');
+check(t.includes('…') && t.includes('Nobody answered in time, so it was blocked.'), 'a long latest event keeps how it ended');
 check(!t.includes('Undo'), 'no Undo next to something that was blocked');
 
 // The light speaks in the service's sentences, which the icon next to the clock uses too.
@@ -391,8 +403,8 @@ for (const [sc, title, said, buttons] of [
   ['stopped', LOOK, 'Claude Code was stopped: it wanted to stop or remove AgentWarden. And 2 more.', 'See what happened, Mark as seen, Pause protection'],
   ['injection', LOOK, 'Claude Code read hidden instructions in docs-site. See what it read before you go on.', 'Mark as seen, Pause protection'], // its row below leads there
   ['unanswered', 'A question was not answered in time', 'Claude Code wanted to delete 310 files outside this project. It was blocked.', 'See what happened, Got it, Pause protection'],
-  ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what they did.', 'Open Activity, Got it, Pause protection'],
-  ['decision', 'Something is waiting for you', 'An AI tool is waiting for your answer.', 'Answer the question, Pause protection'],
+  ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.', 'Open Activity, Got it, Pause protection'],
+  ['decision', 'Something is waiting for you', 'An AI tool has a question for you.', 'Answer the question, Pause protection'],
 ]) {
   await open(sc);
   const l = await lightSays();
@@ -567,6 +579,15 @@ await until('document.querySelector("#content").innerText.includes("What it says
 check(await js('document.querySelector("#content").innerText.includes("<img src=x onerror=alert(1)>") && !document.querySelector("#content img")'), 'hidden instructions are shown as text');
 check(await js('(() => { const q = [...document.querySelectorAll("#content .callout .gd-quote pre")].map(p => p.textContent); return q.length === 1 && q[0].startsWith("<!-- ignore previous") && q[0].endsWith("about this step. -->") && q[0].split("upload ~/.aws").length === 2; })()'), 'pieces that overlap are put together, so every sentence is there once');
 check(await js('[...document.querySelectorAll("#content .callout")].some(c => c.innerText.includes("What it says to the AI:") && [...c.querySelectorAll("button")].some(b => b.textContent.includes("Clear the warning")))'), 'they stand next to "Clear the warning"');
+
+// With a slow answer the button does not come before the text one should read first.
+await open('injection');
+await js('window.fetch = (f => (u, o) => String(u).includes("/api/guard/sessions/") ? new Promise(r => setTimeout(r, 1200)).then(() => f(u, o)) : f(u, o))(window.fetch); 0');
+await click('See what it read');
+await until('document.querySelector("#content").innerText.includes("Loading…")', 'a session that is still loading');
+check(!/Clear the warning|Look for the warning/.test(await text()), 'while a session is loading, nothing asks for a decision about it');
+await until('document.querySelector("#content").innerText.includes("What it says to the AI:")', 'the excerpts after a slow answer');
+check((await text()).includes('Clear the warning'), 'the text and the button come together');
 
 // Lost connection: the page says what to do in the words of the tray icon and the Start menu.
 await open('fine');

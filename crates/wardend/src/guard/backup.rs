@@ -125,35 +125,48 @@ fn shown_path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// A path as text that says all of it. On Linux a name can hold bytes that are no text: each
-/// is a NUL here, which no path can hold, and two hex digits.
+/// A path as text that says all of it. A name can hold what is no text (bytes on Linux, half a
+/// character pair on Windows): each such piece is a NUL here, which no path can hold, and its
+/// value in [`DIGITS`] hex digits.
 fn exact(p: &Path) -> String {
-    #[cfg(unix)]
-    if p.to_str().is_none() {
-        use std::fmt::Write;
-        let mut text = String::new();
-        for part in std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).utf8_chunks() {
-            text.push_str(part.valid());
-            part.invalid().iter().for_each(|b| _ = write!(text, "\0{b:02x}"));
-        }
-        return text;
+    if let Some(text) = p.to_str() {
+        return text.to_string();
     }
-    shown_path(p)
+    let mut text = String::new();
+    let odd = |text: &mut String, n: u16| {
+        use std::fmt::Write;
+        let _ = write!(text, "\0{n:0w$x}", w = DIGITS);
+    };
+    #[cfg(unix)]
+    for part in std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).utf8_chunks() {
+        text.push_str(part.valid());
+        part.invalid().iter().for_each(|b| odd(&mut text, u16::from(*b)));
+    }
+    #[cfg(windows)]
+    for c in char::decode_utf16(std::os::windows::ffi::OsStrExt::encode_wide(p.as_os_str())) {
+        match c {
+            Ok(c) => text.push(c),
+            Err(half) => odd(&mut text, half.unpaired_surrogate()),
+        }
+    }
+    text
 }
+
+const DIGITS: usize = if cfg!(windows) { 4 } else { 2 };
 
 /// The path that [`exact`] wrote down.
 fn from_exact(text: &str) -> PathBuf {
-    #[cfg(unix)]
-    if let Some((start, rest)) = text.split_once('\0') {
-        let mut bytes = start.as_bytes().to_vec();
-        for part in rest.split('\0') {
-            let byte = part.get(..2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
-            bytes.extend(byte);
-            bytes.extend_from_slice(part[if byte.is_some() { 2 } else { 0 }..].as_bytes());
-        }
-        return <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into();
+    let Some((start, rest)) = text.split_once('\0') else { return PathBuf::from(text) };
+    let mut name = std::ffi::OsString::from(start);
+    for part in rest.split('\0') {
+        let odd = part.get(..DIGITS).and_then(|hex| u16::from_str_radix(hex, 16).ok());
+        #[cfg(unix)]
+        name.push(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&odd.map(|b| b as u8).into_iter().collect::<Vec<u8>>()));
+        #[cfg(windows)]
+        name.push(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&odd.into_iter().collect::<Vec<u16>>()));
+        name.push(&part[if odd.is_some() { DIGITS } else { 0 }..]);
     }
-    PathBuf::from(text)
+    name.into()
 }
 
 /// A smaller total for the test daemon with this data folder.
@@ -199,11 +212,19 @@ fn clean(c: PathBuf) -> PathBuf {
 
 #[cfg(windows)]
 fn clean(c: PathBuf) -> PathBuf {
-    let s = c.to_string_lossy();
-    match s.strip_prefix(r"\\?\UNC\") {
-        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
-        None => PathBuf::from(s.trim_start_matches(r"\\?\").to_string()),
-    }
+    use std::path::{Component, Prefix};
+    let mut parts = c.components();
+    let start = match parts.next() {
+        Some(Component::Prefix(p)) => p.kind(),
+        _ => return c,
+    };
+    let start = match start {
+        Prefix::VerbatimDisk(letter) => std::ffi::OsString::from(format!("{}:", letter as char)),
+        Prefix::VerbatimUNC(server, share) => [std::ffi::OsStr::new(r"\\"), server, std::ffi::OsStr::new(r"\"), share].into_iter().collect(),
+        _ => return c,
+    };
+    // (What is left begins with the root.)
+    Path::new(&start).join(parts.as_path())
 }
 
 /// Whether a path lies on a local fixed disk, judged from its text and the drive's type
@@ -551,7 +572,7 @@ pub(crate) fn norm_of(p: &Path) -> String {
 /// two files there; taken for one, the second would be changed without a copy.
 pub(crate) fn id_of(p: &Path) -> String {
     if cfg!(windows) {
-        norm_of(p)
+        exact(p).replace('\\', "/").to_lowercase()
     } else if fsafe::tells_case_apart(p.parent().unwrap_or(p)) {
         exact(p)
     } else {

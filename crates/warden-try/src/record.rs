@@ -6,6 +6,7 @@ use warden_core::audit::{self, ScanFrom};
 use warden_core::event::{Event, Severity};
 use warden_core::guard;
 use warden_core::humanize::describe;
+use warden_core::hz_light;
 use warden_core::trust::{Ledger, Subject, Trust};
 
 use crate::check::draft;
@@ -41,6 +42,12 @@ pub fn seal(q: &Value) -> Result<Value, String> {
     Ok(json!({ "line": line, "summary": human.summary, "tone": human.tone }))
 }
 
+/// What the light calls out about a record of a session that works in `cwd`; null for nothing.
+pub fn alarm(q: &Value) -> Result<Value, String> {
+    let e: Event = serde_json::from_str(q["line"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+    Ok(json!({ "alarm": hz_light::alarm(&e, q["cwd"].as_str()) }))
+}
+
 /// Checks the whole record from its first entry (`GET /api/audit/verify`).
 pub fn verify(q: &Value) -> Result<Value, String> {
     let lines = q["lines"].as_str().unwrap_or_default();
@@ -55,7 +62,7 @@ pub fn verify(q: &Value) -> Result<Value, String> {
 fn name(l: &Ledger, s: &Subject) -> String {
     match s.kind.as_str() {
         "tool" => guard::tool_name(&s.id).to_string(),
-        _ => l.session_tool(s).map_or("Guard mode session".into(), |t| format!("{} session", guard::tool_name(t))),
+        _ => l.session_tool(s).map_or("Session of an AI tool".into(), |t| format!("{} session", guard::tool_name(t))),
     }
 }
 

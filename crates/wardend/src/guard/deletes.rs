@@ -36,17 +36,21 @@ pub struct Limits {
 
 pub const LIMITS: Limits = Limits { time: Duration::from_millis(1000), entries: 20_000, save: 2_000 };
 
-/// Smaller limits for the test daemon with this data folder.
+/// Fewer entries or copies for the test daemon with this data folder.
 #[cfg(test)]
 pub static TEST_LIMITS: std::sync::Mutex<Vec<(PathBuf, Limits)>> = std::sync::Mutex::new(Vec::new());
 
-/// The limits for one daemon (tests can make them smaller).
+/// The limits for one daemon.
+#[cfg(not(test))]
 pub fn limits(_data: &Path) -> Limits {
-    #[cfg(test)]
-    if let Some((_, l)) = TEST_LIMITS.lock().unwrap().iter().find(|(d, _)| d == _data) {
-        return *l;
-    }
     LIMITS
+}
+
+/// A test daemon gets more time: what a test sees must not depend on how busy the PC is.
+#[cfg(test)]
+pub fn limits(data: &Path) -> Limits {
+    let own = TEST_LIMITS.lock().unwrap().iter().find(|(d, _)| d == data).map(|(_, l)| *l);
+    Limits { time: Duration::from_secs(20), ..own.unwrap_or(LIMITS) }
 }
 
 /// Free disk space kept for the person when copies are made.

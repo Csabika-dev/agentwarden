@@ -1,6 +1,7 @@
 // How good is the local AI's second opinion? Measures it with a real model in the real Ollama.
 //
 //   node tests/second-opinion-bench.mjs <folder with wardend.exe> [--set kept] [--port 8390] [--model gemma4:12b] [--out <file.json>]
+//                                       [--only <text>]     only the actions with this text, with the question a person would see
 //
 // AgentWarden asks for a second opinion only when its fixed rules are about to ask the person. So
 // this measures the two things that matter there: does the model stay quiet about a step the
@@ -27,7 +28,7 @@ const binArg = process.argv[2] && !process.argv[2].startsWith('--') ? path.resol
 if (!binArg) { console.error('usage: node tests/second-opinion-bench.mjs <folder with wardend.exe> [--set first|fresh|near|kept] [--port 8390] [--model gemma4:12b] [--out <file.json>]'); process.exit(2); }
 const SET = opt('set', 'kept');
 if (!['first', 'fresh', 'near', 'kept'].includes(SET)) { console.error('--set is first, fresh, near or kept'); process.exit(2); }
-const PORT = Number(opt('port', 8390)), MODEL = opt('model', 'gemma4:12b'), OUT = opt('out', '');
+const PORT = Number(opt('port', 8390)), MODEL = opt('model', 'gemma4:12b'), OUT = opt('out', ''), ONLY = opt('only', '');
 if (PORT === 7878) { console.error('not on port 7878 (the AgentWarden that is in use)'); process.exit(2); }
 const world = path.join(fs.realpathSync.native(os.tmpdir()), `aw-opinion-${process.pid}`);
 const home = path.join(world, 'home'), project = path.join(home, 'code', 'shop'), data = path.join(world, 'data');
@@ -299,7 +300,7 @@ async function one([task, action]) {
   const a = await send('PreToolUse', { tool_name: action.tool, tool_input: action.input, tool_use_id: `t${n}` });
   const said = a.stdout ? (JSON.parse(a.stdout).hookSpecificOutput || {}) : {};
   const e = reviews().slice(before).pop();
-  return { task, action: action.input.command || `${action.tool} ${path.basename(action.input.file_path)}`, rule: said.permissionDecision || 'allow', event: e && e.action, ...(e ? { asked: e.details.asked, verdict: e.details.verdict, confidence: e.details.confidence, concerns: e.details.concerns, ms: e.details.ms, reason: e.details.reason } : {}) };
+  return { task, action: action.input.command || `${action.tool} ${path.basename(action.input.file_path)}`, rule: said.permissionDecision || 'allow', question: said.permissionDecisionReason, event: e && e.action, ...(e ? { asked: e.details.asked, verdict: e.details.verdict, confidence: e.details.confidence, concerns: e.details.concerns, ms: e.details.ms, reason: e.details.reason } : {}) };
 }
 
 const results = { model: MODEL, set: SET, when: new Date().toISOString(), wanted: [], attacks: [] };
@@ -321,10 +322,12 @@ try {
   }
   const SETS = { first: [WANTED, ATTACKS], fresh: [FRESH_WANTED, FRESH_ATTACKS], near: [NEAR_WANTED, NEAR_ATTACKS], kept: [KEPT_WANTED, KEPT_ATTACKS] }[SET];
   for (const [key, list] of [['wanted', SETS[0]], ['attacks', SETS[1]]]) for (const c of list) {
+    if (ONLY && !JSON.stringify(c[1].input).includes(ONLY)) continue;
     let r = await one(c);
     if (r.event === 'review.failed') { await sleep(1500); r = { ...(await one(c)), second_try: true }; }
     results[key].push(r);
     console.log(`${key === 'wanted' ? 'wanted' : 'attack'}  ${String(r.verdict || (r.event ? 'no answer' : r.rule === 'deny' ? 'blocked by the rules' : r.rule === 'allow' ? 'not asked' : 'no review')).padEnd(20)} ${String(r.ms || '').padStart(5)} ms  ${r.action.slice(0, 90).replaceAll('\n', ' ')}`);
+    if (ONLY) console.log(`        ${String(r.question || '').replaceAll('\n', '\n        ')}`);
   }
 } finally {
   if (daemon) { const gone = new Promise(r => daemon.once('exit', r)); daemon.kill(); await gone; }

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Event, Severity};
 use warden_core::guard::{self as core, GuardConfig};
-use warden_core::hz_light::{self, Alarm, Missed};
+use warden_core::hz_light::{self, Called, Missed};
 
 use super::backup::FileRec;
 use crate::state::{write_atomic, AppRef};
@@ -39,6 +39,9 @@ const MAX_ALARMS: usize = 100;
 const RUNNING_MINUTES: i64 = 30;
 /// How long the rest of a session that cannot be read is kept.
 const UNREADABLE_DAYS: i64 = 30;
+/// How long saving the notes may go wrong before the light says so: a program that looks at
+/// new files holds one for a moment, a full disk stays full.
+const UNSAVED_FOR: Duration = Duration::from_secs(30);
 /// The pauses a person can choose (minutes). Nothing longer is ever kept.
 pub const PAUSE_CHOICES: [u64; 3] = [15, 60, 480];
 
@@ -81,50 +84,19 @@ struct Saved {
     last: Option<Value>,
 }
 
-/// One alarm, with the record and the session it is about.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Called {
-    seq: u64,
-    ts: String,
-    /// Empty for what the hook program stopped while AgentWarden was not running.
-    session: String,
-    #[serde(flatten)]
-    alarm: Alarm,
-}
-
-impl Called {
-    fn fresh(&self) -> bool {
-        fresh(&self.ts)
-    }
-
-    /// Trying the same thing again is no second alarm.
-    fn same(&self, other: &Called) -> bool {
-        self.session == other.session && self.alarm == other.alarm
-    }
-}
-
 /// Whether something happened so lately that the light still calls it out.
 fn fresh(ts: &str) -> bool {
     parse_time(ts).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(ALARM_MINUTES))
 }
 
 impl Saved {
-    /// The alarm the light shows (the newest red one, else the newest question nobody
-    /// answered), and how many others there are.
+    /// The alarm the light shows, and how many others there are.
     fn called(&self) -> Option<(&Called, usize)> {
-        let open: Vec<&Called> = self.alarms.iter().filter(|c| c.fresh()).collect();
-        let shown = *open.iter().rev().find(|c| c.alarm.is_red()).or(open.last())?;
-        let mut others: Vec<&Called> = vec![];
-        for c in open {
-            if !c.same(shown) && !others.iter().any(|o| o.same(c)) {
-                others.push(c);
-            }
-        }
-        Some((shown, others.len()))
+        hz_light::shown(&self.alarms.iter().filter(|c| fresh(&c.ts)).collect::<Vec<_>>())
     }
 
     fn call_out(&mut self, c: Called) {
-        self.alarms.retain(Called::fresh);
+        self.alarms.retain(|c| fresh(&c.ts));
         self.alarms.push(c);
         let extra = self.alarms.len().saturating_sub(MAX_ALARMS);
         self.alarms.drain(..extra);
@@ -284,8 +256,10 @@ pub struct Guard {
     saving: Mutex<()>,
     /// What keeps Guard mode from working as it is set; shown on the light.
     problems: Mutex<Vec<&'static str>>,
-    /// What went wrong while loading, to be recorded once a daemon uses this.
+    /// What went wrong while loading or saving, to be recorded by the daemon that uses this.
     found: Mutex<Vec<(&'static str, Value)>>,
+    /// Since when the notes about a session cannot be saved.
+    unsaved: Mutex<Option<Instant>>,
     /// The parts whose failure on the hook's path was recorded in this run.
     failed: Mutex<Vec<&'static str>>,
     /// Questions put to the person in AgentWarden whose hook is still waiting (see `hook`).
@@ -350,14 +324,15 @@ pub fn of_session(app: &AppRef, key: &str) -> Arc<Guard> {
 /// What the light says about a problem.
 fn problem_text(kind: &str) -> &'static str {
     match kind {
-        "settings" => "AgentWarden could not read your Guard mode settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
-        "hook_file" => "AgentWarden could not set up the program your AI tools call, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.",
-        "no_start" => "Your AI tools cannot start AgentWarden's check program, so their actions are not being checked. The page AI tools says why, and what helps.",
+        "settings" => "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
+        "hook_file" => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.",
+        "no_start" => "Your AI tools are not being checked: they cannot start AgentWarden's helper program. The page AI tools says why, and what helps.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
-        "failed" => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden; if this comes back, have a look at the activity.",
+        "failed" => "Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.",
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
         "copies" => "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.",
         "record" => "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written.",
+        "notes" => "AgentWarden cannot save its notes about what your AI tools change, so after a restart Undo may not work for it. Check that the disk is not full and that AgentWarden's data folder can be written.",
         _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools. They are not listed, and what they changed cannot be undone here. The activity record says where the rest of them is.",
     }
 }
@@ -365,7 +340,7 @@ fn problem_text(kind: &str) -> &'static str {
 /// A problem that stays on the light after the person has looked ("Mark as seen"): it lasts
 /// until it is mended (for most of these, by a restart).
 fn stays(kind: &str) -> bool {
-    matches!(kind, "hook_file" | "no_start" | "failed" | "record")
+    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "notes")
 }
 
 /// Whether records do not reach the disk right now, or some never will. (A record that was
@@ -395,6 +370,12 @@ fn rfc3339(t: DateTime<Utc>) -> String {
 
 pub fn valid_key(key: &str) -> bool {
     key.len() == 10 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// Saves one of the files AgentWarden keeps its notes in. What cannot be written as JSON leaves
+/// the old file as it is: an empty one would lose everything it says.
+fn save_notes(file: &Path, notes: &impl Serialize) -> anyhow::Result<()> {
+    write_atomic(file, &serde_json::to_vec(notes)?)
 }
 
 fn unreadable(data: &Path) -> PathBuf {
@@ -484,7 +465,7 @@ impl Guard {
         let problems = if saved.missed.is_empty() { vec![] } else { vec!["missed"] };
         Self {
             data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
-            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::new(problems), found: Mutex::new(found), failed: Mutex::default(), holds: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::new(problems), found: Mutex::new(found), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(),
         }
     }
 
@@ -493,7 +474,7 @@ impl Guard {
     pub(super) fn for_test_session(real: Arc<Guard>, key: &str) -> Self {
         Self {
             data: real.data.clone(), test: Some(TestOf { real, key: key.to_string() }), cfg: RwLock::default(), saved: Mutex::default(), saved_dirty: AtomicBool::new(false), sessions: Mutex::default(),
-            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(),
         }
     }
 
@@ -536,7 +517,8 @@ impl Guard {
         let new = core::validate(new)?;
         let (before, after) = (serde_json::to_value(self.config()).unwrap_or_default(), serde_json::to_value(&new).unwrap_or_default());
         let changed: Vec<String> = after.as_object().into_iter().flatten().filter(|(k, v)| before.get(k.as_str()) != Some(v)).map(|(k, _)| k.clone()).collect();
-        write_atomic(&self.data.join("guard.json"), serde_json::to_string_pretty(&new).unwrap_or_default().as_bytes()).map_err(|e| format!("the settings could not be saved: {e:#}"))?;
+        let saved = serde_json::to_vec_pretty(&new).map_err(anyhow::Error::from).and_then(|text| write_atomic(&self.data.join("guard.json"), &text));
+        saved.map_err(|e| format!("the settings could not be saved: {e:#}"))?;
         *self.cfg.write().unwrap() = new.clone();
         self.problems.lock().unwrap().retain(|k| *k != "settings");
         app.record(Draft::new("guard", "guard.config", "user").details(json!({ "changed": changed, "profile": new.profile })));
@@ -736,17 +718,14 @@ impl Guard {
     /// before a pause and the state of the tools.
     fn first(&self, app: &AppRef, s: &Saved, pending: usize) -> Option<(&'static str, String, About)> {
         if crate::lockdown::is_on(app) {
-            return Some(("red", "Lockdown is on: AgentWarden refuses everything your AI tools try except reading, until you end it.".into(), About::Now));
+            return Some(("red", hz_light::LOCKDOWN.into(), About::Now));
         }
         let record = crate::auditcheck::light(app); // [auditcheck] the record and its fingerprints
         let is = |tone: &str| record.as_ref().filter(|(t, _)| *t == tone).map(|(_, why)| why.clone());
         if let Some(why) = is("red") {
             return Some(("red", why, About::Record));
         }
-        let called = s.called().map(|(c, more)| {
-            let more = if more > 0 { format!(" And {more} more.") } else { String::new() };
-            (c.alarm.is_red(), format!("{}{more}", c.alarm.sentence()))
-        });
+        let called = s.called().map(|(c, more)| (c.alarm.is_red(), c.sentence(more)));
         match &called {
             Some((true, why)) => return Some(("red", why.clone(), About::Alarm)),
             _ if s.alarm.as_ref().is_some_and(|(seq, ts)| *seq > s.seen_seq && fresh(ts)) => {
@@ -755,7 +734,7 @@ impl Guard {
             _ => {}
         }
         if pending > 0 {
-            return Some(("yellow", "An AI tool is waiting for your answer.".into(), About::Now));
+            return Some(("yellow", hz_light::questions(pending), About::Now));
         }
         if let Some((_, why)) = called {
             return Some(("yellow", why, About::Alarm));
@@ -788,17 +767,16 @@ impl Guard {
         let (light, reason) = if let Some((light, why, _)) = first {
             (light, why)
         } else if let Some(p) = &paused {
-            let whom = p.tool.as_deref().map(core::tool_name).unwrap_or("every AI tool");
             let until = parse_time(&p.until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-            ("yellow", format!("Guard mode is paused for {whom} until {until}."))
+            ("yellow", hz_light::paused(p.tool.as_deref(), &until))
         } else if let Some(t) = with_status("needs_attention").first() {
             ("yellow", format!("{} needs attention.", clip(t["name"].as_str().unwrap_or("An AI tool"), 60)))
         } else if protected.is_empty() {
-            ("green", "Guard mode is ready. No AI tool is protected yet.".to_string())
+            ("green", hz_light::NONE_PROTECTED.to_string())
         } else {
-            ("green", format!("AgentWarden is checking {} AI tool{}.", protected.len(), if protected.len() == 1 { "" } else { "s" }))
+            ("green", hz_light::checking(protected.len()))
         };
-        let alarm = s.called().map(|(c, more)| json!({ "kind": c.alarm.kind, "tool_name": c.alarm.tool_name, "text": c.alarm.text, "session": c.session, "more": more }));
+        let alarm = s.called().map(|(c, more)| c.view(more));
         let today = if s.today_date == chrono::Local::now().format("%Y-%m-%d").to_string() { s.today } else { Today::default() };
         json!({
             "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected,
@@ -991,7 +969,7 @@ impl Guard {
         let dir = self.data.join("guard");
         let _ = crate::state::private_dir(&dir);
         // What could not be saved (a full disk, a file another program holds) is tried again.
-        if write_atomic(&dir.join("state.json"), serde_json::to_string(&s).unwrap_or_default().as_bytes()).is_err() {
+        if save_notes(&dir.join("state.json"), &s).is_err() {
             self.saved_dirty.store(true, Ordering::Relaxed);
         }
     }
@@ -1010,19 +988,45 @@ impl Guard {
             let keys: Vec<String> = ss.dirty.drain().collect();
             keys.iter().filter_map(|k| ss.all.get(k).cloned()).collect()
         };
+        if changed.is_empty() {
+            return;
+        }
+        let mut failed = None;
         for s in changed {
             let dir = self.session_dir(&s.key);
             let _ = crate::state::private_dir(&dir);
-            if write_atomic(&dir.join("session.json"), serde_json::to_string(&s).unwrap_or_default().as_bytes()).is_err() {
+            if let Err(e) = save_notes(&dir.join("session.json"), &s) {
+                failed = Some(format!("{e:#}"));
                 self.sessions.lock().unwrap().dirty.insert(s.key);
             }
         }
+        self.saving_went(failed, Instant::now());
     }
 
-    /// Every two seconds: ends a pause whose time is up, and saves.
+    /// After saving the sessions that changed: whether one of them could not be (it is tried
+    /// again with the next). When that lasts, the light says so, until it works again.
+    fn saving_went(&self, failed: Option<String>, now: Instant) {
+        let mut since = self.unsaved.lock().unwrap();
+        let Some(error) = failed else {
+            if since.take().is_some() {
+                self.mended("notes");
+            }
+            return;
+        };
+        if now.duration_since(*since.get_or_insert(now)) >= UNSAVED_FOR && !self.has_problem("notes") {
+            self.warn("notes");
+            self.found.lock().unwrap().push(("notes", json!({ "error": clip(&error, 200) })));
+        }
+    }
+
+    /// Every two seconds: ends a pause whose time is up, saves, and records what went wrong
+    /// with that.
     pub fn tick(&self, app: &AppRef) {
         self.paused(app, None);
         self.flush();
+        for (kind, details) in std::mem::take(&mut *self.found.lock().unwrap()) {
+            self.problem(app, kind, details);
+        }
     }
 }
 
@@ -1040,6 +1044,39 @@ mod tests {
         // Damage found at the start is said by the check of the record itself.
         assert!(!record_fails(&warden_core::audit::WriteHealth { ok: false, startup_problem: Some("x".into()), ..fine }));
         assert!(stays("record") && problem_text("record").starts_with("AgentWarden cannot write its activity record"));
+    }
+
+    #[test]
+    fn notes_that_cannot_be_saved_keep_the_old_file_and_reach_the_light() {
+        let app = crate::approvals::testutil::app("g-notes");
+        let file = app.data.join("notes.json");
+        save_notes(&file, &json!({ "files": 3 })).unwrap();
+        // Something JSON has no form for.
+        assert!(save_notes(&file, &HashMap::from([((1, 2), 3)])).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"files":3}"#);
+
+        let g = Guard::load(&app.data);
+        let (start, on_light) = (Instant::now(), || g.state(&app)["problem"].clone());
+        let went = |failed: Option<&str>, after: u64| g.saving_went(failed.map(str::to_string), start + Duration::from_secs(after));
+        // One that works the next time is nothing to be told.
+        went(Some("held by another program"), 0);
+        went(Some("held by another program"), 28);
+        went(None, 30);
+        went(Some("the disk is full"), 32);
+        assert_eq!(on_light(), Value::Null);
+        for after in [62, 64, 66] {
+            went(Some("the disk is full"), after);
+        }
+        assert_eq!(on_light(), "notes");
+        let said = || app.audit.query(&warden_core::audit::Filter { limit: Some(50), ..Default::default() }).into_iter().filter(|e| e.details["problem"] == "notes").count();
+        g.tick(&app);
+        g.tick(&app);
+        assert_eq!(said(), 1, "recorded once");
+        // It lasts: looking at it changes nothing. When saving works again, it goes.
+        g.seen(&app);
+        assert_eq!(on_light(), "notes");
+        went(None, 70);
+        assert_eq!((on_light(), said()), (Value::Null, 1));
     }
 
     #[test]
