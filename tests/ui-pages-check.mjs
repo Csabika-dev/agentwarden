@@ -861,6 +861,10 @@ try {
       await goTo('settings');
       const about = (await js('document.querySelector("[data-slot=about]").innerText') || '').replace(/\s+/g, ' ');
       check(about.includes('200,000 entries (189 MB), ') && about.includes(name === 'checking' ? 'being checked' : words.want[0]), `record ${name}: Settings says the same (${about.slice(0, 220)})`);
+      // The card below it compared the record earlier: it must not go on saying "Unchanged" in green.
+      const compared = (await js('document.querySelector("[data-slot=auditcheck]").innerText') || '').replace(/\s+/g, ' ');
+      const late = compared.includes('Not any more: The record was unchanged at this check, but something is wrong with it now.');
+      check(name === 'checking' ? !late : !compared.includes('Unchanged: ') && late === (second.verdict.state === 'intact'), `record ${name}: the card about the last comparison fits (${compared.slice(150, 330)})`);
     }, ['*/api/status*', '*/api/audit/verify*']);
   }
   // A sandbox that could not be opened after a crash keeps its row in the list, which says why and
