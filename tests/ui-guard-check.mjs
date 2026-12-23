@@ -347,6 +347,9 @@ await open('fine', { query: '&late=integrations.js' });
 check(await js('document.querySelectorAll("[data-slot=gd-tools] .awi-tool").length') === 3, 'the AI tools keep their rows when their script comes after the answers');
 await sleep(4500);
 check(await js('document.querySelectorAll("[data-slot=gd-tools] .awi-tool").length') === 3 && await js('document.querySelectorAll("[data-slot=gd-tools] section").length') === 1, 'and after the next look they are there once');
+// The part that compares the record once asked for its result only if it was there before the answers, so on a busy PC a changed record had no row.
+await open('trouble', { query: '&late=auditcheck.js' });
+check(await until('document.querySelector("[data-slot=gd-todo]").innerText.includes("The activity record was changed")', 'the row about the changed record'), 'a changed record has its row when that script comes after the answers');
 
 // A pause of one tool says which tool.
 await open('fine');
