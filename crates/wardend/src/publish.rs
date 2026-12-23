@@ -120,11 +120,27 @@ impl Sessions {
     }
 }
 
+/// The first format of `known.json` in which only a yes adds a destination. Up to version 0.2.1
+/// a no in Guard mode added one too, and a file from then does not tell the two apart.
+const YES_ONLY: u32 = 1;
+
 /// Destinations the person said yes to, per project.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct KnownFile {
+    /// 0 when an older version wrote the file (see [`YES_ONLY`]).
+    #[serde(default)]
+    format: u32,
     #[serde(default)]
     projects: Vec<KnownProject>,
+    /// What was left out of an older version's list, for the Settings page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forgotten: Option<Forgotten>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Forgotten {
+    removed: usize,
+    ts: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,23 +189,41 @@ fn shared(app: &AppRef) -> Option<Arc<Shared>> {
 }
 
 /// The saved destinations, checked: a damaged or edited file never adds an address that
-/// does not look like one, nor more than the caps.
-fn checked(mut k: KnownFile) -> KnownFile {
+/// does not look like one, nor more than the caps. The second value says that some were left
+/// out because an older version may have saved them after a no (see [`YES_ONLY`]).
+fn checked(mut k: KnownFile) -> (KnownFile, bool) {
     k.projects.retain(|p| !p.key.is_empty() && p.key.len() <= 1000);
     k.projects.truncate(MAX_PROJECTS);
+    let mut left_out = 0;
     for p in &mut k.projects {
         p.destinations.retain(|d| core::approved_addresses(&format!("dest:{}", d.address)) == [d.address.clone()]);
         p.destinations.truncate(MAX_DESTINATIONS);
         p.folder = core::shown(&p.folder);
+        if k.format < YES_ONLY {
+            let before = p.destinations.len();
+            // A sandbox's destinations were only ever saved after a yes.
+            p.destinations.retain(|d| d.from == "sandbox");
+            left_out += before - p.destinations.len();
+        }
     }
-    k
+    if left_out > 0 {
+        k.projects.retain(|p| !p.destinations.is_empty());
+        k.forgotten = Some(Forgotten { removed: left_out, ts: warden_core::now_rfc3339() });
+    }
+    k.format = YES_ONLY;
+    (k, left_out > 0)
 }
 
 fn install(app: &AppRef) -> Arc<Shared> {
     let file = app.data.join("publish").join("known.json");
-    let known: KnownFile = crate::follow::load(app, &file);
-    let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), tests: HashSet::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(checked(known)) });
+    let (known, some_left_out) = checked(crate::follow::load(app, &file));
+    let removed = known.forgotten.as_ref().map_or(0, |f| f.removed);
+    let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), tests: HashSet::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(known) });
     all().lock().unwrap().insert(app.data.clone(), sh.clone());
+    if some_left_out {
+        save(app, &sh);
+        app.record(Draft::new("publish", "publish.asks_again", "daemon").details(json!({ "removed": removed })));
+    }
     sh
 }
 
@@ -665,12 +699,14 @@ impl Adviser for PublishAdviser {
 
 /// The audit log's guard checks: a yes to this adviser's question makes its addresses known
 /// for the project. Only the daemon's own records count; the addresses are checked again.
+/// "Decided by you" alone is not a yes: a no is recorded with the same word.
 fn on_event(app: &AppRef, ev: &Event) {
-    if ev.action != "guard.check" || ev.source != "daemon" {
+    if ev.action != "guard.check" || ev.source != "daemon" || ev.result != "ok" {
         return;
     }
     let d = &ev.details;
-    if d.get("decided_by").and_then(Value::as_str) != Some("you") {
+    let is = |field: &str, word: &str| d.get(field).and_then(Value::as_str) == Some(word);
+    if !is("decided_by", "you") || !is("rule", "allow") {
         return;
     }
     let mut addrs: Vec<String> = vec![];
@@ -808,7 +844,7 @@ fn listing(sh: &Shared) -> Value {
             "key": p.key, "folder": p.folder, "last": p.last,
             "destinations": p.destinations.iter().map(|d| json!({ "address": d.address, "shown": core::address_shown(&d.address), "added": d.added, "from": d.from })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "max_projects": MAX_PROJECTS, "max_destinations": MAX_DESTINATIONS,
+        "max_projects": MAX_PROJECTS, "max_destinations": MAX_DESTINATIONS, "forgotten": k.forgotten,
     })
 }
 

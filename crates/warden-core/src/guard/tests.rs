@@ -17,6 +17,7 @@ fn ctx() -> Context {
         tainted: false,
         session_files: vec![],
         other_names: vec![],
+        root: None,
     }
 }
 

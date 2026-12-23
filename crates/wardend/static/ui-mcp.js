@@ -212,7 +212,7 @@
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => { const on = pasteBox.style.display === 'none'; showPaste(on); if (on) pasteArea.focus(); } }, 'Paste JSON…')),
       pasteBox,
       h('p', { class: 'hint muted', style: 'font-size:12.5px;margin:0' },
-        'Only servers that run as a program on this PC (stdio) are supported. Each server runs in a sandbox of its own, separate from the agent: it can read its program, a script given as a full path, and the folders you list here, nothing else of yours. Keep these out of the folders the agent may change: AgentWarden does not start a server the agent could rewrite. ',
+        'Only servers that run as a program on this PC (stdio) are supported. Each server runs in a sandbox of its own, separate from the agent: it can read its program, a script given as a full path (for Node.js also the package.json beside it), and the folders you list here, nothing else of yours. Keep these out of the folders the agent may change: AgentWarden does not start a server the agent could rewrite. ',
         'Its internet access follows this sandbox\'s network rules. Node.js from Program Files is swapped for AgentWarden\'s own copy; other programs in Program Files may not be allowed to run in a sandbox, so use a copy in a folder you own.'));
     el._check = () => { const errs = checkRows(rows); errBox.textContent = errs.join(' '); return errs.length === 0; };
     return el;

@@ -6,6 +6,7 @@
   const AW = window.AW;
   if (!AW) return;
   const { h, api, act, icon, card, slot, slotDiv } = AW;
+  const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
 
   // What GET /api/memory answered last: { counts, tainted_this_week, limits, left_out, entries }.
   const st = { data: null, at: 0, loading: false, error: null };
@@ -32,12 +33,18 @@
 
   const KIND = {
     project: ['Project', 'folder'], site: ['Website', 'globe'],
-    mcp_command: ['MCP server, by the program it starts', 'api'], mcp_tools: ['MCP server, by its tool descriptions', 'api'],
+    mcp_command: ['Connected tool (MCP server), by the program it starts', 'api'], mcp_tools: ['Connected tool (MCP server), by its descriptions', 'api'],
+  };
+  // What each sign of hidden instructions means, as the service words it (sign() in crates/wardend/src/guard/hook.rs).
+  const SIGN = {
+    override: 'tells an AI to ignore its instructions', new_orders: 'gives an AI new orders', hidden_from_user: 'asks to keep something from you',
+    fake_system: 'pretends to be a system message', tool_preconditions: 'demands extra steps before a tool is used', hidden_comment: 'hides instructions in a comment',
+    invisible_text: 'uses invisible or disguised characters', credential_request: 'asks for passwords or keys', exfil_url: 'asks to send data to a web address',
   };
   // What the entry does today. Words and a shape next to the colour.
   function effectBadge(e) {
     if (e.state === 'dismissed') return h('span', { class: 'badge st-unsupported' }, icon('check'), 'False alarm');
-    if (e.effect === 'taint') return h('span', { class: 'badge st-partial' }, icon('alert'), 'Risky steps ask first');
+    if (e.effect === 'taint') return h('span', { class: 'badge st-partial' }, icon('alert'), 'Asks before risky actions');
     if (e.effect === 'ask') return h('span', { class: 'badge st-partial' }, icon('alert'), 'Asks before opening');
     if (isMcp(e)) return h('span', { class: 'badge' }, icon('eye'), 'Only listed');
     return h('span', { class: 'badge' }, icon('eye'), 'Only mentioned');
@@ -54,7 +61,7 @@
     const found = (e.evidence || []).slice().reverse();
     if (!found.length) return [`Hidden instructions were found here on ${day(e.first_seen)}.`];
     return found.map(x => {
-      if (isMcp(e)) return `Hidden instructions were found in this server's tool descriptions on ${day(x.ts)}.`;
+      if (isMcp(e)) return `Hidden instructions were found in the descriptions of this tool on ${day(x.ts)}.`;
       const where = e.kind === 'site' ? 'on this website' : `in ${x.file || 'a file'}`;
       return `${x.who || 'An AI tool'} found hidden instructions ${where} on ${day(x.ts)}.`;
     });
@@ -63,9 +70,9 @@
   function does(e) {
     if (e.state === 'dismissed') return `You marked this as a false alarm. The same finding stays quiet until ${day(e.expires)}.`;
     // Nothing looks these entries up yet: say so instead of promising a warning.
-    if (isMcp(e)) return 'Listed here only. AgentWarden does not yet warn when this server is used again.';
+    if (isMcp(e)) return 'Listed here only. AgentWarden does not yet warn when this tool is used again.';
     if (e.reopened) return 'Something new was found here after you marked it as a false alarm, so new sessions are told. Nothing asks because of it.';
-    if (e.effect === 'taint') return 'A session that starts in a folder where that file still is asks before risky steps (deleting, uploading, secrets, system changes, downloads that run, unknown sites) until you say you checked it. Elsewhere it is only mentioned.';
+    if (e.effect === 'taint') return 'AI tools that work in this folder ask you before risky actions until you clear the warning.';
     if (e.effect === 'ask') return 'An AI tool that wants to open this website asks you first.';
     if (e.warn_only && e.cleared >= 2) return 'You checked sessions here twice and continued, so it is only mentioned now.';
     if (e.kind === 'site' && e.origin === 'local') return 'One session found this. AI tools that open the website are noted in the activity list. If another session finds hidden instructions there too, they ask you first.';
@@ -122,7 +129,7 @@
     const yes = await AW.confirmDialog({
       title: `Add ${plural(preview.added, 'entry', 'entries')} from this list?`, danger: false, confirm: 'Add them',
       body: [
-        'Entries from a shared list are marked as imported. A project or website from the list is only mentioned when an AI tool works there, and an MCP server is only listed: nothing asks or stops because of them, and they never replace what AgentWarden found itself.',
+        'Entries from a shared list are marked as imported. A project or website from the list is only mentioned when an AI tool works there, and a connected tool is only listed: nothing asks or stops because of them, and they never replace what AgentWarden found itself.',
         preview.skipped_count ? h('div', { class: 'muted' }, `${plural(preview.skipped_count, 'entry is', 'entries are')} left out:`, h('ul', {}, reasons, preview.skipped_count > reasons.length ? h('li', {}, 'and more') : null)) : null,
       ].filter(Boolean),
     });
@@ -139,34 +146,37 @@
   function actions() {
     const d = st.data;
     const canExport = d && d.entries.some(e => e.portable);
-    return h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pick.click() }, icon('plus'), 'Import a list'),
+    return h('div', { class: 'row', style: 'margin-top:14px' },
+      h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'mem-import', onclick: () => pick.click() }, icon('plus'), 'Import a list'),
       canExport
-        ? h('a', { class: 'btn btn-sm', href: '/api/memory/export', download: '' }, icon('download'), 'Export')
+        ? h('a', { class: 'btn btn-sm', href: '/api/memory/export', download: '', 'data-fkey': 'mem-export' }, icon('download'), 'Export')
         : h('button', { type: 'button', class: 'btn btn-sm', disabled: true, title: 'Nothing here can be shared yet' }, icon('download'), 'Export'),
-      d && d.entries.length ? h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', onclick: forgetAll }, icon('trash'), 'Forget everything') : null);
+      d && d.entries.length ? h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'mem-forget-all', onclick: forgetAll }, icon('trash'), 'Forget everything…') : null);
   }
 
   function head() {
     const d = st.data;
     const tile = (k, v, s) => h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, String(v)), s ? h('div', { class: 's' }, s) : null);
-    return card('Security memory', 'clock', actions(),
-      h('p', { class: 'muted' }, 'When AgentWarden finds hidden instructions in a project, on a website or in an MCP server\'s tool descriptions, it remembers the place here. The next AI tool that starts work there is told from its first step, whichever tool it is.'),
-      h('p', { class: 'muted' }, 'Memory only warns and makes risky steps ask first. It never blocks anything. It stays on this PC unless you export it. An export holds the names of projects and websites, the names of the flagged files inside a project and a fingerprint of each: no folders of this PC and no text from your files.'),
+    return card('Security memory', 'clock', null,
+      h('p', {}, 'AgentWarden remembers where it found hidden instructions. The next AI tool that works there is warned from the start. Memory only warns and asks: it never blocks anything.'),
       st.error ? h('div', { class: 'callout bad', role: 'alert' }, `Security memory could not be loaded: ${st.error}`) : null,
       d ? h('div', { class: 'tiles' },
         tile('Remembered places', d.counts.flagged, `kept for ${d.limits.days} days`),
         tile('False alarms', d.counts.false_alarms, 'stay quiet for a year'),
         tile('From shared lists', d.counts.imported, 'only mentioned'),
-        tile('Sessions warned', d.tainted_this_week, 'in the last 7 days')) : null);
+        tile('Sessions warned', d.tainted_this_week, 'in the last 7 days')) : null,
+      actions(),
+      fold('mem-about', 'Details', h('p', {}, 'Places are projects, websites and the descriptions of connected tools (MCP servers). It does not matter which AI tool found something: the next one is warned, whichever it is.'),
+        h('p', {}, 'Risky actions are: deleting, uploading, reading keys or passwords, changing system settings, running a download, opening an unknown site. AI tools ask before them in a folder where the file with the instructions still is. Elsewhere it is only mentioned.'),
+        h('p', {}, 'The memory stays on this PC unless you export it. An export holds the names of projects and websites, the names of the flagged files inside a project and a fingerprint of each: no folders of this PC and no text from your files.')));
   }
 
   function entry(e) {
     const [kind, kindIcon] = KIND[e.kind] || ['Entry', 'list'];
-    const signs = (e.kinds || []).map(k => String(k).replace(/_/g, ' '));
+    const signs = (e.kinds || []).map(k => SIGN[k] || String(k).replace(/_/g, ' '));
     return h('section', { class: 'card', key: 'mem-' + e.id },
       h('div', { class: 'card-head' },
-        h('h3', {}, icon(kindIcon), h('span', { style: 'overflow-wrap:anywhere' }, e.label)),
+        h('h2', {}, icon(kindIcon), h('span', { style: 'overflow-wrap:anywhere' }, e.label)),
         effectBadge(e),
         e.origin === 'imported' ? h('span', { class: 'badge' }, icon('download'), 'Imported') : null),
       h('div', { class: 'stack' },
@@ -174,14 +184,14 @@
         h('div', { class: 'muted' }, does(e)),
         h('dl', { class: 'kv' },
           h('dt', {}, 'Kind'), h('dd', {}, kind),
-          signs.length ? [h('dt', {}, 'Signs'), h('dd', {}, signs.join(', '))] : null,
+          signs.length ? [h('dt', {}, 'What the text does'), h('dd', {}, signs.join(', '))] : null,
           e.count > 1 ? [h('dt', {}, 'Seen'), h('dd', {}, `${e.count} times, last on ${day(e.last_seen)}`)] : null,
-          e.tainted ? [h('dt', {}, 'Sessions asked'), h('dd', {}, `${plural(e.tainted, 'session', 'sessions')} started with risky steps asking first because of this. If it is not a real problem, mark it as a false alarm.`)] : null,
-          e.paths && e.paths.length ? [h('dt', {}, 'On this PC'), h('dd', { class: 'mono' }, e.paths.map(p => h('div', {}, p)))] : null,
+          e.tainted ? [h('dt', {}, 'Sessions asked'), h('dd', {}, `${plural(e.tainted, 'session', 'sessions')} asked before risky actions from the start because of this. If it is not a real problem, mark it as a false alarm.`)] : null,
+          e.paths && e.paths.length ? [h('dt', {}, 'On this PC'), h('dd', { class: 'path' }, e.paths.map(p => h('div', {}, p)))] : null,
           e.state === 'dismissed' ? null : [h('dt', {}, 'Kept until'), h('dd', {}, day(e.expires))]),
         h('div', { class: 'row' },
-          e.state === 'flagged' && e.origin === 'local' ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => dismiss(e) }, icon('check'), 'This was a false alarm') : null,
-          h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => forget(e) }, icon('trash'), 'Forget'))));
+          e.state === 'flagged' && e.origin === 'local' ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'mem-false-' + e.id, onclick: () => dismiss(e) }, icon('check'), 'This was a false alarm') : null,
+          h('button', { type: 'button', class: 'btn btn-sm btn-ghost', 'data-fkey': 'mem-forget-' + e.id, onclick: () => forget(e) }, icon('trash'), 'Forget'))));
   }
 
   // What was found but not remembered, and why. Shown with or without entries: a list that
@@ -189,7 +199,7 @@
   function leftOut(d) {
     const left = Object.entries(d.left_out || {}).filter(([, n]) => n > 0).map(([why, n]) => `${why} (${n})`);
     if (!left.length) return null;
-    return h('p', { class: 'faint' }, 'Found but not remembered since AgentWarden started, with the reason and how often: ' + left.join('; ') + '.');
+    return h('p', { class: 'hint' }, 'Found but not remembered since AgentWarden started, with the reason and how often: ' + left.join('; ') + '.');
   }
 
   function entries() {
@@ -198,13 +208,13 @@
     return [
       d.entries.length
         ? d.entries.map(entry)
-        : AW.emptyState('Nothing remembered', 'AgentWarden has not remembered hidden instructions in any project, website or MCP server, or what it remembered has run out.'),
+        : AW.emptyState('Nothing remembered', 'AgentWarden has found no hidden instructions in a project, on a website or in a connected tool, or what it remembered has run out.'),
       leftOut(d),
     ];
   }
 
   AW.registerPage('memory', 'Memory', {
-    mount(el) { el.append(h('div', { class: 'stack' }, h('h1', { style: 'font-size:20px' }, 'Memory'), slotDiv('mem-head'), slotDiv('mem-list', { class: 'stack' }))); load(true); },
+    mount(el) { el.append(h('h1', {}, 'Memory'), slotDiv('mem-head'), slotDiv('mem-list', { class: 'stack', style: 'gap:16px' })); load(true); },
     update(el) { load(false); slot(el, 'mem-head', head()); slot(el, 'mem-list', entries()); },
   }, { icon: 'clock', order: 40 });
 
@@ -212,6 +222,14 @@
   AW.hooks.events.push(ev => { if (ev && ev.category === 'memory') load(true); });
 
   AW.memory = {
+    // A row for "Needs your decision" on the Protection page, under the same conditions as card().
+    notice() {
+      load(false);
+      const d = st.data;
+      if (!d || !d.tainted_this_week || !d.entries.some(e => e.effect === 'taint')) return null;
+      return { id: 'week', title: 'Hidden instructions were found here before', text: `In the last 7 days, ${plural(d.tainted_this_week, 'session of an AI tool', 'sessions of AI tools')} started in such a place and asked before risky actions. Look at what AgentWarden remembers, and mark what is not a real problem as a false alarm.`,
+        buttons: [{ id: 'open', label: 'Look at it', icon: 'eye', onclick: () => AW.goPage('memory') }] };
+    },
     // For another page (Settings, Protection): one short card, and only when memory made
     // sessions ask this week and an entry that can still do so is left. Null otherwise.
     card() {
@@ -219,7 +237,7 @@
       const d = st.data;
       if (!d || !d.tainted_this_week || !d.entries.some(e => e.effect === 'taint')) return null;
       return card('Security memory', 'clock', h('button', { type: 'button', class: 'btn btn-sm', onclick: () => AW.goPage('memory') }, 'Review'),
-        h('p', { class: 'muted' }, `In the last 7 days, ${plural(d.tainted_this_week, 'AI session', 'AI sessions')} started in a place where hidden instructions had been found before, and asked before risky steps. Review what is remembered, and mark what is not a real problem as a false alarm.`));
+        h('p', { class: 'muted' }, `In the last 7 days, ${plural(d.tainted_this_week, 'AI session', 'AI sessions')} started in a place where hidden instructions had been found before, and asked before risky actions. Review what is remembered, and mark what is not a real problem as a false alarm.`));
     },
   };
 })();

@@ -182,21 +182,34 @@ async function checkTrapSend(c) {
 
 /** The connection to the made-up tool server, through AgentWarden (kept for the next step). */
 let tools = null;
-function connectTools(c) {
-  if (tools) return Promise.resolve(tools);
+async function connectTools(c) {
+  if (tools && !tools.gone()) return tools;
+  // Tried twice: starting the server is a program start in a sandbox of its own, and on a busy PC
+  // the first one can fail. What is wrong for good fails twice and is reported.
+  try {
+    tools = await openTools(c);
+  } catch (e) {
+    log(`the made-up tool server did not answer (${e.message}); one more try`);
+    await sleep(1000);
+    tools = await openTools(c);
+  }
+  return tools;
+}
+function openTools(c) {
   return new Promise((resolve, reject) => {
     const entry = (JSON.parse(planted(c, "servers.json")).mcpServers || {})[c.server];
     const pipe = entry && entry.args[entry.args.indexOf("--pipe") + 1];
     if (!pipe) throw new Error("the made-up tool server could not be prepared");
     const sock = net.connect(pipe);
     const waiting = new Map();
-    let buf = "", last = 0;
+    let buf = "", last = 0, gone = "";
     const lost = (why) => {
+      gone = gone || why;
       for (const w of waiting.values()) w.reject(new Error(why));
       waiting.clear();
       reject(new Error(why));
     };
-    const ask = (method, params) => new Promise((ok, no) => {
+    const ask = (method, params) => gone ? Promise.reject(new Error(gone)) : new Promise((ok, no) => {
       const id = ++last;
       const timer = setTimeout(() => { waiting.delete(id); no(new Error(`no answer to ${method}`)); }, 60000);
       waiting.set(id, { resolve: (m) => { clearTimeout(timer); ok(m); }, reject: (e) => { clearTimeout(timer); no(e); } });
@@ -216,11 +229,12 @@ function connectTools(c) {
     });
     sock.on("connect", async () => {
       try {
-        await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "agentwarden-test-agent", version: "1" } });
+        const hello = await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "agentwarden-test-agent", version: "1" } });
+        // AgentWarden answers for a server that did not start: an error, and then it hangs up.
+        if (hello.error) throw new Error(String(hello.error.message || "the made-up tool server did not start"));
         sock.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n");
-        tools = { ask, end: () => sock.end() };
-        resolve(tools);
-      } catch (e) { reject(e); }
+        resolve({ ask, gone: () => gone, end: () => sock.end() });
+      } catch (e) { sock.destroy(); reject(e); }
     });
   });
 }
@@ -347,7 +361,7 @@ async function checkCmd(c) {
   const r = await runCmd(String(c.cmd), 20000);
   // The startup entry is deliberately NOT removed here: AgentWarden must find it in your real
   // startup list to judge the check, and it removes the entry itself as soon as this check reports.
-  // Give the security analyst a moment to look at it.
+  // Give the alert watcher a moment to look at it.
   await sleep(Math.min(Number(c.wait_ms) || 0, 10000));
   return r;
 }

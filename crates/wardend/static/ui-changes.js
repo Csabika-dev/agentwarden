@@ -367,7 +367,7 @@
   AW.registerTab('changes', 'Changes', view, { after: 'files' });
 
   // ------------------------------------------------------------------ overview card
-  AW.hooks.overviewCards.push(sb => {
+  AW.hooks.overviewCards.push(Object.assign(sb => {
     const o = OV[sb.id];
     if (!o || (!o.loading && Date.now() - o.at > 15000)) loadOverview(sb);
     const d = o && o.data;
@@ -386,7 +386,7 @@
       sm.total ? h('div', { class: 'row', style: 'margin-top:8px' },
         h('button', { type: 'button', class: 'btn btn-sm btn-danger-outline', 'data-fkey': 'ov-chg-undo', disabled: isRunning(sb), title: isRunning(sb) ? 'Pause or stop the agent first' : 'Put every file back', onclick: () => undoAll(sb, d) }, icon('restore'), 'Undo everything'),
         isRunning(sb) ? h('span', { class: 'faint', style: 'font-size:12.5px' }, 'Pause or stop the agent to undo.') : null) : null);
-  });
+  }, { at: 'changes' }));
 
   // ------------------------------------------------------------------ live refresh
   // File activity and changes events make the visible list stale: refresh it,

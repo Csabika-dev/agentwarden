@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/warden-core", "crates/warden-secrets", "crates/warden-platform", "crates/wardend", "crates/warden-analyzer", "crates/warden-tray"]
+members = ["crates/warden-core", "crates/warden-secrets", "crates/warden-platform", "crates/wardend", "crates/warden-analyzer", "crates/warden-tray", "crates/warden-try"]
 
 [workspace.package]
 version = "0.2.1"
@@ -21,3 +21,12 @@ regex = "1"
 
 [profile.release]
 opt-level = 2
+
+# The rule engine for the browser page (crates/warden-try): small, because it is downloaded.
+[profile.try]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

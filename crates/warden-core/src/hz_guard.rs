@@ -68,8 +68,10 @@ fn check(e: &Event) -> String {
         ("block", "no_answer") => format!("{who} wanted to {doing}. {because}. Nobody answered AgentWarden's question in time, so it was blocked."),
         ("block", "self_protect") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. This is always blocked."),
         ("block", "off") => format!("AgentWarden was not running, and {who} wanted to {doing}. {because}, so it was blocked, as you chose for when AgentWarden is off."),
+        ("block", "late") => format!("{who} wanted to {doing}. {because}. AgentWarden did not answer in time and could not check it, so it was not allowed."),
         ("block", "lockdown") => format!("Lockdown was on, so AgentWarden refused it: {who} wanted to {doing}."),
         ("block", "review") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and the second opinion (the local AI) advised against it."),
+        ("block", "copy_failed") => format!("{who} wanted to {doing}. You said yes, but AgentWarden could not save the files first, so it was not allowed. If {who} tries again, the question says what cannot be undone."),
         ("block", "copy_slow") => format!("{who} wanted to {doing}. AgentWarden copies the files an action changes first, and that took longer than {who} could wait, so it was not allowed."),
         ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}, and your rules block that."),
         ("ask", "test") => format!("{who} wanted to {doing}. {because}, so AgentWarden would have asked you first."),
@@ -107,7 +109,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             if flag(e, "tainted") {
                 format!("Warning: {from}, which {who} just read, contains text that looks like hidden instructions for the AI ({signs}). AgentWarden told {who} not to follow it, and will now ask you before this session uploads, deletes, reads secrets or changes the system.")
             } else {
-                format!("{from}, which {who} just read, contains text that might be instructions for the AI ({signs}). AgentWarden told {who} to treat it as plain data.")
+                format!("{who} read a text that talks about instructions for an AI ({from}). It looks harmless; AgentWarden told {who} to treat it as plain text.")
             }
         }
         "guard.session" => {
@@ -136,6 +138,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         "guard.resumed" => "The pause is over: Guard mode is on again.".to_string(),
         "guard.config" if d(e, "problem").is_some() => match ds(e, "problem").as_deref() {
             Some("settings") => "AgentWarden could not read your Guard mode settings, so it uses the standard ones until you save them again. Your file was kept as guard.json.bad.".to_string(),
+            Some("hook_file") if d(e, "repaired").is_some() => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.".to_string(),
             Some("hook_file") => "AgentWarden could not set up the program your AI tools call before each action, so their actions are not being checked. Restart AgentWarden; if this stays, it may be installed in a folder it cannot write to.".to_string(),
             Some("failed") => "Part of AgentWarden's checking failed, so some actions of your AI tools may have gone ahead without every check. Restart AgentWarden.".to_string(),
             _ => format!("AgentWarden could not read its notes about {} of your AI tools, so {} not listed.", plural(du(e, "count").unwrap_or(1), "earlier session"), if du(e, "count").unwrap_or(1) == 1 { "it is" } else { "they are" }),
@@ -150,6 +153,10 @@ pub fn sentence(e: &Event) -> Option<String> {
             };
             if off + late > 0 {
                 s.push_str(if off + late == 1 { " It went ahead, as your settings say for that case." } else { " They went ahead, as your settings say for that case." });
+            }
+            let asked = du(e, "asked").unwrap_or(0);
+            if asked > 0 {
+                s.push_str(&format!("{}AgentWarden did not answer in time for {}, so the AI tool asked you instead.", if s.is_empty() { "" } else { " " }, plural(asked, "risky action")));
             }
             let big = du(e, "too_big").unwrap_or(0);
             if big > 0 {
@@ -178,6 +185,8 @@ pub fn sentence(e: &Event) -> Option<String> {
             match ds(e, "skipped").as_deref() {
                 None => format!("AgentWarden kept a copy of \"{path}\" ({}) before {who} changed it, so you can put it back.", bytes(du(e, "size").unwrap_or(0))),
                 Some("too_big") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: the file is larger than 20 MB."),
+                Some("disk_full") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: there was not enough free disk space."),
+                Some("no_folder") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: the folder it keeps copies in cannot be written."),
                 Some("session_full") => format!("AgentWarden could not keep a copy of \"{path}\" before {who} changed it: this session's copies already take 500 MB."),
                 Some("secret") => format!("AgentWarden did not copy \"{path}\" before {who} changed it, because it holds secrets and those are never copied."),
                 Some("too_many") => format!("AgentWarden could not keep a copy of everything in \"{path}\" before {who} deleted it: the folder holds too many files. Only the first 300 can be put back."),
@@ -284,6 +293,8 @@ mod tests {
         assert!(sentence(&check_ev("block", "no_answer", f.clone())).unwrap().contains("Nobody answered"));
         assert!(sentence(&check_ev("block", "self_protect", f.clone())).unwrap().contains("always blocked"));
         assert!(sentence(&check_ev("block", "off", f.clone())).unwrap().contains("AgentWarden was not running"));
+        let late = sentence(&check_ev("block", "late", f.clone())).unwrap();
+        assert!(late.ends_with("AgentWarden did not answer in time and could not check it, so it was not allowed.") && !late.contains("not running"), "{late}");
         // Who refused it is said as it was: the person's lockdown, the second opinion, a slow copy.
         let locked = check_ev("block", "lockdown", f.clone());
         assert_eq!(sentence(&locked).unwrap(), "Lockdown was on, so AgentWarden refused it: Claude Code wanted to run a command: rm -rf ~/Documents.");
@@ -291,6 +302,7 @@ mod tests {
         let review = sentence(&check_ev("block", "review", f.clone())).unwrap();
         assert!(review.contains("the second opinion (the local AI) advised against it") && !review.contains("your rules"), "{review}");
         assert!(sentence(&check_ev("block", "copy_slow", f.clone())).unwrap().contains("took longer than Claude Code could wait"));
+        assert!(sentence(&check_ev("block", "copy_failed", f.clone())).unwrap().contains("You said yes, but AgentWarden could not save the files first"));
         assert!(sentence(&check_ev("allow", "you", f.clone())).unwrap().ends_with("You allowed it."));
         let paused = check_ev("allow", "paused", f.clone());
         assert!(sentence(&paused).unwrap().contains("Guard mode is paused"));
@@ -333,7 +345,7 @@ mod tests {
         assert!(s.starts_with("Warning: \"C:\\proj\\README.md\", which Claude Code just read, contains text that looks like hidden instructions for the AI (1 sign)."), "{s}");
         assert!(s.contains("will now ask you before"));
         assert_eq!(tone(&inj(Severity::High, true)), Some("danger"));
-        assert!(sentence(&inj(Severity::Medium, false)).unwrap().contains("treat it as plain data"));
+        assert!(sentence(&inj(Severity::Medium, false)).unwrap().contains("It looks harmless; AgentWarden told Claude Code to treat it as plain text."));
         assert_eq!(tone(&inj(Severity::Medium, false)), Some("warning"));
 
         let s = sentence(&ev("guard.session", "daemon", json!({ "tool_id": "gemini", "project": "shop", "state": "started" }))).unwrap();
@@ -350,6 +362,7 @@ mod tests {
         assert_eq!(sentence(&ev("guard.resumed", "daemon", json!({}))).unwrap(), "The pause is over: Guard mode is on again.");
         assert!(sentence(&ev("guard.resumed", "daemon", json!({ "by": "lockdown" }))).unwrap().starts_with("Lockdown started, so the pause ended"));
         assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "failed", "part": "memory" }))).unwrap().starts_with("Part of AgentWarden's checking failed"));
+        assert!(sentence(&ev("guard.config", "daemon", json!({ "problem": "hook_file", "repaired": ["guard.token"] }))).unwrap().starts_with("A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back"));
         assert!(sentence(&ev("guard.missed", "daemon", json!({ "too_big": 2 }))).unwrap().contains("For 2 actions, what the AI tool got back was too large to check for hidden instructions."));
 
         assert_eq!(sentence(&ev("guard.config", "user", json!({ "changed": ["profile", "when_off"] }))).unwrap(), "You changed the Guard mode settings: the protection level, what happens while AgentWarden is not running.");
@@ -365,13 +378,15 @@ mod tests {
         assert_eq!(missed(1, 0, 0), "AgentWarden was not running and did not check 1 action of AI tools. It went ahead, as your settings say for that case.");
         assert_eq!(missed(0, 4, 0), "AgentWarden did not answer in time and did not check 4 actions of AI tools. They went ahead, as your settings say for that case.");
         assert_eq!(missed(0, 0, 30), "While AgentWarden was not running it blocked 30 more actions that are not listed one by one.");
+        // Asked about in the tool instead: that did not go ahead unseen.
+        assert_eq!(sentence(&ev("guard.missed", "daemon", json!({ "count": 0, "asked": 1 }))).unwrap(), "AgentWarden did not answer in time for 1 risky action, so the AI tool asked you instead.");
         assert_eq!(tone(&ev("guard.missed", "daemon", json!({}))), Some("warning"));
         let room = ev("guard.backup", "daemon", json!({ "session": "abcdefghij", "files": 2, "skipped": "room" }));
         assert!(sentence(&room).unwrap().ends_with("2 files of that session can no longer be put back."));
 
         let s = sentence(&ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "C:\\proj\\a.txt", "size": 2048 }))).unwrap();
         assert!(s.starts_with("AgentWarden kept a copy of \"C:\\proj\\a.txt\" (") && s.ends_with("before Claude Code changed it, so you can put it back."), "{s}");
-        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("too_many", "too many files"), ("error", "could not keep a copy")] {
+        for (why, text) in [("too_big", "larger than 20 MB"), ("session_full", "500 MB"), ("secret", "never copied"), ("link", "a link"), ("too_many", "too many files"), ("disk_full", "free disk space"), ("no_folder", "cannot be written"), ("error", "could not keep a copy")] {
             let e = ev("guard.backup", "daemon", json!({ "tool_id": "claude-code", "path": "a", "skipped": why }));
             assert!(sentence(&e).unwrap().contains(text), "{why}");
             assert_eq!(tone(&e), Some("warning"));
