@@ -54,7 +54,10 @@ cannot start the programs, so only the files are checked, and the download's `RE
 - **Linux limits.** Whether a sandbox is stopped at its memory and processor limits is not tried.
 - **One macOS detail.** Finding a process that detached itself completely is skipped, because GitHub's Macs cannot be asked which
   sandbox a process is in.
-- **Start at login** on Linux and macOS. Only its files are tested.
+- **Start at login** on Linux and macOS. These tests check only its files. It was tried once on GitHub's machines and worked: on
+  Ubuntu 22.04 and 24.04 a user logged in, out and in again; on a Mac with an Intel chip launchd was asked to load the login item, as it does
+  at a log-in. AgentWarden ran after that, came back after a crash, stayed off after `--stop`, and left nothing behind when removed.
+  No computer was restarted, nobody logged out of a Mac, and no desktop was involved.
 
 ## Tested with a stand-in
 
