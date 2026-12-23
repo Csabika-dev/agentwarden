@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
@@ -45,6 +45,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
+use warden_core::ownfile::{self, Found};
 
 use crate::api::{Caller, Cred};
 use crate::guard::{hook_program, hook_program_now, Dialect, NotUsable};
@@ -99,7 +100,7 @@ impl Env {
 
 /// Whether the person chose the Strict profile (`<data>\guard.json`).
 fn strict_profile(data: &Path) -> bool {
-    std::fs::read_to_string(data.join("guard.json")).ok().and_then(|s| serde_json::from_str::<warden_core::guard::GuardConfig>(&s).ok()).is_some_and(|c| c.profile == "strict")
+    ownfile::settings(data).is_some_and(|c| c.profile == "strict")
 }
 
 /// Why a tool's protection does not work as it should.
@@ -264,14 +265,32 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>> {
 
 /// A small list AgentWarden keeps in its data folder, one item per line.
 fn lines(file: &Path) -> Vec<String> {
-    std::fs::read_to_string(file).unwrap_or_default().lines().map(String::from).collect()
+    split(&ownfile::text(file).good().unwrap_or_default())
+}
+
+/// The same list, to save it again with a change. An error while another program has it open:
+/// what is in it would be lost. One that is damaged is kept under another name.
+fn lines_to_change(file: &Path) -> Result<Vec<String>> {
+    match ownfile::text_patiently(file, ownfile::WAIT) {
+        Found::Good(text) => Ok(split(&text)),
+        Found::Held => bail!("another program has {} open. Try again in a moment.", file.display()),
+        Found::Bad(_) => {
+            crate::follow::set_aside(file);
+            Ok(vec![])
+        }
+        Found::Nothing => Ok(vec![]),
+    }
+}
+
+fn split(text: &str) -> Vec<String> {
+    text.lines().map(String::from).collect()
 }
 
 fn save_lines(file: &Path, lines: &[String]) -> Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    Ok(std::fs::write(file, lines.join("\n"))?)
+    crate::state::write_atomic(file, lines.join("\n").as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +375,7 @@ fn remembered(data: &Path, id: &str) -> bool {
 }
 
 fn remember(data: &Path, id: &str, protected: bool) -> Result<()> {
-    let mut ids = lines(&protected_list(data));
+    let mut ids = lines_to_change(&protected_list(data))?;
     ids.retain(|l| l != id);
     ids.extend(protected.then(|| id.to_string()));
     save_lines(&protected_list(data), &ids)
@@ -646,7 +665,7 @@ fn created(data: &Path, path: &Path) -> Vec<String> {
 
 /// Brings that list up to date with one change that was written.
 fn note_created(data: &Path, change: &Change) -> Result<()> {
-    let mut all = lines(&created_list(data));
+    let mut all = lines_to_change(&created_list(data))?;
     all.retain(|line| !same_file(Path::new(line.split('\t').next().unwrap_or_default()), &change.path));
     if change.after.is_some() {
         let path = change.path.display().to_string();

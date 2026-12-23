@@ -168,7 +168,10 @@ pub fn sentence(e: &Event) -> Option<String> {
         "guard.resumed" if ds(e, "by").as_deref() == Some("lockdown") => "Lockdown started, so the pause ended: protection is on again.".to_string(),
         "guard.resumed" => "The pause is over: protection is on again.".to_string(),
         "guard.config" if d(e, "problem").is_some() => match ds(e, "problem").as_deref() {
+            Some("settings" | "settings_held") if d(e, "why").is_some() => crate::hz_light::settings_unread(&ds(e, "why").unwrap_or_default(), flag(e, "in_place"), ds(e, "kept_as").as_deref(), flag(e, "strict")),
+            // Up to version 0.2.1.
             Some("settings") => "AgentWarden could not read your protection settings, so it uses the standard ones until you save again. Your old file is kept as guard.json.bad.".to_string(),
+            Some("state") => "AgentWarden could not read its notes from before it started. If protection was paused, it is on again. What you had not looked at yet is no longer on the light, but it is listed here.".to_string(),
             Some("hook_file") if d(e, "repaired").is_some() => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.".to_string(),
             Some("hook_file") => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.".to_string(),
             Some("no_start") => format!("Your AI tools are not being checked: they cannot start AgentWarden's helper program{}. The Protection page says what helps.", ds(e, "error").map(|why| format!(" ({})", clip(&why, 300))).unwrap_or_default()),
@@ -208,7 +211,10 @@ pub fn sentence(e: &Event) -> Option<String> {
         }
         "guard.config" => {
             let changed: Vec<String> = d(e, "changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(setting_name).collect()).unwrap_or_default();
-            if changed.is_empty() {
+            if flag(e, "read_again") {
+                let other = if changed.is_empty() { String::new() } else { format!(" This changed with it: {}.", changed.join(", ")) };
+                format!("AgentWarden could read your protection settings now, and uses them.{other}")
+            } else if changed.is_empty() {
                 "You saved the protection settings (nothing changed).".to_string()
             } else {
                 format!("You changed the protection settings: {}.", changed.join(", "))
@@ -302,6 +308,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
         "guard.injection" | "guard.paused" | "guard.missed" => "warning",
         "guard.config" if d(e, "problem").is_some() => "warning",
         "guard.backup" if d(e, "skipped").is_some() => "warning",
+        "guard.config" if flag(e, "read_again") => "ok",
         "guard.resumed" | "guard.restore" | "guard.trust" => "ok",
         _ => "info",
     })
@@ -443,7 +450,12 @@ mod tests {
         assert!(sentence(&ev("guard.config", "user", json!({ "changed": [] }))).unwrap().contains("nothing changed"));
         // Something that keeps Guard mode from working as it is set.
         assert_eq!(sentence(&ev("guard.config", "daemon", json!({ "problem": "no_start", "error": "warden-guard has no permission to run" }))).unwrap(), "Your AI tools are not being checked: they cannot start AgentWarden's helper program (warden-guard has no permission to run). The Protection page says what helps.");
-        for (problem, text) in [("settings", "kept as guard.json.bad"), ("hook_file", "are not being checked"), ("notes", "could not save its notes"), ("sessions", "its notes about 2 earlier sessions")] {
+        // The settings: as the light says it, and as versions up to 0.2.1 recorded it.
+        let unread = json!({ "problem": "settings_held", "why": "", "in_place": true, "kept_as": null, "strict": false });
+        assert_eq!(sentence(&ev("guard.config", "daemon", unread)).unwrap(), crate::hz_light::settings_unread("", true, None, false));
+        let again = ev("guard.config", "daemon", json!({ "read_again": true, "changed": ["profile"] }));
+        assert_eq!((sentence(&again).unwrap().as_str(), tone(&again)), ("AgentWarden could read your protection settings now, and uses them. This changed with it: the protection level.", Some("ok")));
+        for (problem, text) in [("settings", "kept as guard.json.bad"), ("state", "could not read its notes from before"), ("hook_file", "are not being checked"), ("notes", "could not save its notes"), ("sessions", "its notes about 2 earlier sessions")] {
             let e = ev("guard.config", "daemon", json!({ "problem": problem, "count": 2 }));
             assert!(sentence(&e).unwrap().contains(text), "{problem}");
             assert_eq!(tone(&e), Some("warning"));

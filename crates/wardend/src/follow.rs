@@ -2,8 +2,8 @@
 //! their own:
 //! - [`spawn`]: a background job that sees every audit record once, in order, across
 //!   restarts, without each part writing its own catch-up code;
-//! - [`load`] / [`save`]: a part's JSON file, where a damaged file is set aside and
-//!   reported instead of crashing the daemon or silently starting from nothing;
+//! - [`load`] / [`save`]: a part's JSON file, where one that cannot be used is reported and
+//!   kept instead of crashing the daemon or silently starting from nothing;
 //! - `GET /api/health/jobs`: which jobs run, how far behind they are, and their last error.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 use warden_core::audit::Filter;
 use warden_core::event::{Draft, Event, Severity};
+use warden_core::ownfile::{self, Found};
 
 use crate::state::AppRef;
 
@@ -52,7 +53,7 @@ where
     F: FnMut(&AppRef, &Event) + Send + 'static,
 {
     let path = seq_file(app, name);
-    let start = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let start = ownfile::text_patiently(&path, ownfile::WAIT).good().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let job = Arc::new(Job { name, last_seq: AtomicU64::new(start), missed: AtomicU64::new(0), last_error: Mutex::new(None) });
     {
         let mut jobs = JOBS.lock().unwrap();
@@ -111,26 +112,55 @@ where
     });
 }
 
-/// Reads a part's JSON file. Missing: the default. Damaged or unreadable (locked, not
-/// text): the file is renamed to `<name>.bad-<time>` so the next save cannot overwrite it,
-/// `health.file_damaged` is recorded so the person can be told, and the default is
-/// returned. Never fails and never panics.
+/// Files that could not be read and are still in their place. They may hold everything the
+/// person decided, so the next save moves them aside and never writes over them.
+static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Reads a part's JSON file. Missing: the default. Damaged: the file is renamed to
+/// `<name>.bad-<time>`. Open in another program that lets nobody read it: tried again for a
+/// moment, then left where it is. In both cases `health.file_damaged` is recorded so the person
+/// can be told, and the default is returned. Never fails and never panics.
 pub fn load<T: DeserializeOwned + Default>(app: &AppRef, path: &Path) -> T {
-    let parsed = match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
-        Err(e) => Err(e.to_string()),
-    };
-    match parsed {
-        Ok(v) => v,
-        Err(e) => {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let aside = path.with_file_name(format!("{name}.bad-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
-            let kept = std::fs::rename(path, &aside).is_ok();
-            app.record(Draft::new("health", "health.file_damaged", "daemon").resource(name.clone()).severity(Severity::Medium).details(json!({ "file": name, "error": e, "kept_as": kept.then(|| aside.file_name().map(|n| n.to_string_lossy().into_owned())) })));
+    match read(path) {
+        Ok(value) => value.unwrap_or_default(),
+        Err(told) => {
+            if let Some(d) = told {
+                app.record(d);
+            }
             T::default()
         }
     }
+}
+
+/// [`load`], for who must know that a file could not be used. Ok(None): there is no such file.
+/// Err: it is there and cannot be used, with what to record about that (None: said already).
+pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Option<Draft>> {
+    let known = UNREAD.lock().unwrap().iter().any(|p| p == path);
+    let found = ownfile::text_patiently(path, if known { Duration::ZERO } else { ownfile::WAIT });
+    if known {
+        UNREAD.lock().unwrap().retain(|p| p != path);
+    }
+    let (held, error) = match found {
+        Found::Nothing => return Ok(None),
+        Found::Good(text) => match serde_json::from_str(&text) {
+            Ok(value) => return Ok(Some(value)),
+            Err(e) => (false, e.to_string()),
+        },
+        Found::Bad(why) => (false, why),
+        Found::Held => (true, "another program has it open".to_string()),
+    };
+    let kept_as = if held { None } else { set_aside(path) };
+    if kept_as.is_none() {
+        UNREAD.lock().unwrap().push(path.to_path_buf());
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Err((!known).then(|| Draft::new("health", "health.file_damaged", "daemon").resource(name.clone()).severity(Severity::Medium).details(json!({ "file": name, "error": error, "held": held, "kept_as": kept_as }))))
+}
+
+/// Moves a file that cannot be used out of the way: `<name>.bad-<time>`. None: that failed.
+pub fn set_aside(path: &Path) -> Option<String> {
+    let name = format!("{}.bad-{}", path.file_name()?.to_string_lossy(), chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    std::fs::rename(path, path.with_file_name(&name)).ok().map(|()| name)
 }
 
 /// Writes a part's JSON file so that a crash or power cut leaves the old or the new file,
@@ -138,6 +168,17 @@ pub fn load<T: DeserializeOwned + Default>(app: &AppRef, path: &Path) -> T {
 pub fn save<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
+    }
+    save_beside(path, value)
+}
+
+/// As [`save`], for a folder that may be gone by now (a sandbox that is being deleted): it is
+/// not made again.
+pub fn save_beside<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+    let known = UNREAD.lock().unwrap().iter().any(|p| p == path);
+    if known {
+        anyhow::ensure!(set_aside(path).is_some() || !path.exists(), "the file from before could not be read and cannot be moved aside, and AgentWarden does not overwrite it");
+        UNREAD.lock().unwrap().retain(|p| p != path);
     }
     crate::state::write_atomic(path, &serde_json::to_vec_pretty(value)?)
 }
@@ -234,5 +275,70 @@ mod tests {
         assert_eq!(load::<Cfg>(&app, &other), Cfg::default());
         assert!(!other.exists(), "the unreadable file is moved away");
         assert_eq!(app.audit.query(&Filter { category: Some("health".into()), ..Default::default() }).len(), 2);
+    }
+
+    /// Somebody switched the AI part of the watcher off. A file that cannot be read must not
+    /// switch it on again: it sends what the agents do to the model, and that costs money.
+    #[test]
+    fn a_damaged_file_does_not_switch_the_watchers_ai_on() {
+        let start = |data: &Path| {
+            let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("events.jsonl"), "test").unwrap();
+            let app = crate::state::App::new(data.to_path_buf(), crate::state::ApiTokens::generate().unwrap(), audit, Arc::new(warden_core::platform::UnsupportedIsolator("test")), data.join("agent"), None).unwrap();
+            let told = app.audit.query(&Filter { category: Some("health".into()), ..Default::default() }).len();
+            let cfg = app.analyzer_cfg.read().unwrap().clone();
+            (app, cfg, told)
+        };
+        let data = crate::approvals::testutil::temp_dir("follow-watcher");
+        let (app, cfg, told) = start(&data);
+        assert_eq!((cfg.ai_enabled, told), (true, 0), "nothing chosen yet");
+        app.set_analyzer_cfg(crate::state::AnalyzerConfig { ai_enabled: false, mode: "terminate_on_critical".into(), ..cfg }).unwrap();
+        drop(app);
+        let (app, cfg, told) = start(&data);
+        assert_eq!((cfg.ai_enabled, cfg.mode.as_str(), told), (false, "terminate_on_critical", 0));
+        drop(app);
+        std::fs::write(data.join("analyzer.json"), b"{ \"mode\": \"terminate_on_critical\", \"ai_enab").unwrap();
+        let (_app, cfg, told) = start(&data);
+        assert_eq!((cfg.ai_enabled, told), (false, 1));
+        assert!(std::fs::read_dir(&data).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("analyzer.json.bad-")), "the file is kept");
+    }
+
+    /// A backup or a virus scanner has the file open. It is whole, so nobody moves it or writes
+    /// over it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_another_program_has_open_is_never_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let app = crate::api::test_app_for("follow-held");
+        let path = app.data.join("part").join("cfg.json");
+        save(&path, &Cfg { n: 7 }).unwrap();
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let told = || app.audit.query(&Filter { category: Some("health".into()), ..Default::default() });
+        // Held for a moment only: that costs a wait and nothing else.
+        let open = hold();
+        let soon = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(open);
+        });
+        assert_eq!(load::<Cfg>(&app, &path), Cfg { n: 7 });
+        soon.join().unwrap();
+        assert_eq!(told().len(), 0);
+
+        let open = hold();
+        assert_eq!(load::<Cfg>(&app, &path), Cfg::default());
+        assert_eq!(load::<Cfg>(&app, &path), Cfg::default());
+        let t = told();
+        assert_eq!((t.len(), t[0].details["held"].as_bool(), t[0].details["kept_as"].is_null()), (1, Some(true), true), "said once: {:?}", t[0].details);
+        assert!(save(&path, &Cfg { n: 1 }).unwrap_err().to_string().contains("does not overwrite it"));
+        drop(open);
+        // Nothing was saved in between: what is in it counts again.
+        assert_eq!(load::<Cfg>(&app, &path), Cfg { n: 7 });
+        let open = hold();
+        assert_eq!(load::<Cfg>(&app, &path), Cfg::default());
+        drop(open);
+        save(&path, &Cfg { n: 1 }).unwrap();
+        assert_eq!(load::<Cfg>(&app, &path), Cfg { n: 1 });
+        let kept: Vec<PathBuf> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.path()).filter(|p| *p != path).collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(std::fs::read_to_string(&kept[0]).unwrap().contains('7'), "the file from before is kept");
     }
 }
