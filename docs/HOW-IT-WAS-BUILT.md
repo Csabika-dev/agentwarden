@@ -56,6 +56,19 @@ played a newcomer and one a hackathon judge. They wrote down 101 findings; some 
 These findings became the list for [the last round](SUBMISSION.md#built-during-the-event-december-20-to-27). They also show the limit of this
 way of working: the parts had been reviewed one by one, but the whole had hardly been used. The nine were AI agents too. They do not
 replace real users or a human security expert.
+
+**What became of them.** A checker that had written none of the repairs tried every finding again on the new version: {{AUDIT_FIXED}} of the
+101 are fixed, {{AUDIT_PARTLY}} in part, and {{AUDIT_LEFT}} stay as they are on purpose.
+
+Then {{REVIEWERS}} new reviewers attacked the repaired version, each one part of it: the rules, the service, the record, the pages, the
+spending limit, Linux and macOS, the way a newcomer goes, and these texts. Sceptics tried to prove their findings wrong. What was left was
+repaired before the release. Three examples:
+
+- A protected folder that is a link was open to the AI tool's own file reader. The same file in a command was asked about, so the setting
+  looked as if it worked.
+- Undo could write through a folder that had become a link in the meantime, for example into the folder with the SSH keys.
+- While AgentWarden was off, another user of the same computer could answer in its name. Now it has to prove who it is before the hook
+  program tells it anything.
 <!-- /POLISH-ROUND -->
 
 ## The working notes
