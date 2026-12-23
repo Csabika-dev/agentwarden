@@ -31,7 +31,7 @@ MCP server of a sandbox:
 ## Using it
 
 1. Open a sandbox, go to the **MCP** tab and select **Add servers** (or open
-   **MCP servers** in the *New sandbox* form). For each server enter a name, the
+   **MCP servers** under **Advanced settings** in the *New sandbox* form). For each server enter a name, the
    program (`node`, `python`, or a full path to an `.exe`), its arguments one per
    line and, if needed, environment variables as `NAME=value` (they are given
    only to the server, never to the agent) and folders the server may read or

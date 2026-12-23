@@ -117,6 +117,7 @@ pub const MAX_STEPS: usize = 20;
 /// The fixed sentences about what cannot be undone, one of which ends every reason.
 pub const CANNOT_UNSEND: &str = "Once it is sent, AgentWarden cannot take it back.";
 pub const CANNOT_UNPUBLISH: &str = "Once it is published, AgentWarden cannot take it back.";
+pub const CANNOT_TAKE_OFFLINE: &str = "Once it is online, AgentWarden cannot take it back.";
 pub const CANNOT_UNDO_OUTSIDE: &str = "This happens outside this PC, so AgentWarden cannot undo it.";
 pub const CANNOT_UNDO_DATABASE: &str = "AgentWarden keeps no copy of a database, so it cannot undo this.";
 
@@ -360,7 +361,20 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     let sub2 = ops.get(1).map(|a| a.to_ascii_lowercase()).unwrap_or_default();
     let package = |out: &mut Vec<Step>, what: String| out.push(Step::new(Kind::Package, Dest::Named(String::new()), what));
     let remote_delete = |out: &mut Vec<Step>, what: String| out.push(Step::new(Kind::RemoteDelete, Dest::Named(String::new()), what));
+    let database = |out: &mut Vec<Step>, what: String| out.push(Step::new(Kind::RemoteDelete, Dest::Named("database".into()), what));
+    if let Some(inner) = wrapped(&p, args) {
+        return one(&inner, ctx, out);
+    }
+    if let Some(service) = puts_online(&p, args, &sub, &sub2) {
+        out.push(Step::new(Kind::Package, Dest::Named("online".into()), format!("put this project online with {service}")));
+    }
     match p.as_str() {
+        "prisma" if (sub == "migrate" && sub2 == "reset") || has(args, &["--force-reset"]) => database(out, "empty this project's database and set it up again (prisma)".into()),
+        "manage.py" | "django-admin" if sub == "flush" => database(out, "empty this project's database (manage.py flush)".into()),
+        "python" | "python3" | "py" if prog(&sub) == "manage.py" && sub2 == "flush" => database(out, "empty this project's database (manage.py flush)".into()),
+        "terraform" | "tofu" | "terragrunt" if sub == "apply" && has(args, &["-auto-approve", "--auto-approve", "-auto-approve=true"]) && !has(args, &["-destroy", "--destroy"]) => {
+            remote_delete(out, format!("change the infrastructure this project manages without showing the plan first ({p} apply -auto-approve{place})"))
+        }
         "git" => git(args, ctx, out),
         // `find ... -exec git push \;`: the command runs for what find finds, there.
         "find" => {
@@ -407,6 +421,8 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
             match (ops.first().copied().unwrap_or(""), ops.get(1).copied().unwrap_or("")) {
                 ("push", _) => package(out, format!("publish the image {} to {}", image(1), image_registry(ops.get(1).copied().unwrap_or("")))),
                 ("image", "push") => package(out, format!("publish the image {} to {}", image(2), image_registry(ops.get(2).copied().unwrap_or("")))),
+                ("volume", "rm" | "remove") => database(out, format!("delete the Docker volume {}, where a database can keep its data", image(2).replace("an image", "it names"))),
+                ("volume", "prune") => database(out, "delete the Docker volumes no container uses, where a database can keep its data".into()),
                 ("compose", "push") => package(out, "publish this project's images to their registry".into()),
                 ("buildx", "build") | ("build", _) if has(args, &["--push"]) || args.iter().any(|a| a.to_ascii_lowercase().contains("push=true")) => {
                     let tag = value(args, &["-t", "--tag"]).unwrap_or("");
@@ -544,6 +560,53 @@ fn without_comments(sql: &str) -> String {
     out
 }
 
+/// The command a tool runs for another one: `npx vercel --prod`, `pnpm dlx wrangler deploy`,
+/// `docker compose exec db psql ...`, `kubectl exec pod -- psql ...`.
+fn wrapped(p: &str, args: &[String]) -> Option<Vec<String>> {
+    let after = |from: usize, takes: &[&str]| {
+        let mut k = from;
+        while args.get(k).is_some_and(|a| a.starts_with('-') && a != "--") {
+            k += if takes.contains(&args[k].as_str()) { 2 } else { 1 };
+        }
+        k + usize::from(args.get(k).is_some_and(|a| a == "--"))
+    };
+    let at = |names: &[&str]| args.iter().take(12).position(|a| names.contains(&a.as_str()));
+    const PACKAGE: &[&str] = &["-p", "--package"];
+    let start = match p {
+        "npx" | "bunx" | "pnpx" => after(0, PACKAGE),
+        "npm" | "pnpm" | "yarn" | "bun" => after(at(&["dlx", "exec", "x"]).filter(|k| args[..*k].iter().all(|a| a.starts_with('-')))? + 1, PACKAGE),
+        // The container's name stands before the command.
+        "docker" | "podman" | "docker-compose" => after(at(&["exec"])? + 1, &["-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file", "--index"]) + 1,
+        "kubectl" | "oc" if at(&["exec"]).is_some() => args.iter().position(|a| a == "--")? + 1,
+        _ => return None,
+    };
+    let mut inner = args.get(start..).filter(|r| !r.is_empty())?.to_vec();
+    // `vercel@latest`, `firebase-tools@13`: the package is called something else than its program.
+    let name = inner[0].char_indices().skip(1).find(|(_, c)| *c == '@').map_or(inner[0].as_str(), |(k, _)| &inner[0][..k]);
+    inner[0] = match name {
+        "netlify-cli" => "netlify".into(),
+        "firebase-tools" => "firebase".into(),
+        n => n.to_string(),
+    };
+    Some(inner)
+}
+
+/// The service a command puts this project online with, for everyone to see.
+fn puts_online(p: &str, args: &[String], sub: &str, sub2: &str) -> Option<&'static str> {
+    if dry_run(args) || has(args, &["--help", "-h"]) {
+        return None;
+    }
+    match p {
+        // Without --prod they make a preview only people with its address find.
+        "vercel" | "vc" if has(args, &["--prod", "--production"]) => Some("Vercel"),
+        "netlify" | "ntl" if sub == "deploy" && has(args, &["--prod", "-p", "--prod-if-unlocked"]) => Some("Netlify"),
+        "firebase" if sub == "deploy" => Some("Firebase"),
+        "wrangler" if matches!(sub, "deploy" | "publish") || (sub == "pages" && matches!(sub2, "deploy" | "publish")) => Some("Cloudflare"),
+        "fly" | "flyctl" if sub == "deploy" => Some("Fly.io"),
+        _ => None,
+    }
+}
+
 /// SQL and the like that throws data away, said on the command line.
 fn drops_data(parts: &[String]) -> Option<&'static str> {
     let text = parts.iter().map(|p| without_comments(p)).collect::<Vec<_>>().join(" ");
@@ -555,6 +618,8 @@ fn drops_data(parts: &[String]) -> Option<&'static str> {
         Some("delete tables of a database")
     } else if squeezed.contains("truncate ") {
         Some("empty tables of a database")
+    } else if squeezed.split(';').any(|q| q.contains("delete from ") && !q.contains(" where ")) {
+        Some("delete every row of a table")
     } else if l.split_whitespace().any(|w| w.trim_matches(['"', '\'', ';']) == "flushall" || w.trim_matches(['"', '\'', ';']) == "flushdb") {
         Some("empty a Redis database")
     } else {
@@ -1467,6 +1532,7 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
             c(id(format!("delete-branch:{}", key_part(&at))), format!("{tool} wants to {} on {at}. {CANNOT_UNDO_OUTSIDE}", s.what))
         }
         Kind::Public => c(id(format!("public:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {}. Anyone can then see and copy it. {CANNOT_UNPUBLISH}", s.what)),
+        Kind::Package if s.dest == Dest::Named("online".into()) => c(id(format!("online:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_TAKE_OFFLINE}", s.what)),
         Kind::Package => c(id(format!("package:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNPUBLISH}", s.what)),
         Kind::Copy => c(id(format!("copy:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {} ({}). {CANNOT_UNSEND}", s.what, on(&s.dest))),
         Kind::RemoteDelete if s.dest == Dest::Named("database".into()) => c(id(format!("database:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_DATABASE}", s.what)),

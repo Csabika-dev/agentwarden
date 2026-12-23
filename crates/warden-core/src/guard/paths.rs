@@ -15,6 +15,8 @@ pub(crate) struct Places {
     pub home: String,
     /// The folder the tool works in (the project), if it said so.
     pub cwd: Option<String>,
+    /// The project's own folder, where the tool now works in one below it.
+    root: Option<String>,
     /// The same two in the letter case they were given (see [`Places::named`]).
     home_named: String,
     cwd_named: Option<String>,
@@ -45,6 +47,22 @@ enum Base {
     At(String),
     /// A folder that is only known when the command runs.
     Unknown,
+}
+
+/// Where a command is, and where else it can be.
+pub(crate) struct Folder {
+    base: Base,
+    alts: Vec<Option<String>>,
+    held: Vec<Option<String>>,
+    stack: Vec<(Base, Vec<Option<String>>)>,
+}
+
+/// One more folder a command can be in; more than a few are one that is not known.
+fn add_folder(list: &mut Vec<Option<String>>, dir: Option<String>) {
+    let dir = if list.len() < 4 { dir } else { None };
+    if !list.contains(&dir) {
+        list.push(dir);
+    }
 }
 
 /// Lower case, forward slashes, `.` and `..` resolved, no slash at the end.
@@ -78,7 +96,8 @@ fn tidy_as(s: &str, lower: bool) -> String {
             ".." => {
                 if parts.last().is_some_and(|l| !l.ends_with(':') && *l != "..") {
                     parts.pop();
-                } else if !rooted && parts.is_empty() {
+                } else if !rooted && parts.last().is_none_or(|l| *l == "..") {
+                    // Each one counts: `../..` is two folders up, not one.
                     parts.push("..");
                 }
             }
@@ -100,16 +119,37 @@ pub(crate) fn inside(p: &str, dir: &str) -> bool {
 
 /// Whether a shell pattern (`*`, `?`, `[..]`) matches a name.
 pub(crate) fn glob(pattern: &str, name: &str) -> bool {
-    fn m(p: &[u8], n: &[u8]) -> bool {
-        match p.split_first() {
-            None => n.is_empty(),
-            Some((b'*', rest)) => (0..=n.len()).any(|i| m(rest, &n[i..])),
-            Some((b'[', rest)) if rest.contains(&b']') => !n.is_empty() && m(&rest[rest.iter().position(|c| *c == b']').unwrap() + 1..], &n[1..]),
-            Some((b'?', rest)) => !n.is_empty() && m(rest, &n[1..]),
-            Some((c, rest)) => n.first() == Some(c) && m(rest, &n[1..]),
+    let (p, n) = (pattern.as_bytes(), name.as_bytes());
+    // Where a star was, and how far into the name it reaches: only the last one is tried
+    // again, so many of them take no longer.
+    let (mut i, mut k, mut star) = (0, 0, None);
+    if p.len() > 64 {
+        return false;
+    }
+    loop {
+        if p.get(i) == Some(&b'*') {
+            star = Some((i + 1, k));
+            i += 1;
+            continue;
+        }
+        if k == n.len() {
+            return i == p.len();
+        }
+        let step = match p.get(i) {
+            Some(b'?') => Some(1),
+            Some(b'[') if p[i + 1..].contains(&b']') => p[i + 1..].iter().position(|c| *c == b']').map(|e| e + 2),
+            Some(c) if *c == n[k] => Some(1),
+            _ => None,
+        };
+        match (step, star) {
+            (Some(s), _) => (i, k) = (i + s, k + 1),
+            (None, Some((after, from))) => {
+                star = Some((after, from + 1));
+                (i, k) = (after, from + 1);
+            }
+            (None, None) => return false,
         }
     }
-    pattern.len() <= 64 && m(pattern.as_bytes(), name.as_bytes())
 }
 
 /// Replaces a variable where its name ends (`$home/x`, not `$homework`).
@@ -138,10 +178,11 @@ fn parent(p: &str) -> &str {
 const JUNK_DIRS: &[&str] = &[
     "node_modules", "target", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".cache", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
     "coverage", ".coverage", ".turbo", ".parcel-cache", ".gradle", "tmp", "temp", ".tmp", ".venv", "venv", "obj", ".angular", ".vite", "htmlcov", ".nyc_output",
+    "playwright-report", "test-results", "storybook-static",
 ];
 /// Whether a folder of this name (lower case) is one a command rebuilds.
 pub(crate) fn is_junk_dir_name(name: &str) -> bool {
-    JUNK_DIRS.contains(&name)
+    JUNK_DIRS.contains(&name) || name.strip_suffix(".egg-info").is_some_and(|n| !n.is_empty())
 }
 
 const JUNK_EXT: &[&str] = &["log", "tmp", "pyc", "pyo", "bak", "orig", "rej", "swp", "o", "obj", "class", "lock", "pid", "map", "tsbuildinfo"];
@@ -167,6 +208,7 @@ impl Places {
         let mut pl = Places {
             home: t(&ctx.home),
             cwd: cwd.map(t).filter(|c| is_absolute(c)),
+            root: None,
             home_named: named(&ctx.home),
             cwd_named: cwd.map(named).filter(|c| is_absolute(c)),
             other_names: vec![],
@@ -182,6 +224,8 @@ impl Places {
         };
         pl.other_names = ctx.other_names.iter().map(|(given, real)| (t(given), t(real), named(real))).filter(|(g, r, _)| g != r && g.len() > 1 && is_absolute(g) && is_absolute(r)).collect();
         pl.other_names.sort_by_key(|(g, ..)| std::cmp::Reverse(g.len()));
+        // Never as wide as the home folder, Documents or a drive: what lies there is not the project's.
+        pl.root = ctx.root.as_deref().map(t).filter(|r| is_absolute(r) && pl.cwd.as_deref().is_some_and(|c| inside(c, r)) && pl.precious(r).is_none());
         pl.protected = cfg.protected_paths.iter().filter_map(|p| pl.norm_literal(p)).filter(|p| is_absolute(p)).collect();
         pl
     }
@@ -330,9 +374,7 @@ impl Places {
         if before != self.here() || before.is_none() {
             let into = if certain { &self.held } else { &self.alts };
             let mut v = into.borrow_mut();
-            if !v.contains(&before) && v.len() < 4 {
-                v.push(before);
-            }
+            add_folder(&mut v, before);
         }
     }
 
@@ -359,9 +401,7 @@ impl Places {
         let held: Vec<_> = self.held.borrow_mut().drain(..).collect();
         let mut alts = self.alts.borrow_mut();
         for h in held {
-            if !alts.contains(&h) && alts.len() < 4 {
-                alts.push(h);
-            }
+            add_folder(&mut alts, h);
         }
     }
 
@@ -400,6 +440,38 @@ impl Places {
         out
     }
 
+    /// Where the command is now, to come back to.
+    pub fn place(&self) -> Folder {
+        Folder { base: self.base.borrow().clone(), alts: self.alts.borrow().clone(), held: self.held.borrow().clone(), stack: self.stack.borrow().clone() }
+    }
+
+    pub fn back_to(&self, f: &Folder) {
+        *self.base.borrow_mut() = f.base.clone();
+        *self.alts.borrow_mut() = f.alts.clone();
+        *self.held.borrow_mut() = f.held.clone();
+        *self.stack.borrow_mut() = f.stack.clone();
+    }
+
+    /// It can be in any of these now (`cd $X`, where X has several values).
+    pub fn in_one_of(&self, all: &[Folder]) {
+        let mut dirs: Vec<Option<String>> = vec![];
+        for f in all {
+            self.back_to(f);
+            dirs.push(self.here());
+        }
+        let last = self.here();
+        // A folder with the person's keys is the one to think of when something is read.
+        let secret = |d: &Option<String>| d.as_deref().is_some_and(|d| self.secret(&format!("{d}/x"), false).is_some());
+        if let Some(k) = dirs.iter().rposition(secret) {
+            self.back_to(&all[k]);
+        }
+        let here = self.here();
+        let mut alts = self.alts.borrow_mut();
+        for d in dirs.into_iter().chain([last]).filter(|d| *d != here) {
+            add_folder(&mut alts, d);
+        }
+    }
+
     pub fn back_to_project(&self) {
         *self.base.borrow_mut() = Base::Project;
         self.alts.borrow_mut().clear();
@@ -408,7 +480,12 @@ impl Places {
     }
 
     pub fn in_project(&self, p: &str) -> bool {
-        self.cwd.as_deref().is_some_and(|c| inside(p, c))
+        [&self.cwd, &self.root].into_iter().flatten().any(|c| inside(p, c))
+    }
+
+    /// The project's folder, the one the tool works in, or one between them.
+    pub fn whole_project(&self, p: &str) -> bool {
+        self.in_project(p) && self.cwd.as_deref().is_some_and(|c| inside(c, p))
     }
 
     /// A folder for throwaway files. A system temp folder never covers the person's own home:
@@ -497,14 +574,18 @@ impl Places {
         let rel = match &self.cwd {
             Some(c) if inside(p, c) => &p[c.len()..],
             _ if !is_absolute(p) => p,
-            _ => return false,
+            _ => match &self.root {
+                Some(r) if inside(p, r) => &p[r.len()..],
+                _ => return false,
+            },
         };
-        rel.split('/').any(|part| JUNK_DIRS.contains(&part))
+        rel.split('/').any(is_junk_dir_name)
     }
 
     /// Whether deleting this inside the project is everyday work.
     pub fn junk(&self, p: &str) -> bool {
-        self.junk_dir(p) || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
+        // Lists of exact versions are written again by the next install.
+        self.junk_dir(p) || matches!(file_name(p), "package-lock.json" | "pnpm-lock.yaml") || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
     }
 
     /// What a pattern such as `.e*` or `~/.git-cred*` would open, if that is a secret.
@@ -530,9 +611,9 @@ impl Places {
         // With a slash on both ends, a folder name matches the folder itself and anything in it.
         let pp = format!("/{}/", p.trim_start_matches('/'));
         let under = |dirs: &[&str]| dirs.iter().any(|d| pp.contains(d));
-        let public = !write && (name.ends_with(".pub") || matches!(name, "known_hosts" | "known_hosts.old" | "config"));
+        let public = !write && (name.ends_with(".pub") || matches!(name, "known_hosts" | "known_hosts.old") || (name == "config" && under(&["/.ssh/", "/.aws/"])));
         let found: Option<(&'static str, Severity)> = if under(&["/.ssh/"]) {
-            (!public).then_some(("your SSH keys (used to log in to servers)", High))
+            (!public).then_some(("your SSH keys", High))
         } else if under(&["/.gnupg/"]) {
             Some(("your GPG keys", High))
         } else if under(&["/.aws/", "/.azure/", "/.config/gcloud/", "/appdata/roaming/gcloud/", "/.kube/"]) {
@@ -547,7 +628,7 @@ impl Places {
             Some(("your password manager's data", High))
         } else if under(&["/discord/local storage/", "/telegram desktop/tdata/", "/slack/local storage/"]) {
             Some(("a chat app's saved login", High))
-        } else if under(&["/.claude/.credentials.json/", "/.codex/auth.json/", "/.gemini/oauth_creds.json/", "/github-copilot/hosts.json/", "/github-copilot/apps.json/", "/gh/hosts.yml/", "/.docker/config.json/"]) {
+        } else if under(&["/.claude/.credentials.json/", "/.codex/auth.json/", "/.gemini/oauth_creds.json/", "/github-copilot/hosts.json/", "/github-copilot/apps.json/", "/gh/hosts.yml/", "/.docker/config.json/", "/github cli/hosts.yml/", "/.config/gh/", "/.cargo/credentials.toml/", "/.cargo/credentials/", "/rclone/rclone.conf/", "/.m2/settings.xml/", "/huggingface/token/", "/.terraform.d/credentials.tfrc.json/", "/filezilla/sitemanager.xml/"]) {
             Some(("a saved login of one of your tools", High))
         } else if matches!(name, ".npmrc" | ".pypirc" | ".netrc" | "_netrc" | ".git-credentials" | ".pgpass" | "credentials.json" | "credentials" | "secrets.json" | "secrets.yaml" | "secrets.yml" | "secrets.toml" | "secret.json" | "token.json")
             || (name.ends_with(".json") && (name.starts_with("client_secret") || name.starts_with("service-account") || name.starts_with("serviceaccount")))

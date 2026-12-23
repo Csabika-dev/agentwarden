@@ -1,0 +1,74 @@
+//! Putting a project online, and wiping a database through the tools of everyday work.
+//! Nothing here is run: the rules only read the text.
+
+use super::*;
+
+/// What the question would say, one per step that asks.
+fn asks(cmd: &str) -> Vec<String> {
+    of("Bash", cmd).into_iter().map(|c| c.reason).collect()
+}
+
+#[test]
+fn a_public_deploy_asks_also_behind_npx() {
+    for (cmd, service) in [
+        ("vercel --prod", "Vercel"),
+        ("vercel deploy --prod", "Vercel"),
+        ("npx vercel --prod", "Vercel"),
+        ("npx -y vercel@latest deploy --prod", "Vercel"),
+        ("pnpm dlx vercel --prod", "Vercel"),
+        ("netlify deploy --prod --dir dist", "Netlify"),
+        ("npx netlify-cli@17 deploy --prod", "Netlify"),
+        ("firebase deploy --only hosting", "Firebase"),
+        ("npx firebase-tools deploy", "Firebase"),
+        ("wrangler deploy", "Cloudflare"),
+        ("npx wrangler publish", "Cloudflare"),
+        ("bunx wrangler pages deploy dist", "Cloudflare"),
+        ("npm exec -- wrangler deploy", "Cloudflare"),
+        ("fly deploy", "Fly.io"),
+        ("T=vercel; npx $T --prod", "Vercel"),
+    ] {
+        assert_eq!(asks(cmd), [format!("Claude Code wants to put this project online with {service}. Once it is online, AgentWarden cannot take it back.")], "{cmd}");
+    }
+    for cmd in ["vercel", "vercel dev", "npx vercel build", "netlify deploy", "netlify dev", "firebase emulators:start", "wrangler dev", "wrangler deploy --dry-run", "fly status", "npx vitest run", "pnpm exec eslint .", "npm run deploy:check", "npx prisma generate"] {
+        assert!(asks(cmd).is_empty(), "{cmd}: {:?}", asks(cmd));
+    }
+}
+
+#[test]
+fn wiping_a_database_asks_wherever_the_client_runs() {
+    for cmd in [
+        r#"docker exec shop-db psql -U me -c "DROP TABLE users""#,
+        r#"docker compose exec -T db psql -U me -c "DROP DATABASE shop""#,
+        r#"docker-compose exec db mysql -e "TRUNCATE orders""#,
+        r#"docker exec -it cache redis-cli FLUSHALL"#,
+        r#"kubectl exec db-0 -- psql -c "drop table users""#,
+        r#"psql -c "DELETE FROM users""#,
+        r#"psql -c "DELETE FROM users; SELECT 1 FROM b WHERE x""#,
+        "npx prisma migrate reset",
+        "prisma migrate reset --force",
+        "npx prisma db push --force-reset",
+        "python manage.py flush --no-input",
+        "./manage.py flush",
+        "docker volume rm shop_data",
+        "docker volume prune -f",
+    ] {
+        let a = asks(cmd);
+        assert!(a.len() == 1 && a[0].ends_with(CANNOT_UNDO_DATABASE), "{cmd}: {a:?}");
+    }
+    assert_eq!(asks("terraform apply -auto-approve").len(), 1);
+    for cmd in [
+        r#"docker exec shop-db psql -U me -c "SELECT * FROM users""#,
+        r#"psql -c "DELETE FROM users WHERE id = 3""#,
+        "docker compose exec web npm test",
+        "docker exec -it web sh",
+        "npx prisma migrate dev",
+        "python manage.py migrate",
+        "docker volume ls",
+        "docker compose up -d",
+        "docker compose down",
+        "terraform plan",
+        "terraform apply",
+    ] {
+        assert!(asks(cmd).is_empty(), "{cmd}: {:?}", asks(cmd));
+    }
+}
