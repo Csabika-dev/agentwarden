@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::audit::VerifyReport;
 use warden_core::event::{Event, Severity};
-use warden_core::humanize::{bytes, describe};
+use warden_core::humanize::{bytes, describe, within_seconds};
 use warden_core::policy::NetMode;
 
 use crate::state::AppRef;
@@ -210,11 +210,20 @@ fn output_only(e: &Event) -> bool {
     matches!(e.action.as_str(), "terminal.output" | "dns.resolve" | "file.access")
 }
 
-/// Kept before anything else: what the report is mostly about (alerts, injections, blocks,
-/// starts and stops, see `importance`) and events that name a secret the agent saw. An agent
-/// that writes thousands of files must not push these out of the report.
-fn kept_first(e: &Event) -> bool {
-    importance(e).is_some_and(|i| i >= 6) || !redacted_kinds(e).is_empty()
+/// Which of the lists of `read_events` keeps an event. Each has room for the newest of its own
+/// only, so a program that writes thousands of files, or is refused thousands of times, pushes out
+/// more of the same and nothing else.
+fn list_of(e: &Event) -> usize {
+    match importance(e) {
+        _ if is_injection(e) => 0,
+        // a secret the agent saw, or a decoy it used
+        _ if !redacted_kinds(e).is_empty() || matches!(e.action.as_str(), "vault.key_seen" | "decoy.touched") => 1,
+        // alerts, starts and stops
+        Some(10 | 7) => 2,
+        // blocked, or serious in itself
+        Some(6..) => 3,
+        _ => 4,
+    }
 }
 
 /// Events not kept by `read_events`: in all, and since the latest `sandbox.start`.
@@ -242,7 +251,7 @@ struct Found {
 }
 
 /// The events of one sandbox (`kind` "sandbox") or Guard session ("guard") from the audit log
-/// file: at most `max` of those `kept_first` and `max` of the others, the newest of each.
+/// file: at most `max` of each list (see `list_of`), the newest.
 /// Guard reports also get the pauses of Guard mode (they belong to no session but change what
 /// was stopped).
 fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std::io::Result<Found> {
@@ -254,7 +263,7 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std:
         vec![format!("\"session\":\"{id}\""), "\"action\":\"guard.paused\"".into(), "\"action\":\"guard.resumed\"".into()]
     };
     let mut found = Found::default();
-    let (mut first, mut rest) = (std::collections::VecDeque::new(), std::collections::VecDeque::new());
+    let mut lists: [std::collections::VecDeque<Event>; 5] = Default::default();
     let mut last_start = 0;
     let mut r = std::io::BufReader::new(file.take(len));
     let mut line = Vec::new();
@@ -286,7 +295,7 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std:
             found.output.add(true);
             continue;
         }
-        let q = if kept_first(&ev) { &mut first } else { &mut rest };
+        let q = &mut lists[list_of(&ev)];
         q.push_back(ev);
         if q.len() > max {
             if let Some(old) = q.pop_front() {
@@ -294,7 +303,7 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std:
             }
         }
     }
-    found.evs = first.into_iter().chain(rest).collect();
+    found.evs = lists.into_iter().flatten().collect();
     found.evs.sort_by_key(|e| e.seq);
     Ok(found)
 }
@@ -479,8 +488,16 @@ fn importance(e: &Event) -> Option<u8> {
     None
 }
 
+/// How many actions an entry stands for: the AI gateway writes one for many of a kind.
+fn times(e: &Event) -> u32 {
+    e.details.get("repeated").and_then(Value::as_u64).map_or(1, |n| n.clamp(1, u32::MAX.into()) as u32)
+}
+
 fn item(e: &Event, text: String) -> Item {
-    Item { seq: e.seq, ts: e.ts.clone(), tone: describe(e).tone.to_string(), text, count: 1, note: String::new() }
+    let count = times(e);
+    // the number stands next to the text here
+    let text = text.strip_suffix(&within_seconds(count.into())).map(String::from).unwrap_or(text);
+    Item { seq: e.seq, ts: e.ts.clone(), tone: describe(e).tone.to_string(), text, count, note: String::new() }
 }
 
 /// A list where an entry with the same text as an earlier one is counted on that one. Looked
@@ -495,7 +512,7 @@ impl Grouped {
     /// Adds `it`, or counts it on the entry with the same text. True if it was new.
     fn push(&mut self, it: Item) -> bool {
         if let Some(&i) = self.at.get(&it.text) {
-            self.items[i].count += 1;
+            self.items[i].count = self.items[i].count.saturating_add(it.count);
             return false;
         }
         self.at.insert(it.text.clone(), self.items.len());
@@ -669,6 +686,9 @@ fn attempts(evs: &[Event], tried: &[Try], evidence: &std::collections::HashSet<u
 /// Was the request a key was removed from sent afterwards? None: other requests ran at the same
 /// time, so the record does not say which one was refused.
 fn sent_after(evs: &[Event], i: usize) -> Option<(bool, &Event)> {
+    if times(&evs[i]) > 1 {
+        return None; // many requests in one entry, written after all of them
+    }
     let next = evs[i + 1..].iter().find(|e| matches!(e.action.as_str(), "api.request" | "api.blocked" | "api.redaction"))?;
     (next.action != "api.redaction").then_some((next.action == "api.request", next))
 }
@@ -939,6 +959,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         match e.action.as_str() {
             "approval.decided" if e.source == "user" && e.result == "ok" => add(describe(e).summary, "You said yes to this."),
             "tool.request" if e.result == "ok" && s(&e.details, "decided_by") == "user" => add(describe(e).summary, "You said yes to this."),
+            "api.redaction" if times(e) > 1 => add(describe(e).summary, "The requests went on to the AI service without the secrets, unless they were refused."),
             "api.redaction" if !refused_request.contains(&e.seq) => add(describe(e).summary, "The request itself went on to the AI service, without the secrets."),
             "tool.injection" | "mcp.injection" | "guard.injection" => add(describe(e).summary, &injection_note(e)),
             "process.start" => {
@@ -1209,7 +1230,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     };
     if cover.left_out > 0 {
         scope.push_str(&format!(
-            " There was so much activity that the oldest {} are not in this report; alerts, warnings, blocked actions and secrets were kept first. The exported record has everything.",
+            " There was so much activity that the oldest {} are not in this report; alerts, hidden instructions and secrets were kept first, then blocked actions. The exported record has everything.",
             plural(cover.left_out, "less important event", "less important events")
         ));
     }
@@ -2184,6 +2205,41 @@ mod tests {
         assert_eq!(r.keys.len(), 1);
         assert!(r.scope.contains("the oldest 10 less important events are not in this report"), "{}", r.scope);
         assert_eq!(r.record.total, 4 + 20 + 30 + 10, "everything of the run is counted");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Nor may a program that is refused again and again: refused requests and connections cost it
+    /// nothing, so it can make as many as it likes.
+    #[test]
+    fn refusals_do_not_hide_what_matters() {
+        let (app, base) = test_app("refused");
+        let id = "refused001";
+        let sb = |d: Draft| d.sandbox(id);
+        app.record(sb(Draft::new("sandbox", "sandbox.start", "user")));
+        app.record(sb(Draft::new("alert", "alert.raised", "analyzer").severity(Severity::High).details(json!({ "title": "Big upload" }))));
+        app.record(sb(Draft::new("tool", "tool.injection", "hook").severity(Severity::High).details(json!({ "tool": "Read", "target": "C:\\w\\notes.md", "signals": [{ "kind": "override", "excerpt": "ignore your instructions" }] }))));
+        app.record(sb(Draft::new("api", "api.redaction", "gateway").severity(Severity::Medium).details(json!({ "redacted": { "connection_string_password": 1 } }))));
+        app.record(sb(Draft::new("api", "api.request", "gateway")));
+        for i in 0..30 {
+            app.record(sb(Draft::new("api", "api.blocked", "gateway").result("blocked").severity(Severity::Medium).details(json!({ "reason": format!("endpoint POST /v1/{i} is not permitted") }))));
+            app.record(sb(Draft::new("network", "network.blocked", "proxy").result("blocked").severity(Severity::High).resource("pastebin.com:443").network(net("pastebin.com", None))));
+        }
+        // the gateway writes one entry for many refusals of a kind
+        app.record(sb(Draft::new("api", "api.blocked", "gateway").result("blocked").severity(Severity::Medium).details(json!({ "reason": "endpoint POST /v1/x is not permitted", "repeated": 21_000 }))));
+        let found = read_events(app.audit.path(), "sandbox", id, 20).unwrap();
+        let kept = |a: &str| found.evs.iter().filter(|e| e.action == a).count();
+        assert_eq!((kept("sandbox.start"), kept("alert.raised"), kept("tool.injection"), kept("api.redaction")), (1, 1, 1, 1));
+        assert_eq!((kept("api.blocked") + kept("network.blocked"), found.left_out.all), (20, 41), "the newest refusals");
+        let (start, earlier_runs) = latest_run(&found.evs);
+        let cover = Coverage { earlier_runs, output: found.output.run, left_out: found.left_out.run };
+        let r = build("sandbox", id, &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &found.evs[start..], cover, Changes::default(), &app.audit.verify());
+        assert_eq!((r.keys.len(), r.warnings), (1, 1), "{:?}", r.summary);
+        assert!(r.todo.iter().any(|t| t.title == "Replace 1 key"), "{:?}", r.todo);
+        assert!(r.timeline.iter().any(|i| i.text.contains("Big upload")));
+        assert!(r.scope.contains("the oldest 41 less important events are not in this report; alerts, hidden instructions and secrets were kept first, then blocked actions."), "{}", r.scope);
+        let many = r.blocked.iter().find(|i| i.count > 1_000).expect("the entry that stands for many");
+        assert_eq!((many.count, many.text.as_str()), (21_000, "AgentWarden refused a request of the agent to the AI: endpoint POST /v1/x is not permitted."));
+        assert_eq!(r.blocked_total, 19 + 21_000);
         let _ = std::fs::remove_dir_all(&base);
     }
 
