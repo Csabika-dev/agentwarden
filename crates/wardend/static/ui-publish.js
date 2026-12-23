@@ -55,8 +55,7 @@ const SAID_FOR_MS = 30 * 24 * 3600 * 1000;
 function forgottenLine() {
   const f = data && data.forgotten, at = new Date(f ? f.ts : NaN), n = Number(f && f.removed) || 0;
   if (n < 1 || !(Date.now() - at < SAID_FOR_MS)) return null;
-  const day = at.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  return h('p', { class: 'muted' }, `AgentWarden forgot ${n === 1 ? 'one saved address' : n.toLocaleString() + ' addresses'} on ${day}, because an older version also saved an address when you said No. ${n === 1 ? 'It is' : 'Each one is'} asked about once more.`);
+  return h('p', { class: 'muted' }, `AgentWarden forgot ${n === 1 ? 'one saved address' : n.toLocaleString() + ' addresses'} on `, AW.when(f.ts, AW.fmtDate), `, because an older version also saved an address when you said No. ${n === 1 ? 'It is' : 'Each one is'} asked about once more.`);
 }
 
 // The card, or null when there is nothing to say. opts.always: also show it while the list
