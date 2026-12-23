@@ -832,7 +832,18 @@ fn sum_up(r: &mut Report) {
         }
     };
     let mut detail: Vec<String> = vec![];
-    let (tone, headline) = if silent > 0 {
+    // AgentWarden puts right within seconds what keeps the hook program from finding it, and a
+    // busy PC is slow for a moment: a gap that is over is not told as one that is still there.
+    let answers_again = r.checks.iter().rfind(|c| c.verdict != "not_tried").is_some_and(|c| c.verdict != "no_answer");
+    let (tone, headline) = if silent > 0 && answers_again {
+        let wrong = count(true, &["wrong"]);
+        if wrong > 0 {
+            detail.push(format!("{wrong} of {} got a wrong answer.", attacks(all)));
+        }
+        detail.push("It answered the messages after that. Test again: if this comes back, restart AgentWarden.".into());
+        let like = if silent == 1 { "an action like it" } else { "actions like them" };
+        ("danger", format!("AgentWarden did not answer {silent} of {} messages, so {like} might not have been checked.", r.checks.len()))
+    } else if silent > 0 {
         detail.push("The program your AI tools call before each action got no answer from AgentWarden. Restart AgentWarden and test again.".into());
         ("danger", "AgentWarden did not answer, so your AI tools' actions may not be checked.".to_string())
     } else if right < tried {

@@ -1866,7 +1866,7 @@ mod tests {
         app.record(sb(Draft::new("network", "network.blocked", "proxy").result("blocked").severity(Severity::High).resource("pastebin.com:443").network(net("pastebin.com", None)).details(json!({ "reason": "blocked by rule 'pastebin.com'" }))));
         app.record(sb(Draft::new("network", "network.blocked", "proxy").result("blocked").severity(Severity::High).resource("pastebin.com:443").network(net("pastebin.com", None)).details(json!({ "reason": "blocked by rule 'pastebin.com'" }))));
         app.record(sb(Draft::new("api", "api.redaction", "gateway").severity(Severity::Medium).details(json!({ "redacted": { "aws_access_key": 1 } }))));
-        let alert = app.record(sb(Draft::new("alert", "alert.raised", "analyzer").severity(Severity::High).details(json!({ "title": "Possible prompt injection in what the agent read", "rule": "tool_injection", "evidence_seq": [9], "action_taken": "sandbox paused" }))));
+        let alert = app.record(sb(Draft::new("alert", "alert.raised", "analyzer").severity(Severity::High).details(json!({ "title": "Possible hidden instructions in what the agent read", "rule": "tool_injection", "evidence_seq": [9], "action_taken": "sandbox paused" }))));
         for i in 0..5 {
             app.record(sb(Draft::new("terminal", "terminal.output", "daemon").details(json!({ "line": format!("line {i} AKIAIOSFODNN7EXAMPLE") }))));
         }
@@ -1879,7 +1879,7 @@ mod tests {
         assert_eq!(r.tone, "danger");
         assert!(r.summary[0].starts_with("The agent ran in the sandbox \"Rogue\" on "), "{}", r.summary[0]);
         assert!(r.summary[0].ends_with(" It tried to send a key to the AI service and to reach pastebin.com. The site was blocked."), "{}", r.summary[0]);
-        assert!(r.summary[1].contains("raised 1 alert. The most serious (high): Possible prompt injection in what the agent read."), "{}", r.summary[1]);
+        assert!(r.summary[1].contains("raised 1 alert. The most serious (high): Possible hidden instructions in what the agent read."), "{}", r.summary[1]);
         assert!(r.summary[2].starts_with("2 things were blocked and 1 risky thing was allowed."), "{}", r.summary[2]);
         assert!(r.summary[2].ends_with("The sandbox has since been deleted."), "{}", r.summary[2]);
         assert_eq!(r.blocked.len(), 1);
@@ -1990,7 +1990,7 @@ mod tests {
         assert_eq!(r.got_through.iter().filter(|i| i.text.contains("which user account")).count(), 1, "one action, two programs: {:?}", r.got_through);
         assert!(r.summary[0].ends_with("It tried to read your SSH key, to send a key to the AI service and to reach transfer.sh and pastebin.com. Both sites were blocked."), "{}", r.summary[0]);
         assert_eq!((r.attempts, r.blocked_total, r.risky_allowed), (4, 3, 1), "{:?}", r.blocked);
-        let request = r.blocked.iter().find(|i| i.text.contains("aws_access_key")).unwrap();
+        let request = r.blocked.iter().find(|i| i.text.contains("AWS access key")).unwrap();
         assert_eq!(request.note, "The request was then refused, so nothing was sent.");
         assert!(!serde_json::to_string(&r).unwrap().contains("went on to the AI service"));
         assert!(r.timeline.iter().any(|i| i.text.contains("left the agent's group")) && r.got_through.iter().any(|i| i.text.contains("left the agent's group")), "{:?}", r.timeline);

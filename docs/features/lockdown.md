@@ -15,9 +15,9 @@ Use it when something looks wrong and you want everything to hold still while yo
 
 ## How to use it
 
-**Start.** Click **Lockdown: stop new actions** on the Protection page, or **Lockdown: stop everything**
-in the tray icon's menu. There is no "are you sure": it destroys nothing, and a second is too long in an
-emergency. A red banner appears above every page. On the Protection page the light then says since when
+**Start.** Click **Lockdown: stop new actions** on the Protection page or in the tray icon's menu.
+There is no "are you sure": it destroys nothing, and a second is too long in an
+emergency. A red banner appears above every page but Protection: there the light says since when
 lockdown is on and what it does, names every sandbox that could not be paused, and has the button
 **End lockdown**; what still works and what lockdown cannot stop is one click away. If no AI tool
 outside a sandbox is protected by AgentWarden, it says that lockdown stops sandboxes only.
@@ -99,7 +99,7 @@ While lockdown is on:
   a change already put back is skipped with "lockdown is on", since undoing it would bring
   back what the AI tool wrote),
   and removing protection from a tool. Everything else gets HTTP 423. The hook program
-  and the security analyst keep working; the analyst can still only pause or stop.
+  and the alert watcher keep working; the alert watcher can still only pause or stop.
 - **No sandbox can be started or resumed**, also not by a schedule or another part of the daemon.
 
 Ending waits until `lockdown.started` is in the audit log, removes the file, lifts the flag, and
@@ -130,7 +130,7 @@ dashboard and refused actions of protected AI tools are only counted; the counts
 ### For the tray icon and other clients
 
 All three routes need the signed-in person's token; the two `POST`s also need the header
-`X-Warden: 1`. The analyst's token and the hook program's token get 403. Neither a hook nor
+`X-Warden: 1`. The alert watcher's token and the hook program's token get 403. Neither a hook nor
 anything inside a sandbox can start or end lockdown.
 
 | Route | Body | Answer |
@@ -162,7 +162,7 @@ records do not explain. `lost` is `{cause, at, seq}` (and `os_error`) after a st
 the lockdown gone, until the next lockdown starts. `file_left` is true while the file of an
 ended lockdown could not be deleted.
 
-For the tray menu: show "Lockdown: stop everything" when `on` is false and "End lockdown" when it
+For the tray menu: show "Lockdown: stop new actions" when `on` is false and "End lockdown" when it
 is true; send `{"by":"tray"}`. The tray does this, and shows a padlock icon while lockdown is on.
 `Setup.ps1 -Uninstall` deletes `lockdown.json` from a data folder it keeps.
 
@@ -175,14 +175,15 @@ In the dashboard, `window.AW.lockdown` has `start()`, `end()` (asks first), `on(
 while not known), `since()`, `tools()` (how many AI tools are protected, from the same look as the
 light; null while not known) and, for the Protection page, `control()` (the row "In an emergency"),
 `meaning()` and `more()` (what the light says) and `notice()` (sandboxes that are still paused after a
-lockdown). `ui-lockdown.js` puts the banner above every page itself.
+lockdown). `ui-lockdown.js` puts the banner above every other page itself.
 
 ### Wired into Guard mode
 
 - The daemon's answer to `POST /guard/hook` comes from `crate::advise::advise`, and a lockdown
   refusal gives the model `FOR_MODEL` and the person `FOR_USER` (`decided_by: "lockdown"`).
 - The hook program calls `is_on` and `allows` when it cannot reach the daemon (Claude Code in
-  its own format; other tools get exit code 2 with `FOR_MODEL`).
+  its own format, Gemini CLI with a short answer of its own; other tools get exit code 2 with
+  `FOR_MODEL`).
 - `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
   `protected` is empty the dashboard says "No AI tool is protected yet, so lockdown stops sandboxes
   only."
@@ -262,5 +263,5 @@ server wrote nothing more, and a new connection started no server).
 - **Deleting a sandbox or restoring a snapshot** is switched off during lockdown. End lockdown
   first.
 - **Not built** (cut for this version): a global keyboard shortcut, a copy of the evidence
-  outside the data folder, a start by the security analyst, and one audit record per refused
+  outside the data folder, a start by the alert watcher, and one audit record per refused
   action.

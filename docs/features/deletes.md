@@ -7,14 +7,15 @@ out from the command's text which files it names, before the command runs. Then 
 
 - **counts them**, and the question (when there is one) says how many files, how big and where:
 
-  > AgentWarden: this would delete files outside the project (~/old-notes). It deletes 1,243 files (310 MB)
-  > in Documents. AgentWarden saves them first, so Undo can put them back.
+  > AgentWarden: Claude Code wants to delete files outside the project: ~/old-notes. It deletes 1,243 files
+  > (310 MB) in Documents. AgentWarden saves them first, so Undo can put them back.
 
 - **saves them first**, under Guard mode's usual limits, so **Changes and Undo** can put them back;
 - **asks first when it cannot save them all**, in every profile, Casual included, and says so plainly:
 
-  > AgentWarden: It deletes 2 files (21 MB) in this project, and AgentWarden cannot undo this: 1 file is
-  > larger than 20 MB. It saves the other 1 first.
+  > AgentWarden: Claude Code wants to delete a file or folder in the project: media. It deletes 2 files
+  > (21 MB) in this project, and AgentWarden cannot undo this: 1 file is larger than 20 MB. It saves the
+  > other 1 first.
 
 - **says when it cannot work out what goes**, instead of guessing:
 

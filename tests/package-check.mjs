@@ -169,7 +169,7 @@ try {
   // 4. The demo, from the unpacked and marked folder.
   const demoPort = port + 1;
   const d = run(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'Demo.ps1'), '-Autopilot', '-NoBrowser', '-Port', String(demoPort)], { cwd: dir });
-  check(d.status === 0 && /Audit chain: ok=True/.test(d.stdout) && !/npm|Building/i.test(d.stdout), 'the demo runs from the unpacked folder without a build', d.stdout.slice(-1200) + d.stderr);
+  check(d.status === 0 && /The activity record is unchanged/.test(d.stdout) && !/npm|Building/i.test(d.stdout), 'the demo runs from the unpacked folder without a build', d.stdout.slice(-1200) + d.stderr);
   // Its sandbox is removed through AgentWarden, so no sandbox identity stays behind in Windows.
   const demoData = path.join(dir, 'demo-data');
   const boxes = await api(demoPort, 'GET', '/api/sandboxes', null, demoData);
