@@ -14,10 +14,20 @@ allowed silently (see "Honest limits" for what it recognises):
 
 - In the **Casual** and **Developer** profiles AgentWarden **asks you first**, even where the profile
   would normally let the step pass quietly. A small delete inside the project, which Casual allows, is
-  asked about when the task did not call for deleting.
+  asked about when the task did not call for deleting. Up to 5 files named one by one pass quietly when
+  AgentWarden saved every one of them first, until a session has deleted 20 files; a folder, a pattern
+  (`*.csv`), a file that cannot be saved or a git command that throws work away does not.
 - In the **Strict** profile a step outside the plan is **refused**. If the task does need it, say so in
   your next message, naming the step: the refusal suggests the words, for example "you can also delete
-  files". A bare "ok, do it" does not add anything (see below).
+  files". A bare "ok, do it" adds nothing but, after a question, edits in the project (see below).
+- **The project's own tools and packages** are part of every plan in Casual and Developer (of a plan for
+  a question only what changes nothing, such as running the tests): running a
+  well-known build or test tool that is already in the project's `node_modules` (`npx vitest`), and
+  fetching what the project's own list names (`npm install`, `pip install -r requirements.txt`) while
+  neither that list nor the package manager's settings were changed in this session. AgentWarden still
+  asks about a new package, another registry, a program for the whole PC, a tool that puts something
+  online or empties a database (`npx prisma migrate reset`), and about all of it in a session that read
+  hidden instructions.
 - Steps inside the plan follow your profile exactly as before. The plan **never allows what your
   profile does not**: anything your profile asks about or refuses stays that way.
 - Reading passwords and keys, changing the system, hidden (encoded) commands, downloading and running a
@@ -36,11 +46,15 @@ What your next message does to the plan:
 - **A message that goes on with the task** keeps the plan and your yeses. That is a message that names
   no kind of work (an answer to the AI's question: "Use blue and white, with a big logo at the top"), or
   one that starts like a follow-up ("also ...", "yes, ...", "ok, ...", "you can also ..."). The steps it
-  names are added to the plan for the rest of the task: "Also delete the old placeholder images" adds
-  deleting. Nothing it rules out or only asks about is added.
-- **A message with no task in it** ("ok, do it", "thanks", "continue") changes nothing. AgentWarden does
-  not read a bare yes as permission for a step it refused: the AI tool could have described that step
-  differently from what it is, so the plan only grows from steps you name yourself.
+  names are added to the plan for the rest of the task, with what that kind of work needs: "Also delete
+  the old placeholder images" adds deleting, "yes, please fix it" adds editing the project's files.
+  Nothing it rules out or only asks about is added.
+- **A bare yes after a question** ("Why is this page slow?", then "ok, do that") lets the AI edit files in
+  this project, which are saved first so you can undo it, and nothing else.
+- **Any other message with no task in it** ("ok, do it" in the middle of a task, "thanks", "continue")
+  changes nothing. AgentWarden does not read a bare yes as permission for a step it refused: the AI tool
+  could have described that step differently from what it is, so apart from those edits the plan only
+  grows from steps you name yourself.
 
 ## Where you see it
 
