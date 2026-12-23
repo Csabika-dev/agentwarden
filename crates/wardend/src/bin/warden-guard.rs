@@ -961,7 +961,7 @@ mod tests {
         with_key(&d);
         assert!(matches!(ask(&d), Asked::NoAnswer));
         // Whoever gave the proof was there, whatever is noted (here this test's own process).
-        d.pid = Some(std::process::id());
+        (d.pid, d.sees) = (Some(std::process::id()), here::process_view());
         assert!(!d.may_be_ours() && matches!(ask(&d), Asked::NoAnswer));
         server.join().unwrap();
         // Nobody listens any more: it is off.
