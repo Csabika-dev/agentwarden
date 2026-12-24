@@ -172,14 +172,14 @@ fn one_record_changed() {
     assert!(v2.notes.iter().any(|n| n.contains("breaks in 2 places")), "{:?}", v2.notes);
     // Seen without any fingerprint too: the chain is broken.
     let v = check(&Input { unreadable: Some("access was refused"), ..w.input(&[]) });
-    assert_eq!(v.sentence, "Record #25 was changed after it was written.");
+    assert!(v.sentence.starts_with("Record #25 was changed after it was written. Something is wrong in 1 more place too"), "{}", v.sentence);
     assert!(v.notes.iter().any(|n| n.contains("access was refused")), "{:?}", v.notes);
     // A line that is no record any more.
     let mut lines: Vec<String> = std::fs::read_to_string(&w.path).unwrap().lines().map(str::to_string).collect();
     lines[14] = "gone".into();
     std::fs::write(&w.path, lines.join("\n") + "\n").unwrap();
     let v = check(&w.input(&a));
-    assert_eq!(v.sentence, format!("Record #15 can no longer be read: it was damaged or changed after {}.", w.at(10)));
+    assert_eq!(v.sentence, format!("Record #15 can no longer be read: it was damaged or changed after {}. Something is wrong in 2 more places too, the last one at #35.", w.at(10)));
 }
 
 #[test]
