@@ -125,6 +125,10 @@ const guardLine = () => (AW.isDemo() ? 'The demo does not check the AI tools you
 const LIMITS = 'It cannot stop a command that is already running, a tool that ignores AgentWarden, or AI tools in the cloud. Close those yourself.';
 /** The same for projects whose own settings switch a tool's checks off (ui-integrations.js). */
 const apart = () => ((AW.integrations && AW.integrations.apart && AW.integrations.apart()) || []).map(line => h('p', {}, line));
+// A question on an AI tool's own screen was asked before: a yes there still runs the step. Whether
+// one is open is not known here (Claude Code also asks for itself), so this is said whenever
+// lockdown reaches AI tools at all.
+const answerNo = () => (AW.isDemo() || tools() === 0 ? null : 'If an AI tool still shows you a question, answer it there with “No”.');
 const anyPaused = () => ((st && st.sandboxes) || []).some(s => s.status === 'paused');
 
 /** For the light: what lockdown means right now. */
@@ -138,6 +142,8 @@ function more() {
     // Never folded: something that lockdown was to stop and did not.
     problems().length ? h('ul', {}, problems().map(s => h('li', { key: s.sandbox || s.name, class: 'tone-danger' }, `${s.sandbox ? `${nameOf(s.sandbox)}: ${s.outcome === 'no_answer' ? 'NOT paused yet' : 'NOT paused'}. ` : ''}${s.note}`))) : null,
     st.found ? h('p', {}, 'AgentWarden found a lockdown file when it started; its own records do not show that you started this lockdown.') : null,
+    // Not folded either: it is the one thing left to do.
+    answerNo() ? h('p', {}, `${answerNo()} Lockdown cannot close it, and a yes would still run the step.`) : null,
     refused ? h('p', {}, `${many(refused, 'action of an AI tool was', 'actions of AI tools were')} refused so far.`) : null,
     AW.guard.fold('lockdown-on', 'What still works, and what lockdown cannot stop',
       paused.length ? h('p', {}, `Paused: ${paused.join(', ')}.`) : null,
@@ -157,6 +163,7 @@ function banner() {
     return bar('lock', [
       said('Lockdown is on', st.since ? [' since ', AW.when(st.since)] : null, '.'),
       ` ${meaning()}`, refused ? ` ${many(refused, 'action of an AI tool was', 'actions of AI tools were')} refused so far.` : null,
+      answerNo() ? ` ${answerNo()}` : null,
       st.found ? ' AgentWarden found a lockdown file when it started; its own records do not show that you started this lockdown.' : null,
       problems().length ? h('div', { class: 'tone-danger' }, problems().map(s => (s.sandbox ? nameOf(s.sandbox) + ': ' : '') + s.note).join(' ')) : null],
       h('button', { type: 'button', class: 'btn btn-sm', onclick: end }, icon('unlock'), 'End lockdown'), ' lk-on');
@@ -187,7 +194,8 @@ function control() {
       h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'lk-start', disabled: !st, onclick: start }, icon('lock'), 'Lockdown: stop new actions')),
     none ? null : AW.guard.moreBody('lockdown',
       h('p', {}, LIMITS), ...apart(),
-      h('p', {}, 'It cuts the network of sandboxes too, and answers every waiting question with “no”. Protected AI tools can still read. Nothing is deleted, and you end it here.')));
+      h('p', {}, 'A question that an AI tool is already showing you stays open. Answer it there with “No”: a yes would still run the step.'),
+      h('p', {}, 'It cuts the network of sandboxes too, and answers every question that waits in AgentWarden with “no”. Protected AI tools can still read. Nothing is deleted, and you end it here.')));
 }
 
 /** The sandboxes a lockdown left paused: only the person can say whether they may go on. */
