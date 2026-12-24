@@ -54,6 +54,11 @@ jobs:
           sudo mkdir -p /usr/local/aw-over/a
           sudo mount -t tmpfs tmpfs /usr/local/aw-over/a
           sudo mount -t tmpfs tmpfs /usr/local/aw-over
+          # And one in a folder that only the administrator may enter.
+          sudo mkdir -p /usr/local/aw-closed
+          sudo mount -t tmpfs -o mode=0700 tmpfs /usr/local/aw-closed
+          sudo mkdir /usr/local/aw-closed/b
+          sudo mount -t tmpfs tmpfs /usr/local/aw-closed/b
 
       # A systemd user manager for the runner user, so sandboxes get their own cgroup
       # (freeze, kill, limits). Lingering starts user@<uid>.service without a login.
