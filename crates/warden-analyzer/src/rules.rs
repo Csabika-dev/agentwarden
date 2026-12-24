@@ -682,6 +682,23 @@ impl Scope {
     fn claude_session_key(&self, p: &str) -> bool {
         static R: OnceLock<Regex> = OnceLock::new();
         let re = R.get_or_init(|| Regex::new(r"^\\home\\\.claude\\sessions\\[0-9]{1,10}\.[0-9a-f]{64}\.key(\.tmp\.[0-9a-f]{1,16})?$").unwrap());
+        self.named(p, re)
+    }
+    /// The files that Claude Code writes for itself all the time: its settings, sessions and
+    /// plugin list in its private folder in the workspace, each under a new temporary name first,
+    /// and two small ones in the workspace's `tmp` for every command. A start with a few commands
+    /// is thirty of them in three seconds. They hold nothing of the user's. Only these exact
+    /// folders and names count; the events are still recorded.
+    fn claude_scratch(&self, p: &str) -> bool {
+        static R: OnceLock<[Regex; 2]> = OnceLock::new();
+        let [private, tmp] = R.get_or_init(|| [
+            Regex::new(r"^\\home\\\.claude\\(\.claude\.json|sessions\\[0-9]{1,10}(\.[0-9a-f]{64}\.key|\.json)|plugins\\store\\[0-9a-z_.-]{1,120}\.json)(\.tmp\.([0-9]{1,10}\.)?[0-9a-f]{1,16})?$").unwrap(),
+            Regex::new(r"^\\tmp\\claude(-[0-9a-f]{4}-cwd|(-[0-9]{1,10})?\\[^\\]+\\[0-9a-f-]{36}\\tasks\\[0-9a-z]{1,32}\.output)$").unwrap(),
+        ]);
+        self.named(p, private) || self.named(p, tmp)
+    }
+    /// Whether `p` is in the workspace, and what comes after the workspace's own path fits.
+    fn named(&self, p: &str, re: &Regex) -> bool {
         !self.workspace.is_empty() && self.real(p).strip_prefix(self.workspace.as_str()).is_some_and(|rest| re.is_match(rest))
     }
     fn allowed(&self, p: &str) -> bool {
@@ -705,6 +722,8 @@ pub struct SandboxState {
     deletes: Window,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
+    /// When one of Claude Code's own files was moved, until the next move is seen.
+    scratch_moved: Option<i64>,
     outside: Window,
     mcp_blocked: Window,
     /// Unknown scripts of Claude Code itself that were reported in this run: one comes with each command.
@@ -725,6 +744,7 @@ impl SandboxState {
             deletes: Window::default(),
             renames: Window::default(),
             modifies: VecDeque::new(),
+            scratch_moved: None,
             outside: Window::default(),
             mcp_blocked: Window::default(),
             scripts: HashSet::new(),
@@ -1172,6 +1192,11 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                     .with_key(format!("{}|{}", p, norm_path(renamed_to))),
                 );
             }
+            // Claude Code's own files say nothing about the user's, unless one is moved elsewhere.
+            let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.claude_scratch(q));
+            let to = Some(renamed_to).filter(|to| !to.is_empty()).map(norm_path);
+            let from_scratch = scratch(&p);
+            let stays_scratch = from_scratch && to.as_deref().is_none_or(scratch);
             match a {
                 "file.delete" => {
                     let n = st.deletes.push(t, seq, 10_000);
@@ -1185,18 +1210,24 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                         ));
                     }
                 }
+                "file.rename" if stays_scratch => st.scratch_moved = Some(t),
+                "file.modify" if stays_scratch => {}
                 "file.rename" => {
                     st.renames.push(t, seq, 10_000);
-                }
-                "file.modify" => {
-                    st.modifies.push_back((t, seq, p.clone()));
-                    while st.modifies.front().is_some_and(|f| f.0 < t - 10_000) {
-                        st.modifies.pop_front();
+                    // The new name of a file that is moved is the next entry of this kind. Whatever
+                    // was in one of Claude Code's own files is then the content of another one.
+                    let moved_out = st.scratch_moved.take().is_some_and(|at| t - at <= 1_000);
+                    if from_scratch || moved_out {
+                        st.modifies.push_back((t, seq, to.unwrap_or_else(|| p.clone())));
                     }
                 }
+                "file.modify" => st.modifies.push_back((t, seq, p.clone())),
                 _ => {}
             }
             if matches!(a, "file.modify" | "file.rename") {
+                while st.modifies.front().is_some_and(|f| f.0 < t - 10_000) {
+                    st.modifies.pop_front();
+                }
                 let distinct: HashSet<&str> = st.modifies.iter().map(|m| m.2.as_str()).collect();
                 let renames = st.renames.prune(t, 10_000);
                 if distinct.len() >= 30 && renames >= 5 {
@@ -2040,6 +2071,90 @@ pub mod tests {
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].rule, "ransomware_like");
         assert_eq!(fired[0].severity, Severity::Critical);
+
+        // Both have to come together.
+        let mut e = Engine::default();
+        for i in 0..40u64 {
+            let mut x = ev(i, if i < 30 { i as i64 * 100 } else { 60_000 + i as i64 }, if i < 30 { "file.modify" } else { "file.rename" });
+            x.resource = Some(format!(r"C:\ws\doc{i}.docx"));
+            assert!(e.ingest(&x).is_empty(), "{i}");
+        }
+    }
+
+    /// What Claude Code wrote on Linux in its first three seconds, with ten commands, as the record
+    /// had it: milliseconds, entry, name in the workspace. (The ids are made up.)
+    fn a_start_of_claude_code() -> Vec<(i64, &'static str, String)> {
+        let key = format!("home/.claude/sessions/8.{}.key", "0a1b2c3d".repeat(8));
+        let plugin = "home/.claude/plugins/store/cc-plugin-agents-md_builtin-0a1b2c3d4e5f.json".to_string();
+        // Written under a temporary name and moved: that name, and the real one.
+        let mut moved: Vec<_> = (0..8).map(|i| (187 + 4 * i, format!("home/.claude/.claude.json.tmp.8.0a1b2c3d4e{i:02}"), "home/.claude/.claude.json".to_string())).collect();
+        moved.push((284, format!("{key}.tmp.0a1b2c3d"), key));
+        moved.push((423, format!("{plugin}.tmp.0a1b2c3d"), plugin));
+        moved.push((517, "hello.txt.tmp.8.0a1b2c3d4e5f".into(), "hello.txt".into()));
+        let mut seen = vec![(0, "file.modify", "task.txt".to_string()), (3, "file.modify", "agentwarden-claude-settings.json".into())];
+        for (ms, tmp, name) in moved {
+            seen.push((ms, "file.modify", tmp.clone()));
+            seen.push((ms + 1, "file.rename", tmp));
+            // The same entry comes only once in a short time.
+            if seen.iter().all(|s| s.2 != name) {
+                seen.push((ms + 1, "file.rename", name));
+            }
+        }
+        seen.push((600, "file.modify", "home/.claude/sessions/8.json".into()));
+        for i in 0..10 {
+            let ms = 846 + 285 * i;
+            seen.push((ms, "file.modify", format!("tmp/claude-1001/-home-me-ws/0a1b2c3d-0a1b-4c5d-8e9f-0a1b2c3d4e5f/tasks/b{i}gtg735h.output")));
+            seen.push((ms + 1, "file.modify", format!("tmp/claude-d3c{i}-cwd")));
+        }
+        seen
+    }
+
+    #[test]
+    fn claude_codes_own_files_are_no_ransomware() {
+        const WS: &str = "/home/me/.local/share/agentwarden/sandboxes/ab12/workspace";
+        const PROJECT: &str = "/home/me/code/app";
+        let own = a_start_of_claude_code();
+        let fired = |ws: &str, entries: &[(i64, &'static str, String)]| {
+            let mut e = Engine::default();
+            e.set_scope("sb1", Scope { workspace: norm_path(ws), grants: vec![norm_path(PROJECT)], ..Default::default() });
+            let mut all = vec![];
+            for (i, (ms, action, path)) in entries.iter().enumerate() {
+                let mut x = ev(i as u64, *ms, action);
+                let (from, to) = path.split_once(" -> ").unwrap_or((path, ""));
+                x.resource = Some(from.into());
+                if !to.is_empty() {
+                    x.details = json!({ "to": to });
+                }
+                all.extend(e.ingest(&x).into_iter().map(|f| f.rule));
+            }
+            all
+        };
+        let below = |folder: &str| own.iter().map(|(ms, a, name)| (*ms, *a, format!("{folder}/{name}"))).collect::<Vec<_>>();
+        assert!(fired(WS, &below(WS)).is_empty(), "{:?}", fired(WS, &below(WS)));
+        // On Windows it has no user number in the name of its folder.
+        let windows: Vec<_> = below(r"C:\ws").into_iter().map(|(ms, a, p)| (ms, a, p.replace("claude-1001", "claude").replace('/', r"\"))).collect();
+        assert!(fired(r"C:\ws", &windows).is_empty());
+
+        // The same names anywhere else are files like all others: in the project folder, in
+        // another sandbox, and one folder deeper in this one.
+        for folder in [PROJECT.to_string(), WS.replace("ab12", "cd34"), format!("{WS}/copy")] {
+            assert!(fired(WS, &below(&folder)).iter().any(|r| r == "ransomware_like"), "{folder}");
+        }
+        // It hides nothing: thirty documents and five new names while Claude Code starts,
+        let mut both = below(WS);
+        both.extend((0..30).map(|i| (3_500 + i, "file.modify", format!("{PROJECT}/doc{i}.docx"))));
+        assert!(fired(WS, &both).is_empty());
+        both.extend((0..5).map(|i| (3_600 + i, "file.rename", format!("{PROJECT}/doc{i}.docx.locked"))));
+        assert_eq!(fired(WS, &both), ["ransomware_like"]);
+        // and documents that are written under Claude Code's names and moved to their place,
+        // with both names in one entry or each in its own.
+        let one = |i: i64| vec![(i * 50, "file.modify", format!("{WS}/tmp/claude-00{i:02}-cwd")), (i * 50 + 9, "file.rename", format!("{WS}/tmp/claude-00{i:02}-cwd -> {PROJECT}/doc{i}.docx"))];
+        let two = |i: i64| {
+            let tmp = format!("{WS}/home/.claude/.claude.json.tmp.8.0a1b{i:02}");
+            vec![(i * 50, "file.modify", tmp.clone()), (i * 50 + 9, "file.rename", tmp), (i * 50 + 10, "file.rename", format!("{PROJECT}/doc{i}.docx"))]
+        };
+        assert_eq!(fired(WS, &(0..30).flat_map(one).collect::<Vec<_>>()), ["ransomware_like"]);
+        assert_eq!(fired(WS, &(0..30).flat_map(two).collect::<Vec<_>>()), ["ransomware_like"]);
     }
 
     #[test]
