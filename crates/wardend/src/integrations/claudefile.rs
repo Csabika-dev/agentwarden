@@ -27,9 +27,9 @@ const MODES: [&str; 7] = ["default", "acceptEdits", "plan", "bypassPermissions",
 
 type Fits = fn(&Value) -> bool;
 
-/// Settings that are often changed by hand, and what each has to be.
-const KINDS: [(&[&str], Fits); 17] = [
-    (&["hooks"], Value::is_object),
+/// Settings that are often changed by hand, and what each has to be. ("hooks" is not among them:
+/// with a list, a text or null there Claude Code takes the file, and it only has no hooks.)
+const KINDS: [(&[&str], Fits); 16] = [
     (&[SWITCH], Value::is_boolean),
     (&["permissions"], Value::is_object),
     (&["permissions", "allow"], Value::is_array),
@@ -44,7 +44,7 @@ const KINDS: [(&[&str], Fits); 17] = [
     (&["enabledPlugins"], Value::is_object),
     (&["includeCoAuthoredBy"], Value::is_boolean),
     (&["alwaysThinkingEnabled"], Value::is_boolean),
-    (&["enableAllProjectMcpServers"], Value::is_boolean),
+    (&["enableAllProjectMcpServers"], |v| v.is_boolean() || v.is_null()),
     (&["cleanupPeriodDays"], |v| v.as_f64().is_some_and(|n| n >= 1.0 && n.fract() == 0.0)),
 ];
 
@@ -413,6 +413,11 @@ mod tests {
         assert_eq!(says("{\r\n  \"hooks\": { \"disableAllHooks\": false },\r\n  \"a\": [\"disableAllHooks\", \"}\"],\r\n  \"disableAllHooks\"\r\n  : true\r\n}"), off(4));
         assert_eq!(says("{ \"disable\\u0041llHooks\": true }"), off(1));
         assert_eq!(says("{ \"disableAllHooks\": false, \"disableAllHooks\": true }"), off(1));
+        // Beside these it takes the file, too. A project could hide its switch behind them.
+        for beside in ["\"hooks\": []", "\"hooks\": null", "\"hooks\": true", "\"hooks\": \"x\"", "\"hooks\": 5", "\"hooks\": {}", "\"hooks\": { \"PreToolUse\": null }", "\"enableAllProjectMcpServers\": null"] {
+            assert_eq!(says(&format!("{{\n{beside},\n\"disableAllHooks\": true }}")), off(3), "{beside}");
+            assert_eq!(says(&format!("{{ \"disableAllHooks\": true,\n{beside} }}")), off(1), "{beside}");
+        }
         // Written so that a reader stumbles, and Claude Code does not.
         assert_eq!(says("{ \"disableAllHooks\": true, \"\\ud800\": \"disableAllHooks\" }"), off(1));
         assert_eq!(says(&format!("{{ \"a\": {}{}, \"disableAllHooks\": true }}", "[".repeat(5000), "]".repeat(5000))), off(1));
