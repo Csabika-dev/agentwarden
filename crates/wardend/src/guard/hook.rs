@@ -1147,7 +1147,12 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             let cleared = match file.clone().filter(|_| severity >= Severity::High) {
                 Some(path) => {
                     let (app, answer) = (app.clone(), text.to_string());
-                    tokio::task::spawn_blocking(move || crate::memory::is_false_alarm(&app, &path, &answer)).await.unwrap_or(false)
+                    // The tool's own name for the file can be another one than its name on the disk.
+                    let named = match &action.kind {
+                        ActionKind::Read { paths } => paths.clone(),
+                        _ => vec![],
+                    };
+                    tokio::task::spawn_blocking(move || crate::memory::is_false_alarm(&app, &path, &named, &answer)).await.unwrap_or(false)
                 }
                 None => false,
             };
