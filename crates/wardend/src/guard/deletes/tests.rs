@@ -805,3 +805,16 @@ fn a_class_leaves_out_letters_as_it_is_written() {
         assert_eq!((names(&f), f.scope.can_undo()), (all.into_iter().map(String::from).collect::<Vec<_>>(), true), "{cmd}");
     }
 }
+
+/// Folders that begin with a dot are left out by `**`, unless the command says otherwise.
+#[test]
+fn two_stars_go_into_dot_folders_where_the_command_says_so() {
+    let w = World::new("dots");
+    for rel in [".dot/x.txt", "old/.dot/y.txt", "old/z.txt", "top.txt"] {
+        w.put(rel, 5);
+    }
+    assert_eq!(names(&w.look("Bash", "shopt -s globstar; rm -f **/*.txt")), ["top.txt", "z.txt"]);
+    for cmd in ["shopt -s globstar dotglob; rm -f **/*.txt", "shopt -s dotglob globstar\nrm -f **/*.txt", "# globstar\nsetopt globdots; rm -f **/*.txt", "# globstar\nsetopt GLOB_DOTS && rm -f **/*.txt", "# globstar\nrm -f **/*.txt(D)"] {
+        assert_eq!(names(&w.look("Bash", cmd)), ["top.txt", "x.txt", "y.txt", "z.txt"], "{cmd}");
+    }
+}
