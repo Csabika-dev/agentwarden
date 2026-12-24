@@ -270,6 +270,9 @@ after a restart.
 - **Site names** on the [Connections](network.md#which-site-an-address-belongs-to) page from what this Mac looked up. Only a
   site that a tool named itself, and Anthropic's own addresses, have a name.
 - **Automatic updates**: get the new download or the new source code, and run its `./setup.sh`.
+- **`python3 -m venv` in a sandbox** ends with "Operation not permitted": Python copies pip with all its file flags, and a
+  sandbox may not set any. Make the virtual environment yourself in the Terminal, or without pip:
+  `python3 -m venv --without-pip .venv`.
 - **File read monitoring**: needs Endpoint Security (an Apple entitlement and administrator
   approval).
 - **A separate user account or a virtual machine per sandbox**: needs administrator rights or a
