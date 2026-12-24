@@ -526,6 +526,7 @@ ConfigChange (quoted fields): "hook_event_name":"ConfigChange","source":"project
 **deny_reply_example:**
 
 SessionStart context: {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"..."}} or plain text on stdout. It cannot block.
+SEEN with the real program (2.1.337, 2026-12-23): a top-level {"systemMessage":"..."} from SessionStart is shown in the window as "SessionStart:startup says: ...", and again after /clear.
 
 UserPromptSubmit block: {"decision":"block","reason":"shown to the user"} or exit 2. Context: hookSpecificOutput.additionalContext. The prompt text cannot be rewritten.
 
