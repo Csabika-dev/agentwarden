@@ -52,6 +52,8 @@ What is different on Linux:
   that `--autostart` sets up.
 - **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.) One
   that stops answering can stop the checks too ([what to do](../LIMITATIONS.md#linux-and-macos)).
+- **A folder with another disk mounted inside it** cannot be shared with a sandbox. The start says which one it is. Share
+  the folders you need one by one.
 - **An AI tool in a container** (Docker, a dev container) does not reach AgentWarden, so it is not checked.
 
 ## The sandbox
@@ -67,7 +69,7 @@ Each start runs `warden-sandbox-init` (next to `wardend`), which builds the sand
    namespaces. Your user id becomes root of that user namespace only, which gives no power
    outside it.
 2. **The sandbox's PID 1** builds a private file tree and switches to it (`pivot_root`):
-   - system folders read-only: `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`;
+   - system folders read-only: `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`, with the disks mounted inside them;
    - the folders you granted at their own paths, read-only or read/write;
    - a private `/tmp` and `/var/tmp` in memory;
    - a minimal `/dev` (null, zero, full, random, urandom, tty, its own pts) and a `/proc` that shows
@@ -93,6 +95,8 @@ The seccomp filter refuses:
 - `open_by_handle_at`;
 - ptrace attach;
 - typing into terminals (`TIOCSTI`, `TIOCLINUX`);
+- sockets of any other kind than IPv4, IPv6, Unix and netlink, among them `AF_VSOCK`, over which a program in a virtual
+  machine reaches the computer it runs on;
 - the clock and swap calls, and the other architecture's system calls (x32).
 
 **Network.** The network namespace contains only loopback, so there is no route anywhere. The PID 1

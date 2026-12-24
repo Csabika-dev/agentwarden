@@ -42,6 +42,15 @@ jobs:
           sysctl kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces || true
           uname -a
 
+      # Some systems (Linux inside Windows, for one) keep a part of /usr on a disk of its own. The
+      # sandbox must start there, too, and show that part read-only.
+      - name: A disk inside /usr
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p "/usr/local/aw mounted"
+          sudo mount -t tmpfs -o mode=1777 tmpfs "/usr/local/aw mounted"
+          echo there > "/usr/local/aw mounted/note.txt"
+
       # A systemd user manager for the runner user, so sandboxes get their own cgroup
       # (freeze, kill, limits). Lingering starts user@<uid>.service without a login.
       - name: systemd user manager

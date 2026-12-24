@@ -249,8 +249,17 @@ fn flags_of(target: &Path) -> libc::c_ulong {
     f
 }
 
-/// Shows `src` at `target`, never through a link at `src` itself.
-fn bind(src: &Path, target: &Path, write: bool, dev: bool, optional: bool) -> R<()> {
+/// Everything that is mounted below `dir` for this process.
+fn mounts_below(dir: &Path) -> R<Vec<PathBuf>> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let info = std::fs::read("/proc/self/mountinfo").map_err(|e| format!("reading what is mounted: {e}"))?;
+    Ok(super::pure::parse::mounts_below(&info, dir.as_os_str().as_bytes()).into_iter().map(|p| PathBuf::from(std::ffi::OsString::from_vec(p))).collect())
+}
+
+/// Shows `src` at `target`, never through a link at `src` itself. `whole`: with the disks that are
+/// mounted inside it, all read-only. The kernel refuses to show a folder without them, because what
+/// they hide would be seen then.
+fn bind(src: &Path, target: &Path, write: bool, dev: bool, optional: bool, whole: bool) -> R<()> {
     let c = cpath(src)?;
     // SAFETY: plain open; closed below.
     let fd = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
@@ -284,7 +293,15 @@ fn bind(src: &Path, target: &Path, write: bool, dev: bool, optional: bool) -> R<
         }
         // The magic link names exactly the object opened above.
         let via = cstr(&format!("/proc/self/fd/{fd}"));
-        mount(Some(&via), target, None, libc::MS_BIND, None)?;
+        if let Err(e) = mount(Some(&via), target, None, libc::MS_BIND | if whole { libc::MS_REC } else { 0 }, None) {
+            return Err(match mounts_below(src)?.first().filter(|_| !whole) {
+                Some(inner) => format!("{} is a disk or a folder of its own inside {}, and AgentWarden cannot share a folder with one in it. Share the folders you need one by one", inner.display(), src.display()),
+                None => e,
+            });
+        }
+        for inner in if whole { mounts_below(target)? } else { vec![] } {
+            mount(None, &inner, None, libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | flags_of(&inner), None)?;
+        }
         let mut fl = libc::MS_REMOUNT | libc::MS_BIND | libc::MS_NOSUID | flags_of(target);
         if !dev {
             fl |= libc::MS_NODEV;
@@ -315,7 +332,7 @@ fn build_root(cfg: &InitConfig) -> R<()> {
                 mkdir_p(&t)?;
                 mount(Some(&tmpfs), &t, Some(&tmpfs), libc::MS_NOSUID | libc::MS_NODEV, Some(&cstr(&format!("mode={mode:o},size={size_mb}m"))))?;
             }
-            Mount::Bind { src, dst, write, dev, optional } => bind(src, &below(root, dst), *write, *dev, *optional)?,
+            Mount::Bind { src, dst, write, dev, optional } => bind(src, &below(root, dst), *write, *dev, *optional, !*write && plan::SYSTEM.iter().any(|s| dst == Path::new(s)))?,
             Mount::Proc { dst } => {
                 let t = below(root, dst);
                 mkdir_p(&t)?;
