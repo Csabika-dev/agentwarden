@@ -62,7 +62,9 @@ check(true, 'every file the daemon would write is inside the temporary home fold
 check(first.every(t => ['not_installed', 'not_supported'].includes(t.status)), 'nothing is installed in an empty home folder', first.map(t => t.status));
 
 // ---------------------------------------------------------------- made-up tools
-const CLAUDE = '{\r\n  // my settings\r\n  "model": "opus",\r\n  "env": { "ANTHROPIC_API_KEY": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", "DATABASE_URL": "postgres://admin:hunter2secret@db.example.com/app" },\r\n  "hooks": {}\r\n}\r\n';
+const CLAUDE = '{\r\n  "model": "opus",\r\n  "env": { "ANTHROPIC_API_KEY": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", "DATABASE_URL": "postgres://admin:hunter2secret@db.example.com/app" },\r\n  "hooks": {}\r\n}\r\n';
+const COMMENT = '  // my settings\r\n';
+const COMMENTED = CLAUDE.replace('{\r\n', '{\r\n' + COMMENT);
 const files = {
   claude: under('.claude', 'settings.json'),
   codex: under('.codex', 'hooks.json'),
@@ -83,7 +85,7 @@ console.log('Preview shows the change and hides secrets');
   const shown = JSON.stringify(r.json);
   check(!shown.includes('sk-ant-api03') && !shown.includes('hunter2secret'), 'neither the key nor the password in the address is shown');
   check(shown.includes('postgres://admin:[hidden]@db.example.com'), 'the address keeps its host');
-  check(r.json.files[0].after.includes(exe('warden-guard')) && r.json.files[0].after.includes('// my settings'), 'the new entries are shown inside the person\'s file');
+  check(r.json.files[0].after.includes(exe('warden-guard')) && r.json.files[0].after.includes('"model": "opus"'), 'the new entries are shown inside the person\'s file');
   check(read(files.claude) === CLAUDE && !exists(under('.claude', 'skills')), 'looking changed nothing');
   const denied = await call('POST', '/api/integrations/claude-code/preview', {}, { token: analyzerToken });
   check(denied.status === 403, 'another token than the dashboard user\'s is refused', denied.status);
@@ -96,7 +98,7 @@ console.log('Protect, twice, then remove gives back the file byte for byte');
   const r = await protect('claude-code', true);
   check(r.status === 200 && r.json.status === 'protected' && r.json.level === 'full' && r.json.skill === true, 'Claude Code is protected', r.text);
   const text = read(files.claude);
-  check(text.includes('// my settings') && text.includes('\r\n') && text.includes('"claude-code"'), 'comments and line endings are kept');
+  check(text.startsWith(CLAUDE.slice(0, CLAUDE.indexOf('"hooks"'))) && !/[^\r]\n/.test(text) && text.includes('"claude-code"'), 'what the person wrote and the line endings are kept');
   check(exists(under('.claude', 'skills', 'agentwarden-safety', 'SKILL.md')), 'the safety skill is installed');
   const again = await protect('claude-code', true);
   check(again.status === 200 && read(files.claude) === text && events('integration.protected').length === 1, 'a second time changes nothing and records nothing');
@@ -106,6 +108,23 @@ console.log('Protect, twice, then remove gives back the file byte for byte');
   check(gone.status === 200 && gone.json.status === 'off', 'protection removed', gone.text);
   check(read(files.claude) === CLAUDE, 'the file is back byte for byte, with the empty "hooks": {} the person had');
   check(!exists(under('.claude', 'skills', 'agentwarden-safety')), 'the skill and its folder are gone');
+}
+
+// Claude Code goes on as if a settings file with a comment was not there, AgentWarden's check included.
+console.log('A comment in the settings is kept, and the row says that Claude Code ignores the file');
+{
+  fs.writeFileSync(files.claude, COMMENTED);
+  const r = await protect('claude-code');
+  const text = read(files.claude);
+  check(text.startsWith(COMMENTED.slice(0, COMMENTED.indexOf('"hooks"'))) && text.includes('"claude-code"'), 'the check is written, and the comment is kept');
+  check(r.json.status === 'needs_attention' && r.json.level === 'none' && r.json.checks.some(c => c.includes('it ignores its settings file, because line 2 has a comment')) && r.json.next_step.includes('remove the comments in it (line 2)'), 'not shown as protected: why, and what to do', r.text);
+  fs.writeFileSync(files.claude, text.replace(COMMENT, ''));
+  const t = await tool('claude-code');
+  check(t.status === 'protected' && t.level === 'full', 'without the comment it is protected', [t.status, t.level, t.checks]);
+  fs.writeFileSync(files.claude, text);
+  await unprotect('claude-code');
+  check(read(files.claude) === COMMENTED, 'the file with its comment is back byte for byte');
+  fs.writeFileSync(files.claude, CLAUDE);
 }
 
 console.log('A changed entry is not shown as protected');
