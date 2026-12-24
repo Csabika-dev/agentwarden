@@ -2,7 +2,7 @@
 //! folder with an awkward name, with nothing but the small file next to it to find the daemon.
 //! In the daemon's place a thread of this test answers.
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::JoinHandle;
@@ -49,6 +49,14 @@ impl Place {
         let sees = std::fs::read_link("/proc/self/ns/pid").ok().map(|p| p.to_string_lossy().into_owned());
         let file = json!({ "data": self.data, "port": self.port, "pid": pid, "sees": sees, "own": [self.data] });
         std::fs::write(self.program.with_file_name("warden-guard.json"), file.to_string()).unwrap();
+    }
+
+    /// The daemon writes something more into the small file, or takes it out (null).
+    fn also_says(&self, name: &str, what: Value) {
+        let file = self.program.with_file_name("warden-guard.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        v[name] = what;
+        std::fs::write(file, v.to_string()).unwrap();
     }
 
     /// What it noted about actions that went ahead without the daemon, until it is asked again.
@@ -106,13 +114,21 @@ fn run_with(program: &Path, event: &str, message: &[u8]) -> Output {
 }
 
 fn run_for(tool: &str, program: &Path, event: &str, message: &[u8]) -> Output {
+    finish(&mut call(tool, program, event), message)
+}
+
+fn call(tool: &str, program: &Path, event: &str) -> Command {
     let mut c = Command::new(program);
     c.args(["hook", tool]).args(event.split(' ')).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A test build listens to these in place of the small file.
     for v in ["WARDEN_GUARD_DATA", "WARDEN_GUARD_PORT", "WARDEN_HOME", "WARDEN_GUARD_TIMING"] {
         c.env_remove(v);
     }
-    let mut child = c.spawn().unwrap_or_else(|e| panic!("{}: {e}", program.display()));
+    c
+}
+
+fn finish(c: &mut Command, message: &[u8]) -> Output {
+    let mut child = c.spawn().unwrap_or_else(|e| panic!("{c:?}: {e}"));
     child.stdin.take().unwrap().write_all(message).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -212,6 +228,15 @@ fn became(place: &Place, out: &Output) -> Became {
         (Some("deny"), None) => Became::Refused(reason),
         other => panic!("{other:?}: {said}"),
     }
+}
+
+/// What became of an action, and how many seconds the hook program took for it by its own clock.
+/// (Its start is not in it: Windows looks at a new program first, and a busy computer takes longer.)
+fn timed(place: &Place, action: &Value) -> (Became, f64) {
+    let mut out = finish(call("claude-code", &place.program, "PreToolUse").env("WARDEN_GUARD_TIMING", "1"), action.to_string().as_bytes());
+    let said = String::from_utf8(std::mem::take(&mut out.stderr)).unwrap();
+    let ms = said.trim().strip_prefix("warden-guard: ").and_then(|t| t.strip_suffix(" ms")?.parse::<f64>().ok()).unwrap_or_else(|| panic!("{said:?}"));
+    (became(place, &out), ms / 1000.0)
 }
 
 /// Somebody else on the daemon's port. They know what the daemon says and how, but not its key,
@@ -477,6 +502,172 @@ fn who_does_not_prove_to_be_agentwarden_learns_and_decides_nothing() {
     }
 }
 
+/// So many connections to this port that the system turns away the next one.
+fn crowd(port: u16) -> Vec<TcpStream> {
+    let at = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut all = vec![];
+    while let Ok(c) = TcpStream::connect_timeout(&at, Duration::from_millis(300)) {
+        all.push(c);
+        assert!(all.len() < 5000, "somebody takes them");
+    }
+    all
+}
+
+/// The next connection on which somebody says something. Those that were given up come first.
+fn who_speaks(listener: &TcpListener) -> TcpStream {
+    loop {
+        let s = listener.accept().unwrap().0;
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        if matches!(s.peek(&mut [0]), Ok(1)) {
+            return s;
+        }
+    }
+}
+
+/// Any program can open so many connections that the system turns the next ones away, and the hook
+/// program's with them. While AgentWarden's process is there that is not "off", where most
+/// settings let everything go ahead: a risky action is asked about, and what does go ahead is
+/// noted as what it is.
+#[test]
+fn agentwarden_is_not_off_because_its_port_takes_no_connection() {
+    std::thread::scope(|all| {
+        for what in ["full", "closed", "full-elsewhere"] {
+            // Whether a process that only the daemon sees is there, nobody can say. Linux and macOS
+            // tell a full port from a closed one.
+            if what == "full-elsewhere" && cfg!(windows) {
+                continue;
+            }
+            all.spawn(move || {
+                let (place, listener) = Place::new(what);
+                let agentwarden = place.agentwarden();
+                place.leads_to(if what == "full-elsewhere" { ended() } else { agentwarden.0.id() });
+                if what == "full-elsewhere" {
+                    place.also_says("sees", json!("pid:[1]"));
+                }
+                let (listener, _others) = if what == "closed" { (None, vec![]) } else { let others = crowd(place.port); (Some(listener), others) };
+                let (became, took) = timed(&place, &if what == "closed" { message() } else { delete() });
+                if what == "closed" {
+                    assert_eq!(became, Became::Unchecked("no_answer".into()), "{what}");
+                } else {
+                    assert!(matches!(&became, Became::Asked(why) if why.contains("did not answer")), "{what}: {became:?}");
+                }
+                assert!((4.9..8.5).contains(&took), "{what}: {took} s");
+                drop(listener);
+            });
+        }
+    });
+}
+
+/// It is asked as always as soon as there is room again, and so is the answer that the hook program
+/// has to come back for.
+#[test]
+fn it_gets_through_when_the_crowd_at_the_port_is_gone() {
+    let (place, listener) = Place::new("crowd");
+    let agentwarden = place.agentwarden();
+    place.leads_to(agentwarden.0.id());
+    let others = crowd(place.port);
+    let daemon = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(900));
+        drop(others);
+        let mut s = who_speaks(&listener);
+        prove(&mut s);
+        assert_eq!(take_call(&mut s).1["payload"], delete());
+        let others = crowd(port(&s));
+        say(&mut s, &ok(&json!({ "hold": { "id": "h1", "seconds": 30 } }).to_string()));
+        drop(s);
+        std::thread::sleep(Duration::from_millis(900));
+        drop(others);
+        let mut s = who_speaks(&listener);
+        prove(&mut s);
+        assert_eq!(take_call(&mut s).1, json!({ "hold": "h1" }));
+        say(&mut s, &ok(&json!({ "stdout": "the person's answer", "stderr": null, "exit": 0 }).to_string()));
+    });
+    assert_eq!(String::from_utf8_lossy(&run(&place.program, "PreToolUse", &delete()).stdout), "the person's answer");
+    daemon.join().unwrap();
+}
+
+/// An open dashboard page can keep AgentWarden's process there when it has already ended its work.
+/// It says so in the small file. From then on it is off: no step waits for it, and nobody asks
+/// whoever has its port now.
+#[test]
+fn agentwarden_is_off_when_it_says_so_although_its_process_is_still_there() {
+    let (place, listener) = Place::new("says-so");
+    let agentwarden = place.agentwarden();
+    place.leads_to(agentwarden.0.id());
+    place.also_says("ended", json!(true));
+    let off = Became::Unchecked("off".into());
+    assert_eq!(became(&place, &run(&place.program, "PreToolUse", &delete())), off);
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "nobody was asked");
+    // It says so while the hook program tries to reach it.
+    place.leads_to(agentwarden.0.id());
+    drop(listener);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            place.also_says("ended", json!(true));
+        });
+        let (became, took) = timed(&place, &delete());
+        assert_eq!(became, off);
+        assert!(took < 4.5, "{took} s");
+    });
+}
+
+/// Two computers can share a home folder, and with it the small file and the key. Whoever listens
+/// on the daemon's port on the second one could get the right proof from the daemon itself, on the
+/// first, so nobody is asked there. (Windows does not say which computer it is.)
+#[cfg(unix)]
+#[test]
+fn a_daemon_on_another_computer_is_not_asked_on_this_one() {
+    let (place, listener) = Place::new("computers");
+    let agentwarden = place.agentwarden();
+    place.leads_to(agentwarden.0.id());
+    place.also_says("boot", json!("another computer's"));
+    assert_eq!(became(&place, &run(&place.program, "PreToolUse", &delete())), Became::Unchecked("off".into()));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "nobody was asked");
+}
+
+/// Where the noted process is surely not AgentWarden's, or nobody can say, a port that nobody
+/// listens on means that it is off, and no step waits for it.
+#[test]
+fn a_closed_port_is_off_where_its_number_belongs_to_another_program_or_says_nothing() {
+    let (place, listener) = Place::new("closed-port");
+    drop(listener);
+    let agentwarden = place.agentwarden();
+    let off = Became::Unchecked("off".into());
+    let all = [
+        ("another program of this user", std::process::id(), Value::Null, Value::Null),
+        ("another user's program", if cfg!(windows) { 4 } else { 1 }, Value::Null, Value::Null),
+        ("no number", agentwarden.0.id(), json!("pid"), Value::Null),
+        ("the daemon sees other processes", agentwarden.0.id(), json!("sees"), json!("pid:[1]")),
+    ];
+    for (what, pid, name, says) in all {
+        place.leads_to(pid);
+        if let Some(name) = name.as_str() {
+            place.also_says(name, says);
+        }
+        let (became, took) = timed(&place, &delete());
+        assert_eq!(became, off, "{what}");
+        assert!(took < 4.0, "{what}: {took} s");
+    }
+}
+
+/// A process that has ended keeps its number until the program that started it takes note. (On
+/// Windows that is not so.)
+#[cfg(unix)]
+#[test]
+fn a_daemon_that_ended_unnoticed_is_off() {
+    let (place, listener) = Place::new("unnoticed");
+    let mut agentwarden = place.agentwarden();
+    place.leads_to(agentwarden.0.id());
+    drop(listener);
+    agentwarden.0.kill().unwrap();
+    let (became, took) = timed(&place, &delete());
+    assert_eq!(became, Became::Unchecked("off".into()));
+    assert!(took < 4.0, "{took} s");
+}
+
 /// A daemon that crashes while it is asked was there. That is not the same as switched off.
 #[test]
 fn a_daemon_that_ends_on_the_way_did_not_answer() {
@@ -679,7 +870,7 @@ fn a_call_is_quick() {
     daemon.join().unwrap();
     // Windows waits for an answer from a closed port, so there it is the whole time allowed
     // for a connection. That is why the daemon's process is looked at first.
-    let off = measure("port closed, but the process of the daemon still there", if cfg!(windows) { 5 } else { CALLS });
+    let off = measure("port closed, and the daemon's process number belongs to another program", if cfg!(windows) { 5 } else { CALLS });
     // Far more than it takes, far less than one wait for something that does not come.
     assert!(asked < 200.0 && off < if cfg!(windows) { 600.0 } else { 200.0 }, "{asked} ms, {off} ms");
 }

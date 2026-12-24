@@ -167,19 +167,49 @@ pub(super) fn case_word(words: &[String], word: &str) -> i32 {
     }
 }
 
-/// `!(a|b)`, `@(a|b)`: a pattern of names in Bash, and no commands. The names it takes, as a list
-/// or `*`, and where it ends. `i`: its bracket.
+/// `!(a|b)`, `*(a|b)`, `x(a|b)`: a pattern of names, and no commands. What stands for it and the
+/// sign in front of it, as a list or `*`, and where it ends. `i`: its bracket.
+///
+/// Bash (with `extglob`) and zsh, a Mac's own shell, read it in different ways: `.*(v|x)` is `.v`
+/// or `.xv` for the one and `.env` for the other, and `*(N)` can be the star alone. The list holds
+/// all of it: a file too many does no harm, one that is missing does.
 pub(super) fn pattern(c: &[char], i: usize, words: &[String], word: &str) -> Option<(String, usize)> {
-    let kind = word.chars().last().filter(|k| matches!(k, '?' | '*' | '+' | '@' | '!'))?;
-    if word == "!" && begins(words) {
+    let kind = word.chars().last();
+    let sign = matches!(kind, Some('?' | '*' | '+' | '@' | '!'));
+    // `x=(a b)`, `if (a|b)`, `case x in (a|b)`, `for f (a|b) rm $f`: values, commands, or a
+    // command stands right behind it.
+    let back = |n: usize| words.len().checked_sub(n).map_or("", |at| words[at].as_str());
+    let (last, before) = if word.is_empty() { (back(1), back(2)) } else { (word, back(1)) };
+    if matches!(kind, Some('$' | '=')) || matches!(last, "in" | "coproc") || matches!(before, "for" | "foreach" | "select" | "repeat") || (begins(&[last.to_string()]) && begins(words)) {
         return None;
     }
     // (The first sign that no name has ends it, so all of them together take one look at the line.)
-    let none = |x: &char| matches!(x, '$' | '`' | '<' | '>' | '(' | ';' | '&' | '\n' | '\'' | '"' | '{' | ',');
+    let none = |x: &char| matches!(x, '$' | '`' | '<' | '>' | '(' | ';' | '&' | '\n' | '\'' | '"' | '{') || (!sign && x.is_whitespace());
     let end = i + 1 + c[i + 1..].iter().position(|x| *x == ')' || none(x)).filter(|k| c[i + 1 + k] == ')')?;
-    let names: String = c[i + 1..end].iter().collect();
-    let list = if names.contains('|') { format!("{{{}}}", names.replace('|', ",")) } else { names };
-    Some((if kind == '!' { "*".to_string() } else { list }, end))
+    // (A list has no word for a comma.)
+    let names: String = c[i + 1..end].iter().map(|x| if *x == ',' { '?' } else { *x }).collect();
+    let several = names.contains('|');
+    // `f()`: a function.
+    if names.is_empty() || (word.is_empty() && !several) {
+        return None;
+    }
+    let all = names.replace('|', ",");
+    // `*(.)`, `*(/)`: in zsh only the files, only the folders.
+    let kinds = !several && (names == "." || names.contains('/'));
+    let list = match kind {
+        Some('!') => "*".to_string(),
+        // (What begins with a `?` or a `+` is among what the star takes.)
+        Some('*' | '?' | '+') if kinds => "*".to_string(),
+        Some('*' | '?' | '+') => format!("{{*,{all}}}"),
+        // In zsh the `@` is a letter: `node_modules/@(types|babel)`.
+        Some('@') => format!("{{{all},@{}}}", names.replace('|', ",@")),
+        Some(letter) if kinds => letter.to_string(),
+        Some(letter) if several => format!("{letter}{{{all}}}"),
+        // `x(N)`: just `x`, as long as it is there.
+        Some(letter) => format!("{letter}{{,{all}}}"),
+        None => format!("{{{all}}}"),
+    };
+    Some((list, end))
 }
 
 /// Whether a word is in the middle of `${...}`. (A longer one is not looked at.)

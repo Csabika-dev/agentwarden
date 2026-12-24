@@ -728,7 +728,7 @@ fn find(text: &str, also_likely: bool) -> Vec<Found> {
         }
         for c in r.re.captures_iter(text) {
             let Some(m) = c.get(1).or_else(|| c.get(0)) else { continue };
-            if (r.ok)(m.as_str()) {
+            if (r.ok)(m.as_str()) && !(r.id == IN_ADDRESS && port_or_version(m.as_str(), &text[m.end()..])) {
                 all.push(Found { kind: k, start: m.start(), end: m.end() });
             }
         }
@@ -764,8 +764,15 @@ pub fn replace(text: &str, with: &mut dyn FnMut(&Found) -> Option<String>) -> Op
 pub fn replace_in_addresses(text: &str, with: &mut dyn FnMut(&Found) -> Option<String>) -> Option<String> {
     let rule = rules().iter().find(|r| r.id == IN_ADDRESS).expect("listed");
     let k = kind(rule.id).expect("every rule's kind is listed");
-    let found = rule.re.captures_iter(text).filter_map(|c| c.get(1)).filter(|m| (rule.ok)(m.as_str()));
+    let found = rule.re.captures_iter(text).filter_map(|c| c.get(1)).filter(|m| (rule.ok)(m.as_str()) && !port_or_version(m.as_str(), &text[m.end()..]));
     replace_in(text, found.map(|m| Found { kind: k, start: m.start(), end: m.end() }).collect(), with)
+}
+
+/// `docker://alpine:3.18@sha256:9f…` and `http://10.0.0.5:8080,ops@example.com`: behind the colon
+/// stands a version or a port, and the `@` belongs to something else.
+fn port_or_version(value: &str, after: &str) -> bool {
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    after.starts_with("@sha256:") || ((2..=5).contains(&digits) && value[digits..].starts_with(['?', '#', ',', ';', '|', '&', '\\']))
 }
 
 fn replace_in(text: &str, found: Vec<Found>, with: &mut dyn FnMut(&Found) -> Option<String>) -> Option<String> {

@@ -586,20 +586,25 @@ where
         _ => vec![],
     };
     let ips: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
-    app.record(Draft::new("dns", "dns.resolve", "proxy").sandbox(&sid).resource(t.host.clone()).result(if addrs.is_empty() { "error" } else { "ok" }).details(json!({ "ips": ips })));
+    let lookup = Draft::new("dns", "dns.resolve", "proxy").sandbox(&sid).resource(t.host.clone()).result(if addrs.is_empty() { "error" } else { "ok" }).details(json!({ "ips": ips }));
+    // One that leads nowhere costs the program as little as a refused connection: summed up, too.
+    let led_nowhere = |lookup| crate::gateway::record_few(app, &sid, "lookup", crate::gateway::ONE_BY_ONE, lookup);
     if addrs.is_empty() {
+        led_nowhere(lookup);
         respond(client, 502, "Bad Gateway", &format!("AgentWarden proxy: could not resolve {}\n", t.host)).await;
         return None;
     }
     // Always refused (loopback = the daemon API and every local service;
     // unspecified; link-local incl. cloud metadata; multicast/broadcast).
     if let Some(a) = addrs.iter().find(|a| is_local_ip(&a.ip())) {
+        led_nowhere(lookup);
         blocked("destination is a loopback, unspecified or link-local address (host services are always off-limits)", Some(a.ip().to_string()), Severity::High);
         respond(client, 403, "Forbidden", "Blocked by AgentWarden: loopback, unspecified and link-local destinations are never allowed\n").await;
         return None;
     }
     if policy.block_private {
         if let Some(a) = addrs.iter().find(|a| is_private_ip(&a.ip())) {
+            led_nowhere(lookup);
             blocked("destination resolves to a private/reserved address (local network services are off-limits)", Some(a.ip().to_string()), Severity::High);
             respond(client, 403, "Forbidden", "Blocked by AgentWarden: private, loopback and link-local destinations are not allowed\n").await;
             return None;
@@ -609,11 +614,13 @@ where
     // BEFORE connecting, so the answer is the same whether the port is open.
     for a in &addrs {
         if is_own_address(a.ip()).await {
+            led_nowhere(lookup);
             blocked("destination is one of this computer's own addresses (host services are always off-limits)", Some(a.ip().to_string()), Severity::High);
             respond(client, 403, "Forbidden", "Blocked by AgentWarden: this computer's own addresses are never allowed\n").await;
             return None;
         }
     }
+    app.record(lookup);
     let mut upstream = None;
     for a in &addrs {
         if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(a)).await {
@@ -989,6 +996,24 @@ mod tests {
         let all = recorded();
         assert_eq!(all.iter().map(times).sum::<u64>(), 301);
         assert!(all.iter().any(|e| times(e) > 1 && e.details["other_addresses"] == true), "it says that there were others");
+    }
+
+    /// The same for this computer's own services, which are refused only after the address was looked up.
+    #[tokio::test]
+    async fn lookups_that_lead_nowhere_are_summed_up_too() {
+        let app = testutil::app("proxy-lookups");
+        let sb = testutil::sandbox(&app, "lookups1", NetworkPolicy { mode: NetMode::Blocklist, ..Default::default() });
+        for port in 0..200 {
+            let r = exchange(&app, &sb, &format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n", 20_000 + port), false).await;
+            assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        }
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        for action in ["dns.resolve", "network.blocked"] {
+            let filter = warden_core::audit::Filter { sandbox: Some("lookups1".into()), limit: Some(1_000), ..Default::default() };
+            let all: Vec<_> = app.audit.query(&filter).into_iter().filter(|e| e.action == action).collect();
+            assert_eq!(all.iter().map(|e| e.details["repeated"].as_u64().unwrap_or(1)).sum::<u64>(), 200, "{action}");
+            assert!((21..60).contains(&all.len()), "{} entries of {action}", all.len());
+        }
     }
 
     #[tokio::test]

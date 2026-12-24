@@ -3449,13 +3449,25 @@ async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
         assert_eq!(state(app.clone()).await, ("yellow".into(), "put_back".into()), "{text:?}");
         call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     }
-    // Another AgentWarden that runs from the same folder keeps it.
-    let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let theirs = json!({ "data": proj, "port": other.local_addr().unwrap().port(), "pid": 1 }).to_string();
-    std::fs::write(&file, &theirs).unwrap();
-    super::keep_reachable(&app, &g, &exe, 7891);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    // Another AgentWarden that runs from the same folder keeps it, for as long as it runs: its
+    // process is there and holds its data folder. When it has ended, any program can listen on its
+    // port, and its process number can belong to another one.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut theirs = json!({ "data": proj, "port": port.local_addr().unwrap().port(), "pid": std::process::id() });
+    let is_kept = |v: &Value| {
+        std::fs::write(&file, v.to_string()).unwrap();
+        super::keep_reachable(&app, &g, &exe, 7891);
+        std::fs::read_to_string(&file).unwrap() == v.to_string()
+    };
+    let lock = crate::state::lock_data_dir(&proj).unwrap();
+    assert!(is_kept(&theirs));
     assert_eq!(state(app.clone()).await.0, "green");
+    theirs["ended"] = json!(true);
+    assert!(!is_kept(&theirs), "it says itself that it answers no more");
+    theirs["ended"].take();
+    drop(lock);
+    assert!(!is_kept(&theirs), "somebody listens there, but nobody holds its folder");
+    assert_eq!(state(app.clone()).await, ("yellow".into(), "put_back".into()));
 }
 
 /// The demo starts from the folder of the AgentWarden a person uses. That one's small file stays
@@ -3484,6 +3496,33 @@ fn the_demo_does_not_take_the_hook_programs_file() {
     super::write_hook_file(&exe, &theirs, 7878).unwrap();
     std::fs::remove_dir_all(&theirs).unwrap();
     assert!(!super::left_alone(&exe, &mine));
+}
+
+/// The daemon lets its port go, but an open dashboard page can hold up its process: the small file
+/// says that it is over, and no part of it that still runs writes it as it was.
+#[tokio::test]
+async fn the_hook_programs_file_says_when_the_daemon_has_ended() {
+    let (app, proj) = setup("guard-ended");
+    let g = of(&app);
+    let (exe, theirs) = (proj.join(super::PROGRAM), proj.join("theirs"));
+    let says = || serde_json::from_slice::<Value>(&std::fs::read(proj.join("warden-guard.json")).unwrap()).unwrap();
+    super::write_hook_file(&exe, &app.data, 0).unwrap();
+    let before = says();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    crate::api::serve(listener, app.clone(), async {}).await.unwrap();
+    // (It says so in the file next to its own program, and here that is another folder.)
+    super::say_it_ended(&exe, &theirs);
+    assert_eq!(says(), before, "it is not this one's file");
+    super::say_it_ended(&exe, &app.data);
+    let mut after = before.clone();
+    after["ended"] = json!(true);
+    assert_eq!(says(), after);
+    super::write_hook_file(&exe, &app.data, 0).unwrap();
+    super::keep_reachable(&app, &g, &exe, 0);
+    assert_eq!((says(), events(&app, "guard.config").len()), (after, 0));
+    // The next daemon does.
+    super::write_hook_file(&exe, &theirs, 0).unwrap();
+    assert!(says()["ended"].is_null() && says()["data"] == json!(theirs));
 }
 
 /// Several parts name the hook program at the same time (the list of AI tools, the test lab):

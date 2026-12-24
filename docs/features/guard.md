@@ -96,8 +96,9 @@ built first. What is different on the other two, and which tests ran there:
    Claude Code and Gemini CLI tell you so at the start of a session, and Codex
    with your first request; the other tools say nothing. When AgentWarden is back,
    it tells you how many actions went ahead unchecked.
-7. **When AgentWarden runs but does not answer** a tool within five seconds, or
-   stops while it works on the answer, that is not the same as switched off:
+7. **When AgentWarden runs but does not answer** a tool within five seconds, cannot
+   be reached because other programs keep its port busy, or stops while it works
+   on the answer, that is not the same as switched off:
    Claude Code asks you about every delete (nothing was saved first) and
    everything the rules would ask about; in the other tools these are refused
    and can be tried again. Harmless steps go on, and are counted as not checked.
@@ -227,9 +228,17 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   becomes `\ufffd`), bytes that are no UTF-8, a byte order mark, and parts nested
   deeper than 64 levels (they are passed on as text). It finds the
   daemon through `warden-guard.json` next to itself, which the daemon writes at
-  every start (data folder, port, process id, AgentWarden's own files). The
-  daemon looks every two seconds whether both files are there and puts them back
-  if something removed them (`guard.config` problem `hook_file` with `repaired`).
+  every start (data folder, port, process id, on Linux and macOS which start of
+  which computer, AgentWarden's own files). The daemon looks every two seconds
+  whether both files are there and puts them back if something removed them
+  (`guard.config` problem `hook_file` with `repaired`).
+- **What counts as "not running".** That nobody takes the connection does not:
+  any program can open so many of them that the system turns the next ones away.
+  AgentWarden is off when it wrote so into `warden-guard.json` as it ended, or
+  when the process named there is gone, is another program's or, on Linux and
+  macOS, ran on another computer that shares your home folder. While it may still
+  be your `wardend`, the hook program tries again until its five seconds are up,
+  and then it is "did not answer".
 - **Nobody else is told anything.** Once AgentWarden has ended, any program can
   listen on its port, even one that another user of the computer started. So each
   connection of the hook program begins with a random number, and only a program
