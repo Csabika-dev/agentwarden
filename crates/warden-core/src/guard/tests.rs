@@ -7,6 +7,7 @@ use super::*;
 mod braces;
 mod brackets;
 mod calls;
+mod cmd;
 mod day;
 mod in_variables;
 mod indirect;
