@@ -88,6 +88,9 @@ struct Saved {
     /// Why the settings in use are not the ones in the person's file, until that is settled.
     #[serde(skip_serializing_if = "Option::is_none")]
     settings_unread: Option<Unread>,
+    /// Which of the files in [`LOST`] were damaged, until the person has seen it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lost: Vec<String>,
 }
 
 /// Whether something happened so lately that the light still calls it out.
@@ -373,12 +376,22 @@ pub fn of_session(app: &AppRef, key: &str) -> Arc<Guard> {
     super::lab::guard_of(app, key).unwrap_or_else(|| of(app))
 }
 
+/// Files without which less is asked about than the person chose. The light's word for one that
+/// another program has open, and for one that was damaged.
+const LOST: [(&str, &str); 3] = [("marks_held", "marks"), ("memory_held", "memory"), ("review_held", "review")];
+
 /// What the light says about a problem.
 fn problem_text(kind: &str) -> &'static str {
     match kind {
         // (Which settings are in use instead, and where the file is now: `settings::Unread`.)
         "settings" | "settings_held" => "AgentWarden could not read your protection settings. Check that they are right.",
         "state" => "AgentWarden could not read its notes from before it started, so something you have not looked at yet may be missing here. Have a look at the activity. If protection was paused, it is on again.",
+        "marks" => "AgentWarden could not read which projects you marked as not trusted, so it does not ask more there. Mark them again on the AI add-ons page.",
+        "marks_held" => "AgentWarden cannot read which projects you marked as not trusted, because another program has the file open (projects.json). It keeps trying, and does not ask more there until then. Close a program that may have the file open, such as an editor or a backup.",
+        "memory" => "AgentWarden could not read its security memory, so it no longer knows which files and sites held hidden instructions. It learns them again when it meets them.",
+        "memory_held" => "AgentWarden cannot read its security memory, because another program has the file open (memory.json). It keeps trying. Until then it does not know which files and sites held hidden instructions. Close a program that may have the file open, such as an editor or a backup.",
+        "review" => "AgentWarden could not read your choice for Second opinion, so it is off. If you use it, turn it on again on the Local AI page.",
+        "review_held" => "AgentWarden cannot read your choice for Second opinion, because another program has the file open (config.json). It keeps trying, and Second opinion is off until then. Close a program that may have the file open, such as an editor or a backup.",
         "hook_file" => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.",
         "no_start" => "Your AI tools are not being checked: they cannot start AgentWarden's helper program. The list of AI tools on the Protection page says why, and what helps.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
@@ -394,7 +407,7 @@ fn problem_text(kind: &str) -> &'static str {
 /// A problem that stays on the light after the person has looked ("Mark as seen"): it lasts
 /// until it is mended (for most of these, by a restart).
 fn stays(kind: &str) -> bool {
-    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "notes" | "settings_held")
+    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "notes" | "settings_held") || LOST.iter().any(|(held, _)| *held == kind)
 }
 
 /// Whether records do not reach the disk right now, or some never will. (A record that was
@@ -539,6 +552,7 @@ impl Guard {
         if !saved.missed.is_empty() {
             problems.push("missed");
         }
+        problems.extend(LOST.into_iter().map(|(_, gone)| gone).filter(|gone| saved.lost.iter().any(|l| l == gone)));
         let to_note = saved.settings_unread != before;
         let g = Self {
             data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
@@ -712,6 +726,7 @@ impl Guard {
                     }
                     self.saved.lock().unwrap().settings_unread = None;
                 }
+                self.saved.lock().unwrap().lost.retain(|l| l != kind);
                 self.problems.lock().unwrap().retain(|k| *k != kind || stays(k));
             }
             Some(About::Now) | None => {}
@@ -782,6 +797,31 @@ impl Guard {
     /// Takes a problem off the light: what it said is no longer so.
     pub fn mended(&self, kind: &'static str) {
         self.problems.lock().unwrap().retain(|k| *k != kind);
+    }
+
+    /// See `guard::lost`. What was damaged stays on the light until the person has seen it, also
+    /// after a restart: the file is not there any more to tell.
+    pub fn lost(&self, what: &str, held: bool) {
+        let Some((open, gone)) = LOST.into_iter().find(|(_, gone)| *gone == what) else { return };
+        self.mended(open);
+        self.warn(if held { open } else { gone });
+        if !held {
+            {
+                let mut s = self.saved.lock().unwrap();
+                s.lost.retain(|l| l != gone);
+                s.lost.push(gone.to_string());
+            }
+            self.save_state();
+        }
+    }
+
+    /// See `guard::regained`.
+    pub fn regained(&self, what: &str) {
+        let Some((open, gone)) = LOST.into_iter().find(|(_, gone)| *gone == what) else { return };
+        self.mended(open);
+        self.mended(gone);
+        self.saved.lock().unwrap().lost.retain(|l| l != gone);
+        self.save_state();
     }
 
     /// Adds one recorded check or injection to the counters, and remembers it as the latest.
@@ -1188,14 +1228,15 @@ impl Guard {
         }
     }
 
-    /// Every two seconds: ends a pause whose time is up, reads settings another program had open,
-    /// saves, and records what went wrong with that.
+    /// Every two seconds: ends a pause whose time is up, reads settings and other files another
+    /// program had open, saves, and records what went wrong with that.
     pub fn tick(&self, app: &AppRef) {
         self.paused(app, None);
         {
             let _one = self.settling.lock().unwrap();
             self.read_again(app);
         }
+        crate::follow::read_again(app);
         self.flush();
         for (kind, details) in std::mem::take(&mut *self.found.lock().unwrap()) {
             self.problem(app, kind, details);
