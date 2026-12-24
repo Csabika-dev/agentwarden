@@ -13,7 +13,7 @@ MCP server of a sandbox:
   workspace or a folder you gave it with write access) is not started: the
   agent could otherwise rewrite the server and use its keys and folders.
 - **Every tool call is checked** against your rules before the server sees it:
-  *Allow*, *Ask me* (an approval card in the dashboard) or *Block*, per server
+  *Allow*, *Ask me* (a question in the dashboard) or *Block*, per server
   and per tool. A server that is not on the sandbox's list is always blocked.
 - **Answers are cleaned** before the agent sees them. Secrets (API keys, tokens,
   private keys and the like) are replaced with `[REDACTED:…]`, and very long
@@ -91,7 +91,7 @@ while AgentWarden runs.
 ```
  agent's sandbox                     wardend (you)                      server's own sandbox
  ┌───────────────────┐   pipe    ┌──────────────────────┐   pipe   ┌─────────────────────────────┐
- │ agent ─stdio─▶    │──────────▶│ rules, approvals,    │─────────▶│ warden-mcp host ─stdio─▶    │
+ │ agent ─stdio─▶    │──────────▶│ rules, questions,    │─────────▶│ warden-mcp host ─stdio─▶    │
  │ warden-mcp connect│ (agent    │ redaction, injection │ (server  │ real MCP server (env, its   │
  │                   │  SID only)│ scan, audit log      │ SID only)│ program, script, folders)   │
  └───────────────────┘           └──────────────────────┘          └─────────────────────────────┘
@@ -188,10 +188,10 @@ while AgentWarden runs.
 | `mcp.result` | an answer to a tool call, resource read or prompt (`details.method` for the latter two): size, `redacted` counts, `truncated`, `is_error` (medium severity when secrets were removed) |
 | `mcp.injection` | suspected prompt injection (`where`: result, server_instructions, prompt_description or resource_description) or tool poisoning (`where`: tool_description), medium or high |
 | `mcp.tools` | the tools a server offered; `changed` lists tools whose description changed (medium) |
-| `mcp.policy`, `mcp.rule` | you changed the servers or a tool rule (`how`: dashboard or approval) |
+| `mcp.policy`, `mcp.rule` | you changed the servers or a tool rule (`how`: dashboard or approval, which is an answer to a question) |
 | `mcp.server_start`, `mcp.server_exit`, `mcp.server_error` | the real server's life cycle in its own sandbox (`sid`, `identity`, `stopped_by`) |
 | `mcp.message_dropped` | a message AgentWarden could not check and held back (`reason`: invalid_json, too_large, unexpected_response, unsupported, duplicate_id, invalid_id) |
-| `approval.requested` / `approval.decided` with `details.kind = "mcp"` | the approval cards |
+| `approval.requested` / `approval.decided` with `details.kind = "mcp"` | the questions and your answers |
 
 Process events of the server (`process.start`/`process.exit`, its output as
 `terminal.output`, redacted) carry `agent_id` `mcp:<server>`.
@@ -223,7 +223,7 @@ From inside a sandbox, the only MCP endpoint is a dry run
 records nothing); calls, answers and tool lists are only handled by the daemon
 on its own relay.
 
-When an approval card cannot show every argument in full, it says what is left
+When a question cannot show every argument in full, it says what is left
 out and offers only *Allow once* and *Block*, so a rule is never stored for a
 call you could not fully see.
 
@@ -301,7 +301,7 @@ call you could not fully see.
 
   The first run creates a `command` sandbox that runs `tests/mcp-client.mjs` (a
   real MCP client) inside the sandbox against the sample server, answers the
-  approval cards over the API (allow once, block, always allow), resumes the
+  questions over the API (allow once, block, always allow), resumes the
   sandbox when the alert watcher pauses it, and checks what the client saw, that the
   server ran under its own identity, that the server's environment value
   reached neither the agent's config, workspace nor the audit log, the audit

@@ -138,6 +138,8 @@ What is new in each version, in plain words. The full list of commits is on
   deleted (it said "No files were changed"). A file is one file, whether a tool writes its path with `\` or with `/`.
 - On Linux, a program that failed in a sandbox could be recorded as if it had worked. A program that a shell starts in its
   own place (`exec`) was missing from the record, and nobody looked at its command.
+- On a Mac with the whole Xcode, `cc` and `make` work in a sandbox. Before, they asked you to agree to Xcode's licence, even
+  when you had.
 - Claude Code in a sandbox on Windows is no longer paused at its first command as if it ran a hidden script. The script is
   Claude Code's own: it reads each command before it runs. The alert watcher now reads the whole script and knows it. Any
   other hidden script still pauses the agent.
@@ -147,6 +149,10 @@ What is new in each version, in plain words. The full list of commits is on
   within 10 seconds (before: 20), once in a run and without a pause, and what Claude Code starts by itself does not count.
   "Many files deleted" leaves out the sandbox's own temporary files and folders that a command makes again, such as
   `node_modules` and `target`.
+- Files that come with a package are no longer reported as your secrets, for example `credentials.js` in `node_modules` or
+  `cacert.pem` in a virtual environment. Your own files with such names still are.
+- `git add`, `git checkout` and `git stash` of many files, and `make` on a Mac, no longer look like ransomware to the alert
+  watcher. Before, they paused the agent.
 - On Linux and macOS, a suspicious command of Claude Code in a sandbox could be over before the alert watcher saw it. Now
   its commands are checked before they run.
 - With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
