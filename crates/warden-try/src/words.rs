@@ -49,6 +49,8 @@ pub fn question(c: &Check, cfg: &GuardConfig) -> (Question, Vec<(String, String)
     if q.trust_shown {
         covers.extend(bigger(&c.mine).into_iter().map(|k| (TRUST.to_string(), k)));
     }
+    // One reason can hold for the whole task while another asks every time.
+    let q = if holds(c, &covers) == "once" { q.once() } else { q };
     (q, covers)
 }
 
@@ -58,8 +60,8 @@ fn rules_decide(c: &Check) -> bool {
 }
 
 /// How long a yes to this question holds: "once", for this "task" or for the "session".
-fn holds(c: &Check) -> &'static str {
-    let shown = |source: &str, key: Option<&str>| c.shown.iter().any(|(s, k)| s == source && key.is_none_or(|key| k == key));
+fn holds(c: &Check, covers: &[(String, String)]) -> &'static str {
+    let shown = |source: &str, key: Option<&str>| covers.iter().any(|(s, k)| s == source && key.is_none_or(|key| k == key));
     let asks_again = (rules_decide(c) && !shown(envfile::SOURCE, None)) || c.advice.iter().any(|x| x.floor == Rule::Ask && !shown(x.source, Some(&x.key))) || (c.risky.is_some() && !shown(TRUST, None));
     if asks_again {
         "once"
@@ -74,7 +76,7 @@ fn holds(c: &Check) -> &'static str {
 pub fn card(c: &Check, q: &Question) -> Value {
     json!({
         "title": q.action, "detail": q.lines(), "resource": q.target, "kind": "guard", "kind_label": format!("{}, Guard mode", core::tool_name(&c.action.app)), "can_remember": false,
-        "advice": c.shown.iter().map(|(source, key)| json!({ "source": source, "key": key })).collect::<Vec<_>>(), "scope": holds(c),
+        "advice": c.shown.iter().map(|(source, key)| json!({ "source": source, "key": key })).collect::<Vec<_>>(), "scope": holds(c, &c.shown),
     })
 }
 

@@ -292,6 +292,24 @@ async fn a_question_says_how_long_a_yes_holds() {
     assert!(crate::asks::decide(&app, &shown, true, false));
     assert!(silent(&waiting.await.unwrap()));
     assert!(silent(&hook(&app, "PreToolUse", msg).await), "and so it is");
+    // The rules ask about this one every time, and it is outside the plan, too. A yes is for this
+    // once, so nothing in the question says that it holds for the task, and the next one asks
+    // again (by the rules alone: the plan has it now).
+    let mut msg = message("s1", &proj, "Bash", json!({ "command": "rm -rf ~/Documents/old-notes" }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    for round in 0..2 {
+        let r = hook(&app, "PreToolUse", msg.clone()).await;
+        let id = r["hold"]["id"].as_str().unwrap_or_else(|| panic!("{round}: {r}")).to_string();
+        let a2 = app.clone();
+        let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+        let shown = card(&key_of(&app, "s1")).await;
+        let listed = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap();
+        let detail = listed["detail"].as_str().unwrap();
+        assert!(listed["scope"] == "once" && !detail.contains("If you say yes"), "{round}: {listed}");
+        assert_eq!(detail.contains("is not part of what you asked for"), round == 0, "{listed}");
+        assert!(crate::asks::decide(&app, &shown, true, false));
+        waiting.await.unwrap();
+    }
 }
 
 /// The plan's line comes once for each task, so it keeps the plan. But it must not promise that

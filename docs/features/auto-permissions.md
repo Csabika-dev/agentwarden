@@ -44,7 +44,9 @@ allowed silently (see "Honest limits" for what it recognises):
 
 Your answer widens the plan, and only yours: when you say **yes** to a step outside the plan, that kind
 of step is allowed **for the rest of this task**. (A yes to an install covers less, see "Installing
-packages".) Emergency lockdown takes these yeses back, like every other yes you gave in a session.
+packages".) Where your profile asks about the step as well (deleting something in Documents, for example),
+it asks again the next time, so the question does not say "for the rest of this task".
+Emergency lockdown takes these yeses back, like every other yes you gave in a session.
 
 What your next message does to the plan:
 
