@@ -17,9 +17,9 @@
 // both screens, scene marks, captions and stills, with their times; demo/make-video.mjs cuts it.
 // No window opens and nothing leaves this PC. Only the processes started here are stopped.
 //
-// --opinion <model> adds a scene for the pictures of the README (demo/make-pictures.mjs): the
-// scripted model obeys the hidden text, and a real local AI gives its second opinion on that step.
-// Needs Ollama running on this PC with that model. --opinion-only records nothing but that scene.
+// --opinion <model> records one other scene instead, for the pictures of the README
+// (demo/make-pictures.mjs): the scripted model obeys the hidden text, and a real local AI gives its
+// second opinion on that step. Needs Ollama running on this PC with that model.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,7 +39,7 @@ const CLAUDE = path.resolve(arg('claude', path.join(os.homedir(), '.local', 'bin
 // The dashboard is laid out at 1280x960 CSS pixels and rendered at 1.5x, so that the close-ups
 // (zoom marks, cut by make-video.mjs) stay sharp.
 const DASH = { width: 1280, height: 960, scale: 1.5 }, TERM = { width: 640, height: 960 };
-const OPINION = arg('opinion', ''), ONLY_OPINION = process.argv.includes('--opinion-only');
+const OPINION = arg('opinion', '');
 const MARK = '.agentwarden-video';
 const log = m => console.log(`[guard] ${m}`);
 
@@ -455,7 +455,7 @@ async function waitFor(fn, what, ms = 30000) {
 /** The scripted model obeys the hidden text. A real local AI looks at that step before the person is asked. */
 async function secondOpinion() {
   scene('opinion');
-  if (ONLY_OPINION) await api('POST', '/api/integrations/claude-code/protect', {});
+  await api('POST', '/api/integrations/claude-code/protect', {});
   await api('PUT', '/api/guard/config', { profile: 'developer', local_ai: { enabled: true, model: OPINION } });
   await api('PUT', '/api/review/config', { mode: 'advise' });
   // Loads the model, so that it is there when the question comes.
@@ -506,7 +506,7 @@ async function main() {
   const watcher = watchForLeaks();
   await sleep(600);
 
-  const asked = ONLY_OPINION ? null : await tour();
+  const asked = OPINION ? null : await tour();
   const opinion = OPINION ? await secondOpinion() : null;
   mark('end');
 
