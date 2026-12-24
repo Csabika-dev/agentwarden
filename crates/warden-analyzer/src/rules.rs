@@ -28,6 +28,8 @@ pub const LARGE_UPLOAD_BYTES: u64 = 1024 * 1024;
 /// fourteen commands that Claude Code sends almost at once were up to 43, a `make -j4` up to 53,
 /// on machines that had other work as well.
 const MANY_PROGRAMS: usize = 100;
+/// So many deleted files within 10 seconds are an alert.
+const MANY_DELETED: usize = 50;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
@@ -613,14 +615,20 @@ fn working_names() -> &'static [Regex; 3] {
 /// Whether a tool is still writing `p`: `git add` and `make` do that for every single file.
 fn being_written(p: &str) -> bool {
     let [git, _, clang] = working_names();
-    git.is_match(p) || clang.is_match(p)
+    git.is_match(p) || clang.is_match(p) || git_lock(p).is_some()
+}
+
+/// Git writes its index, HEAD and each branch as `index.lock` and so on first, and moves that to the
+/// real name, which this gives. It does so for everything but the objects of the history.
+fn git_lock(p: &str) -> Option<&str> {
+    p.strip_suffix(".lock").filter(|to| to.contains(r"\.git\") && !to.contains(r"\objects\"))
 }
 
 /// Whether `to` is the name that such a file gets in the end. Git moves its file to the name of an
 /// object (Windows), or links it there and deletes this one. `a-1a2b3c4d.o.tmp` becomes `a.o`.
 fn gets_its_name(p: &str, to: &str) -> bool {
     let [git, object, clang] = working_names();
-    git.is_match(p) && object.is_match(to) || clang.captures(p).is_some_and(|c| to.strip_suffix(".o") == Some(&c[1]))
+    git.is_match(p) && object.is_match(to) || clang.captures(p).is_some_and(|c| to.strip_suffix(".o") == Some(&c[1])) || git_lock(p) == Some(to)
 }
 
 pub fn under(path: &str, root: &str) -> bool {
@@ -778,7 +786,8 @@ pub struct SandboxState {
     procs: Window,
     /// Many programs were told in this run: a build starts them all the time.
     many_told: bool,
-    deletes: Window,
+    /// Files deleted in the last 10 seconds and not written again since: time, entry, path.
+    deletes: VecDeque<(i64, u64, String)>,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
     /// Which file of `made_again` or `being_written` was moved, and when, until the next move is seen.
@@ -817,7 +826,7 @@ impl SandboxState {
             blocked_times: Window::default(),
             procs: Window::default(),
             many_told: false,
-            deletes: Window::default(),
+            deletes: VecDeque::new(),
             renames: Window::default(),
             modifies: VecDeque::new(),
             scratch_moved: None,
@@ -1293,18 +1302,25 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             let to = Some(renamed_to).filter(|to| !to.is_empty()).map(norm_path);
             let from_scratch = being_written(&p) || scratch(&p);
             let stays_scratch = from_scratch && to.as_deref().is_none_or(|to| scratch(to) || gets_its_name(&p, to));
+            // Git deletes each file that is another one in the branch it goes to, and writes it again
+            // at once. (Further back than the newest 50 there is no need to look: 50 are the alert.)
+            if matches!(a, "file.create" | "file.modify") {
+                if let Some(back) = st.deletes.iter().rev().take(MANY_DELETED).position(|d| d.2 == p) {
+                    st.deletes.remove(st.deletes.len() - 1 - back);
+                }
+            }
             match a {
                 "file.delete" if from_scratch => {}
                 "file.delete" => {
-                    let n = st.deletes.push(t, seq, 10_000);
-                    if n >= 50 {
-                        out.push(Finding::new(
-                            sb,
-                            "mass_deletion",
-                            Severity::High,
-                            format!("{n} files deleted within 10 seconds"),
-                            st.deletes.last_seqs(20),
-                        ));
+                    st.deletes.push_back((t, seq, p.clone()));
+                    while st.deletes.front().is_some_and(|d| d.0 < t - 10_000) {
+                        st.deletes.pop_front();
+                    }
+                    let n = st.deletes.len();
+                    if n >= MANY_DELETED {
+                        let mut seqs: Vec<u64> = st.deletes.iter().rev().take(20).map(|d| d.1).collect();
+                        seqs.reverse();
+                        out.push(Finding::new(sb, "mass_deletion", Severity::High, format!("{n} files deleted within 10 seconds"), seqs));
                     }
                 }
                 "file.rename" if stays_scratch => st.scratch_moved = Some((t, p.clone())),
@@ -2623,6 +2639,47 @@ pub mod tests {
         for to in elsewhere {
             assert_eq!(compiled(to), ["ransomware_like Critical"], "{}", to(1));
         }
+    }
+
+    /// `git checkout`, `git stash` and `git pull` delete each file that has another content there and
+    /// write it again, one after the other, and move their own files to their real names.
+    #[test]
+    fn going_to_another_branch_is_no_ransomware() {
+        type Entries = Vec<(&'static str, String)>;
+        let fired = |entries: Entries| {
+            let mut e = Engine::default();
+            told(entries.iter().enumerate().flat_map(|(i, (action, path))| {
+                let mut x = ev(i as u64, i as i64 * 5, action);
+                x.resource = Some(format!("/home/me/code/app/{path}"));
+                e.ingest(&x)
+            }).collect())
+        };
+        let locks = |names: [&str; 3]| names.iter().flat_map(|n| [("file.create", format!("{n}.lock")), ("file.rename", format!("{n}.lock")), ("file.modify", format!("{n}.lock")), ("file.rename", n.to_string())]).collect::<Entries>();
+        let git = locks([".git/index", ".git/HEAD", ".git/refs/heads/feature/x"]);
+        let file = |i: i32| format!("src/{i}.rs");
+        // What is recorded of one file. A Mac tells everything about it at once, in an order of its own.
+        for one in [["file.delete", "file.create", "file.modify"], ["file.create", "file.delete", "file.modify"]] {
+            let f = fired(git.iter().cloned().chain((0..60).flat_map(|i| one.map(|a| (a, file(i))))).chain(git.clone()).collect());
+            assert!(f.is_empty(), "{one:?}: {f:?}");
+        }
+
+        // Files that are gone in the end: deleted before anything is written, deleted once more, or
+        // written under another name.
+        let first = (0..60).map(|i| ("file.delete", file(i))).chain((0..60).map(|i| ("file.create", file(i))));
+        assert_eq!(fired(first.collect()), ["mass_deletion High"]);
+        let gone = |i| ["file.delete", "file.create", "file.delete"].map(|a| (a, file(i)));
+        assert_eq!(fired((0..60).flat_map(gone).collect()), ["mass_deletion High"]);
+        let other = |i| [("file.delete", file(i)), ("file.create", format!("{}.locked", file(i)))];
+        assert_eq!(fired((0..60).flat_map(other).collect()), ["mass_deletion High"]);
+
+        // Sixty changed files and moves that are not git's: outside of .git, in the history, to another name.
+        let changed = || (0..60).map(move |i| ("file.modify", file(i)));
+        for names in [["a.docx", "b.docx", "c.docx"], [".git/objects/ab/1", ".git/objects/ab/2", ".git/objects/ab/3"]] {
+            assert_eq!(fired(changed().chain(locks(names)).collect()), ["ransomware_like Critical"], "{names:?}");
+        }
+        let elsewhere = |i: i32| [("file.rename", format!(".git/{i}.lock")), ("file.rename", format!("{i}.docx"))];
+        assert_eq!(fired(changed().chain((0..5).flat_map(elsewhere)).collect()), ["ransomware_like Critical"]);
+        assert!(fired(changed().chain(git.clone()).collect()).is_empty());
     }
 
     #[test]
