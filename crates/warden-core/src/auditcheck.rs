@@ -376,8 +376,8 @@ enum What {
     Missing { up_to: u64 },
     /// The record that the head file named was another one.
     Another { seq: u64 },
-    /// There was no head file, or it said nothing.
-    NoHead,
+    /// There was no head file, or it said nothing. `held`: another program had it open.
+    NoHead { held: bool },
     /// A file was deleted, moved or replaced while the log had it open, and written again.
     /// `head`: only the head file. `whole`: with every record.
     PutBack { head: bool, whole: bool },
@@ -399,7 +399,7 @@ impl Own {
             },
             Some(s) if s > end.0 => What::Missing { up_to: s },
             Some(seq) => What::Another { seq },
-            None => What::NoHead,
+            None => What::NoHead { held: d["held"] == true },
         };
         Some(Self { key: d["key"].as_str()?.to_string(), at: ts(at), what, end })
     }
@@ -408,7 +408,7 @@ impl Own {
     /// any is gone is what nobody knows. What counts more is shown first.
     fn weight(&self) -> u8 {
         match self.what {
-            What::NoHead => 0,
+            What::NoHead { .. } => 0,
             What::PutBack { whole: true, .. } => 1,
             _ => 2,
         }
@@ -422,7 +422,7 @@ impl Own {
         match self.what {
             What::Missing { .. } | What::PutBack { whole: false, .. } => "cut",
             What::Another { .. } => "replaced",
-            What::NoHead => "no_head",
+            What::NoHead { .. } => "no_head",
             What::PutBack { .. } => PUT_BACK,
         }
     }
@@ -432,7 +432,7 @@ impl Own {
         match self.what {
             What::Missing { up_to } => (Some(self.end.0.saturating_add(1)), Some(up_to)),
             What::Another { seq } => (None, Some(seq)),
-            What::NoHead | What::PutBack { .. } => (None, None),
+            What::NoHead { .. } | What::PutBack { .. } => (None, None),
         }
     }
 
@@ -441,7 +441,7 @@ impl Own {
         match self.what {
             What::Missing { up_to } => up_to >= from && self.end.0 < to,
             What::Another { seq } => seq >= from,
-            What::NoHead => self.end.0 < to,
+            What::NoHead { .. } => self.end.0 < to,
             What::PutBack { .. } => false,
         }
     }
@@ -455,7 +455,8 @@ impl Own {
                     if up_to == self.end.0.saturating_add(1) { "The newest entry is missing" } else { "The newest entries are missing" })
             }
             What::Another { seq } => format!("The record is not the one that AgentWarden left: when it started{on}, entry #{seq} was another one than it had noted. An older copy that was put back can cause that, and so can somebody who changes the record."),
-            What::NoHead => format!("When AgentWarden started{on}, the small file that remembers where the record ends was missing or damaged. So it cannot say whether the newest entries were all there. A power cut can cause that, and so can somebody who removes entries."),
+            What::NoHead { held: false } => format!("When AgentWarden started{on}, the small file that remembers where the record ends was missing or damaged. So it cannot say whether the newest entries were all there. A power cut can cause that, and so can somebody who removes entries."),
+            What::NoHead { held: true } => format!("When AgentWarden started{on}, another program had the small file open that remembers where the record ends, so AgentWarden could not read it. So it cannot say whether the newest entries were all there. A backup or a virus scanner can cause that, and so can somebody who removes entries."),
             What::PutBack { head, whole } => {
                 let noticed = self.at.map(|t| format!(" (noticed on {})", when(t))).unwrap_or_default();
                 let (file, then) = match (head, whole) {
@@ -638,8 +639,14 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
             BreakKind::Order => (Some("order"), format!("Records were added, removed or moved around record #{}{}.", b.expected, after.unwrap_or_default())),
             BreakKind::Unreadable => (Some("unreadable"), format!("Record #{} can no longer be read: it was damaged or changed{}.", b.expected, after.unwrap_or_default())),
         };
-        if r.breaks > 1 {
-            v.notes.push(format!("The chain breaks in {} places; the first one is named above.", count(r.breaks)));
+        if let Some(last) = &r.newest {
+            // The person may know about the first one already. This is another.
+            let seq = last.seq.unwrap_or(last.expected);
+            v.sentence += &match r.breaks - 1 {
+                0 | 1 => format!(" Something is wrong in 1 more place too, at #{seq}."),
+                n => format!(" Something is wrong in {} more places too, the last one at #{seq}.", count(n)),
+            };
+            v.notes.push(format!("The chain breaks in {} places.", count(r.breaks)));
         }
         if !ours.is_empty() {
             v.notes.push(format!("{} of this record {} match either.", n_of(ours.len() as u64, "fingerprint", "fingerprints"), if ours.len() == 1 { "does not" } else { "do not" }));
@@ -872,7 +879,7 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
 }
 
 /// See [`Verdict::explained`].
-pub const EXPLAINED: &str = "When AgentWarden started, the small file that remembers where the record ends was missing or did not fit. The fingerprint of the last time it ended shows that no entry is gone.";
+pub const EXPLAINED: &str = "When AgentWarden started, the small file that remembers where the record ends was missing, could not be read or did not fit. The fingerprint of the last time it ended shows that no entry is gone.";
 
 // ---------------------------------------------------------------- "Try it"
 

@@ -380,6 +380,7 @@ const GAPS = {
   put_back: { title: 'Some actions may not have been checked', text: 'A file AgentWarden needs for its checks was missing and is back now. Activity says when: look in your AI tool at what it did before that.', activity: true },
   copies: { title: 'Some changes cannot be undone', text: 'AgentWarden could not save copies of those files first. Check that the disk is not full and that its data folder can be written.', folder: true },
   record: { title: 'The activity record is not complete', text: 'AgentWarden cannot write down what your AI tools do. Check that the disk is not full and that its data folder can be written.', folder: true },
+  record_end: { title: 'The activity record needs a look', folder: true },
   hook_file: { title: 'Protection is not complete', restart: true },
   no_start: { title: 'Protection is not complete' },
   failed: { title: 'Protection is not complete', restart: true },
