@@ -701,30 +701,14 @@ impl Scope {
     fn claude_session_key(&self, p: &str) -> bool {
         static R: OnceLock<Regex> = OnceLock::new();
         let re = R.get_or_init(|| Regex::new(r"^\\home\\\.claude\\sessions\\[0-9]{1,10}\.[0-9a-f]{64}\.key(\.tmp\.[0-9a-f]{1,16})?$").unwrap());
-        self.named(p, re)
-    }
-    /// The files that Claude Code writes for itself all the time: its settings, sessions and
-    /// plugin list in its private folder in the workspace, each under a new temporary name first,
-    /// and two small ones in the workspace's `tmp` for every command. A start with a few commands
-    /// is thirty of them in three seconds. And the cache that Node.js makes there when `npm` runs
-    /// for the first time: seventy files, each moved to its name. They hold nothing of the user's.
-    /// Only these exact folders and names count; the events are still recorded.
-    fn own_scratch(&self, p: &str) -> bool {
-        static R: OnceLock<[Regex; 3]> = OnceLock::new();
-        let [private, tmp, node] = R.get_or_init(|| [
-            Regex::new(r"^\\home\\\.claude\\(\.claude\.json|sessions\\[0-9]{1,10}(\.[0-9a-f]{64}\.key|\.json)|plugins\\store\\[0-9a-z_.-]{1,120}\.json)(\.tmp\.([0-9]{1,10}\.)?[0-9a-f]{1,16})?$").unwrap(),
-            Regex::new(r"^\\tmp\\claude(-[0-9a-f]{4}-cwd|(-[0-9]{1,10})?\\[^\\]+\\[0-9a-f-]{36}\\tasks\\[0-9a-z]{1,32}\.output)$").unwrap(),
-            Regex::new(r"^\\tmp\\node-compile-cache\\v[0-9.]{1,20}-[0-9a-z_]{1,16}-[0-9a-f]{1,8}(-[0-9]{1,10})?\\[0-9a-f]{1,8}(\.[0-9a-z]{6})?$").unwrap(),
-        ]);
-        self.named(p, private) || self.named(p, tmp) || self.named(p, node)
-    }
-    /// Whether `p` is in the workspace, and what comes after the workspace's own path fits.
-    fn named(&self, p: &str, re: &Regex) -> bool {
         !self.workspace.is_empty() && self.real(p).strip_prefix(self.workspace.as_str()).is_some_and(|rest| re.is_match(rest))
     }
-    /// Whether deleting `p` is everyday work: it is in the sandbox's own `tmp` or `home`, or in a
-    /// folder that a command makes again (`node_modules`, `target`, ...), somewhere below the
-    /// project folder or the workspace. What the folders above those are called says nothing.
+    /// Whether writing, moving and deleting `p` is everyday work: it is in the sandbox's own `tmp`
+    /// or `home`, or in a folder that a command makes again (`node_modules`, `target`,
+    /// `__pycache__`, ...), somewhere below the project folder or the workspace. What the folders
+    /// above those are called says nothing. A start of Claude Code is thirty such files in three
+    /// seconds, the first `npm` seventy, `npm ci` thousands, most of them written under another
+    /// name first. The events are still recorded.
     fn made_again(&self, p: &str) -> bool {
         let p = self.real(p);
         let Some(root) = self.grants.iter().chain([&self.workspace]).filter(|r| under(&p, r)).max_by_key(|r| r.len()) else {
@@ -758,7 +742,7 @@ pub struct SandboxState {
     deletes: Window,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
-    /// When a file of `own_scratch` was moved, until the next move is seen.
+    /// When a file of `made_again` was moved, until the next move is seen.
     scratch_moved: Option<i64>,
     outside: Window,
     mcp_blocked: Window,
@@ -1238,12 +1222,12 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 );
             }
             // These files say nothing about the user's, unless one is moved elsewhere.
-            let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.own_scratch(q));
+            let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.made_again(q));
             let to = Some(renamed_to).filter(|to| !to.is_empty()).map(norm_path);
             let from_scratch = scratch(&p);
             let stays_scratch = from_scratch && to.as_deref().is_none_or(scratch);
             match a {
-                "file.delete" if st.scope.as_ref().is_some_and(|s| s.made_again(&p)) => {}
+                "file.delete" if from_scratch => {}
                 "file.delete" => {
                     let n = st.deletes.push(t, seq, 10_000);
                     if n >= 50 {
@@ -2192,13 +2176,13 @@ pub mod tests {
     }
 
     #[test]
-    fn claude_codes_own_files_are_no_ransomware() {
+    fn everyday_files_are_no_ransomware() {
         const WS: &str = "/home/me/.local/share/agentwarden/sandboxes/ab12/workspace";
         const PROJECT: &str = "/home/me/code/app";
         let own = a_start_of_claude_code();
-        let fired = |ws: &str, entries: &[(i64, &'static str, String)]| {
+        let fired_in = |ws: &str, project: &str, entries: &[(i64, &'static str, String)]| {
             let mut e = Engine::default();
-            e.set_scope("sb1", Scope { workspace: norm_path(ws), grants: vec![norm_path(PROJECT)], ..Default::default() });
+            e.set_scope("sb1", Scope { workspace: norm_path(ws), grants: vec![norm_path(project)], ..Default::default() });
             let mut all = vec![];
             for (i, (ms, action, path)) in entries.iter().enumerate() {
                 let mut x = ev(i as u64, *ms, action);
@@ -2211,53 +2195,53 @@ pub mod tests {
             }
             all
         };
+        let fired = |ws: &str, entries: &[(i64, &'static str, String)]| fired_in(ws, PROJECT, entries);
         let below = |folder: &str| own.iter().map(|(ms, a, name)| (*ms, *a, format!("{folder}/{name}"))).collect::<Vec<_>>();
         assert!(fired(WS, &below(WS)).is_empty(), "{:?}", fired(WS, &below(WS)));
         // On Windows it has no user number in the name of its folder.
         let windows: Vec<_> = below(r"C:\ws").into_iter().map(|(ms, a, p)| (ms, a, p.replace("claude-1001", "claude").replace('/', r"\"))).collect();
         assert!(fired(r"C:\ws", &windows).is_empty());
 
-        // The same names anywhere else are files like all others: in the project folder, in
-        // another sandbox, and one folder deeper in this one.
-        for folder in [PROJECT.to_string(), WS.replace("ab12", "cd34"), format!("{WS}/copy")] {
-            assert!(fired(WS, &below(&folder)).iter().any(|r| r == "ransomware_like"), "{folder}");
+        // It hides nothing: thirty documents and five new names while Claude Code starts, or beside
+        // the thousands of files of an `npm ci`.
+        let packages = (0..4_000).map(|i| (i, "file.modify", format!("{PROJECT}/node_modules/p{}/f{i}.js", i % 50))).collect();
+        for mut both in [below(WS), packages] {
+            both.extend((0..30).map(|i| (4_000 + i, "file.modify", format!("{PROJECT}/doc{i}.docx"))));
+            assert!(fired(WS, &both).is_empty());
+            both.extend((0..5).map(|i| (4_100 + i, "file.rename", format!("{PROJECT}/doc{i}.docx.locked"))));
+            assert_eq!(fired(WS, &both), ["ransomware_like"]);
         }
-        // It hides nothing: thirty documents and five new names while Claude Code starts,
-        let mut both = below(WS);
-        both.extend((0..30).map(|i| (3_500 + i, "file.modify", format!("{PROJECT}/doc{i}.docx"))));
-        assert!(fired(WS, &both).is_empty());
-        both.extend((0..5).map(|i| (3_600 + i, "file.rename", format!("{PROJECT}/doc{i}.docx.locked"))));
-        assert_eq!(fired(WS, &both), ["ransomware_like"]);
-        // and documents that are written under Claude Code's names and moved to their place,
-        // with both names in one entry or each in its own.
-        let one = |i: i64| vec![(i * 50, "file.modify", format!("{WS}/tmp/claude-00{i:02}-cwd")), (i * 50 + 9, "file.rename", format!("{WS}/tmp/claude-00{i:02}-cwd -> {PROJECT}/doc{i}.docx"))];
-        let two = |i: i64| {
-            let tmp = format!("{WS}/home/.claude/.claude.json.tmp.8.0a1b{i:02}");
-            vec![(i * 50, "file.modify", tmp.clone()), (i * 50 + 9, "file.rename", tmp), (i * 50 + 10, "file.rename", format!("{PROJECT}/doc{i}.docx"))]
-        };
-        assert_eq!(fired(WS, &(0..30).flat_map(one).collect::<Vec<_>>()), ["ransomware_like"]);
-        assert_eq!(fired(WS, &(0..30).flat_map(two).collect::<Vec<_>>()), ["ransomware_like"]);
 
-        // The first `npm` in a sandbox: its cache, and nothing else in that folder.
-        let npm = |folder: &str, name: fn(i64) -> String| {
+        // Seventy files, each written under another name first: npm's caches, its packages, and what
+        // Python compiles. The same in any other folder is what ransomware does.
+        let moved = |folder: &str| {
             (0..70).flat_map(|i| {
-                let name = format!("{folder}/{}", name(i));
+                let name = format!("{folder}/da78b2{i:02x}");
                 let tmp = format!("{name}.a{i:05}");
                 [(i * 3, "file.modify", tmp.clone()), (i * 3 + 1, "file.rename", tmp), (i * 3 + 1, "file.rename", name)]
             }).collect::<Vec<_>>()
         };
-        let cached: fn(i64) -> String = |i| format!("da78b2{i:02x}");
-        for version in ["v24.22.3-x64-964aae3f-1001", "v26.13.1-arm64-964aae3f-501", "v24.22.3-x64-964aae3f"] {
-            let f = fired(WS, &npm(&format!("{WS}/tmp/node-compile-cache/{version}"), cached));
-            assert!(f.is_empty(), "{version}: {f:?}");
+        for folder in [
+            format!("{WS}/tmp/node-compile-cache/v24.22.3-x64-964aae3f-1001"), format!("{WS}/home/.npm/_cacache/content-v2/sha512/0a/1b"),
+            format!("{PROJECT}/node_modules/left-pad"), format!("{PROJECT}/src/app/__pycache__"), format!("{PROJECT}/.venv/lib/python3.12/site-packages/pip"),
+        ] {
+            assert!(fired(WS, &moved(&folder)).is_empty(), "{folder}");
         }
-        let others: [(String, fn(i64) -> String); 3] = [
-            (format!("{PROJECT}/node-compile-cache/v24.22.3-x64-964aae3f-1001"), cached),
-            (format!("{WS}/tmp/node-compile-cache/v24.22.3-x64-964aae3f-1001"), |i| format!("doc{i}.docx")),
-            (format!("{WS}/tmp/node-compile-cache"), cached),
-        ];
-        for (folder, name) in others {
-            assert_eq!(fired(WS, &npm(&folder, name)), ["ransomware_like"], "{folder}");
+        for folder in [PROJECT.to_string(), format!("{PROJECT}/docs"), format!("{PROJECT}/home/.claude"), WS.replace("ab12", "cd34/tmp"), "/home/me/Documents/node_modules".into()] {
+            assert_eq!(fired(WS, &moved(&folder)), ["ransomware_like"], "{folder}");
+        }
+        // What the folders above the project are called says nothing about the files in it.
+        for above in ["build", "dist", "tmp"] {
+            let project = format!("/home/me/{above}/app");
+            assert_eq!(fired_in(WS, &project, &moved(&format!("{project}/docs"))), ["ransomware_like"], "{project}");
+        }
+        // So is writing documents in such a folder and moving them to their place, with both names
+        // in one entry or each in its own.
+        for folder in [format!("{WS}/tmp"), format!("{WS}/home/.claude"), format!("{PROJECT}/node_modules/x")] {
+            let one = |i: i64| vec![(i * 50, "file.modify", format!("{folder}/{i}.tmp")), (i * 50 + 9, "file.rename", format!("{folder}/{i}.tmp -> {PROJECT}/doc{i}.docx"))];
+            let two = |i: i64| vec![(i * 50, "file.modify", format!("{folder}/{i}.tmp")), (i * 50 + 9, "file.rename", format!("{folder}/{i}.tmp")), (i * 50 + 10, "file.rename", format!("{PROJECT}/doc{i}.docx"))];
+            assert_eq!(fired(WS, &(0..30).flat_map(one).collect::<Vec<_>>()), ["ransomware_like"], "{folder}");
+            assert_eq!(fired(WS, &(0..30).flat_map(two).collect::<Vec<_>>()), ["ransomware_like"], "{folder}");
         }
     }
 
