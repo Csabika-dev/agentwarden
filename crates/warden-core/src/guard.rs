@@ -324,7 +324,7 @@ pub fn categories_on(system: System) -> Vec<CategoryInfo> {
     let c = |id, name, plain, example| CategoryInfo { id, name, plain, example, fixed: id == SelfProtect };
     vec![
         c(Secrets, "Keys and passwords", "Reading SSH keys, saved logins, browser passwords, wallets or files such as .env.", unix("read C:\\Users\\you\\.ssh\\id_rsa", "read ~/.ssh/id_rsa")),
-        c(Delete, "Deleting files", "Deleting files or folders. Files inside the project are copied first, so they can be put back. Deleting a whole drive or your whole home folder is always blocked.", "rm -rf ~/Documents"),
+        c(Delete, "Deleting files", "Deleting files or folders. Files inside the project are copied first, so they can be put back. A command that deletes a whole drive or your whole home folder is always blocked.", "rm -rf ~/Documents"),
         c(Install, "Installing programs", install, "npm install -g some-tool"),
         c(
             Category::System,
@@ -516,7 +516,7 @@ fn look_at(action: &Action, cfg: &GuardConfig, ctx: &Context, found: Found) -> F
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
     let careful = ctx.tainted || !matches!(cfg.profile.as_str(), "casual" | "developer");
-    let mut look = shell::Look { pl: &places, cfg, literal, found, listed_deep: false, names: vec![], deep_names: Default::default(), listed_part: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false, somewhere: false };
+    let mut look = shell::Look { pl: &places, cfg, literal, found, listed_deep: false, names: vec![], deep_names: Default::default(), listed_part: false, picked: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false, somewhere: false };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {

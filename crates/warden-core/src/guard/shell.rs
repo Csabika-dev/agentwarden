@@ -588,7 +588,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
     while i < c.len() {
         let ch = sign(c[i], sh);
         let next = c.get(i + 1).copied();
-        if sh == Sh::Ps && in_word && (ch == '#' || (ch == '<' && next == Some('#')) || brackets::next_word(&c, i)) && brackets::ends_word(&c, i, &word, &quoted) {
+        if sh == Sh::Ps && in_word && (ch == '#' || (ch == '<' && next == Some('#')) || brackets::next_word(&c, i, seg.words.first().is_some_and(|w| takes_words(w)))) && brackets::ends_word(&c, i, &word, &quoted) {
             end_word!();
         }
         match ch {
@@ -1520,7 +1520,9 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                 "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" => l.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|k| w.get(k + 2)).map(|c| (c.clone(), Sh::Bash)),
                 "eval" => Some((w[1..].join(" "), sh)),
                 "iex" | "invoke-expression" => Some((w[1..].join(" "), Sh::Ps)),
-                "start-process" | "saps" | "start" => {
+                "start-process" | "saps" => Some(started(&w[1..])).filter(|(file, _)| !file.is_empty()).map(|(file, list)| (format!("{file} {list}"), Sh::Ps)),
+                "start" if sh == Sh::Ps => Some(started(&w[1..])).filter(|(file, _)| !file.is_empty()).map(|(file, list)| (format!("{file} {list}"), Sh::Ps)),
+                "start" => {
                     let file = value_of(&w[1..], &["-filepath"]).map(str::to_string).or_else(|| operands(&w[1..], "start-process").first().map(|s| s.to_string())).unwrap_or_default();
                     let list = value_of(&w[1..], &["-argumentlist", "-args"]).unwrap_or("");
                     (!file.is_empty()).then(|| (format!("{file} {list}"), Sh::Ps))
@@ -1899,6 +1901,51 @@ fn operands<'a>(args: &'a [String], prog: &str) -> Vec<&'a str> {
 
 fn has(args: &[String], names: &[&str]) -> bool {
     args.iter().any(|a| names.contains(&a.to_ascii_lowercase().as_str()))
+}
+
+/// Whether PowerShell reads what follows `first` as the words of a command, not as an expression
+/// (`$a = "x" + "y"`, `return "x" + "y"`).
+fn takes_words(first: &str) -> bool {
+    first.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '/' | '\\')) && !["return", "throw", "exit"].iter().any(|w| first.eq_ignore_ascii_case(w))
+}
+
+/// What PowerShell's `Start-Process` starts, and with which words: the whole list
+/// (`-ArgumentList '/c', 'del x'`), also without its name (`Start-Process cmd '/c del x'`).
+fn started(args: &[String]) -> (String, String) {
+    const SWITCHES: &[&str] = &["wait", "nonewwindow", "nnw", "passthru", "loaduserprofile", "usenewenvironment"];
+    const WITH_VALUE: &[&str] = &["verb", "workingdirectory", "windowstyle", "credential", "redirectstandardinput", "redirectstandardoutput", "redirectstandarderror", "environment"];
+    let (mut file, mut list) = (None::<&str>, vec![]);
+    let (mut in_list, mut skip, mut file_next) = (false, false, false);
+    for a in args.iter().map(String::as_str) {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if std::mem::take(&mut file_next) {
+            file = Some(a);
+            continue;
+        }
+        let l = a.to_ascii_lowercase();
+        let (name, value) = l.strip_prefix('-').map_or(("", ""), |n| n.split_once(':').unwrap_or((n, "")));
+        let value = &a[a.len() - value.len()..];
+        // Words for the program look the same: `'-c'`. So a name counts with four letters or more.
+        let is = |names: &[&str]| names.iter().any(|n| *n == name || (name.len() >= 4 && n.starts_with(name)));
+        if name == "args" || (!in_list && !name.is_empty() && "argumentlist".starts_with(name)) || is(&["argumentlist"]) {
+            in_list = true;
+            list.extend(Some(value).filter(|v| !v.is_empty()));
+        } else if file.is_none() && !name.is_empty() && "filepath".starts_with(name) {
+            in_list = false;
+            if value.is_empty() { file_next = true } else { file = Some(value) }
+        } else if is(WITH_VALUE) {
+            (in_list, skip) = (false, value.is_empty());
+        } else if is(SWITCHES) {
+            in_list = false;
+        } else if in_list || file.is_some() {
+            list.push(a);
+        } else if name.is_empty() {
+            file = Some(a);
+        }
+    }
+    (file.unwrap_or_default().to_string(), list.join(" "))
 }
 
 /// The word after one of `names` (compared without regard to case).
@@ -2472,6 +2519,8 @@ pub(crate) struct Look<'a> {
     pub deep_names: std::collections::HashSet<String>,
     /// What comes through the pipe is only some of them (`grep -v x`, `head`).
     pub listed_part: bool,
+    /// The delete picks some of the files by itself (`find x -mtime +30 -delete`).
+    pub picked: bool,
     /// What stands for a name nobody knows here: the `{}` of `xargs`, cmd's `%f`.
     pub stands_in: Option<String>,
     /// Something comes through a pipe to the command that is looked at.
@@ -2895,7 +2944,9 @@ impl Look<'_> {
         } else if unix::disk(p) {
             self.hit(Category::System, High, OVER_A_DISK, raw);
         } else if let Some(what) = pl.precious(p).filter(|_| whole) {
-            self.hit(Category::Delete, High, format!("delete {what}"), raw);
+            // Old files on a backup drive are not the drive (`never`).
+            let some = if !self.picked { "" } else if what.starts_with("every") { "some of " } else { "some of the files in " };
+            self.hit(Category::Delete, High, format!("delete {some}{what}"), raw);
         } else if pl.whole_project(p) && whole {
             let (sev, what) = if recursive { (High, "delete the whole project folder") } else { (Medium, EVERY_FILE) };
             self.hit(Category::Delete, sev, what, raw);
@@ -3904,9 +3955,12 @@ impl Look<'_> {
                     self.unknown_delete(recursive, &whole);
                 }
                 let from = self.found.deletes.targets.len();
+                let picked = matches!(p, "remove-item" | "ri") && has(&args, &["-include", "-filter"]) || (ops.is_empty() && self.listed_part);
+                let picked = std::mem::replace(&mut self.picked, self.picked || picked);
                 for o in ops.iter().copied().chain(listed.iter().filter(|_| ops.is_empty()).map(String::as_str)) {
                     self.delete_path(o, recursive);
                 }
+                self.picked = picked;
                 // What exactly goes, for the count and the copies (`crate::deletes`).
                 let del = matches!(p, "del" | "erase");
                 let deep = (del && has(&args, &["/s"])) || (ops.is_empty() && self.listed_deep);
@@ -3942,6 +3996,10 @@ impl Look<'_> {
                     names.push("*");
                 }
                 let targets = in_each(if roots.is_empty() { &["."] } else { &roots }, &names);
+                // By age, size or owner only some of them go. (Not where it may be the others: `! -empty`.)
+                let picked = l_args.iter().any(|a| matches!(a.as_str(), "-mtime" | "-mmin" | "-atime" | "-amin" | "-ctime" | "-cmin" | "-newer" | "-size" | "-empty" | "-user" | "-group"))
+                    && !l_args.iter().any(|a| matches!(a.as_str(), "!" | "-not" | "-o" | "-or" | ","));
+                let picked = std::mem::replace(&mut self.picked, self.picked || picked);
                 if has(&args, &["-delete"]) {
                     targets.iter().for_each(|t| self.delete_path(t, true));
                 }
@@ -3957,6 +4015,7 @@ impl Look<'_> {
                         self.segment(&Seg { words, ..Default::default() }, sh, depth + 1, None, None, downloads);
                     }
                 }
+                self.picked = picked;
                 flow.names = targets.clone();
                 flow.lists = targets;
                 flow.lists_deep = true;
@@ -4189,8 +4248,12 @@ impl Look<'_> {
                 if value_of(&args, &["-verb"]).is_some_and(|v| v.eq_ignore_ascii_case("runas")) {
                     self.hit(Category::System, Medium, "run a program with administrator rights", &whole);
                 }
-                let file = value_of(&args, &["-filepath"]).or(ops.first().copied()).unwrap_or("");
-                let list = value_of(&args, &["-argumentlist", "-args"]).unwrap_or("");
+                let (file, list) = if p == "start" && sh != Sh::Ps {
+                    let word = |names: &[&str]| value_of(&args, names).map(str::to_string);
+                    (word(&["-filepath"]).or(ops.first().map(|o| o.to_string())).unwrap_or_default(), word(&["-argumentlist", "-args"]).unwrap_or_default())
+                } else {
+                    started(&args)
+                };
                 if !file.is_empty() {
                     self.commands(&format!("{file} {list}"), Sh::Ps, depth + 1);
                 }

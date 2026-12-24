@@ -391,12 +391,16 @@ pub(super) fn ends_word(c: &[char], i: usize, word: &str, quoted: &[(usize, usiz
 
 /// Whether the letter at `i`, right behind a text in quotes that a word of PowerShell began with,
 /// begins the next word: `"a"b` and `"a"\b` are two. So `"rd /s /q \"%CD%\old\""` is cut in two
-/// behind `\"`, and cmd is told to delete `\`. (`"a".Length` and `"a"[0]` go on, and so may
-/// `"a"+$b` in an expression.)
-pub(super) fn next_word(c: &[char], i: usize) -> bool {
+/// behind `\"`, and cmd is told to delete `\`. (`"a".Length` and `"a"[0]` go on, and `"a"./b` is
+/// no PowerShell. `"a"+$b` goes on in an expression; `argument`: it is one of a command.)
+pub(super) fn next_word(c: &[char], i: usize, argument: bool) -> bool {
     let closed = i > 0 && matches!(sign(c[i - 1], Sh::Ps), '"' | '\'');
-    let begins = |x: char| x.is_alphanumeric() || matches!(x, '"' | '\'' | '`' | '$' | '%' | '\\' | '/' | '*' | '~' | '!' | '?' | '_' | ':' | '-' | '^');
-    closed && (begins(sign(c[i], Sh::Ps)) || (c[i] == '.' && c.get(i + 1) == Some(&'.')))
+    closed && match sign(c[i], Sh::Ps) {
+        '.' => c.get(i + 1) == Some(&'.'),
+        // Only behind `\"`: there the quote was meant to belong to the text.
+        '+' | '=' => argument && i > 1 && c[i - 2] == '\\',
+        x => !(x.is_whitespace() || matches!(x, '[' | ']' | ',' | ';' | '|' | '&' | ')' | '}' | '<' | '>' | '#')),
+    }
 }
 
 /// Whether the quote at `i` begins one of Bash's `$'...'`: the `$` in front of it is neither a

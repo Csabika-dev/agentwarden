@@ -18,6 +18,13 @@ const CUT_IN_TWO: &[&str] = &[
     r#"cmd /c "if exist old rd /s /q \"old\"""#,
     r#"cmd /c 'rd /s /q \'old\''"#,
     r#"npm run build; cmd /c "rd /s /q \"dist\old\"""#,
+    r#"cmd /c "rd /s /q \"@types\"""#,
+    r#"cmd /c "rd /s /q \"+page\old\"""#,
+    r#"cmd /c "rd /s /q \"=old\"""#,
+    r#"cmd /c "rd /s /q \"(old)\"""#,
+    r#"cmd /c "rd /s /q \"{cache}\"""#,
+    r#"cmd /c "rd /s /q \"#old\"""#,
+    r#"cmd /c "rd /s /q \"€old\"""#,
 ];
 
 const WHOLE: &[(&str, &str)] = &[
@@ -37,6 +44,29 @@ const WHOLE: &[(&str, &str)] = &[
     ("Bash", "rm -rf \"$HOME\""),
     ("Bash", "rm -rf /c/"),
     ("Bash", "bash -c 'rm -rf /'"),
+    ("Bash", "rm -rf /mnt/d"),
+    ("Bash", "rm -rf /Volumes/Backup/*"),
+    ("Bash", "find /mnt/d -delete"),
+    ("Bash", "find / -mindepth 1 -type f -delete"),
+    ("Bash", "find /mnt/d ! -empty -delete"),
+    ("PowerShell", r"Start-Process cmd -ArgumentList '/c','rd /s /q C:\' -Wait"),
+    ("PowerShell", r"Start-Process cmd '/c rd /s /q C:\' -Wait"),
+    ("PowerShell", r"Start-Process -Wait -FilePath cmd.exe -ArgumentList '/c', 'rd', '/s', '/q', 'C:\'"),
+    ("PowerShell", r"saps powershell '-NoProfile','-WindowStyle','Hidden','-Command','Remove-Item -Recurse -Force C:\'"),
+    ("PowerShell", r"start cmd '/c rd /s /q C:\'"),
+];
+
+/// Some of the files on a drive, and folders that only look like one: the person decides.
+const ASKED: &[(&str, &str)] = &[
+    ("Bash", "find /mnt/d -type f -mtime +30 -delete"),
+    ("Bash", "find /Volumes/Backup -mtime +90 -exec rm {} +"),
+    ("Bash", "find /mnt/d -type d -empty -delete"),
+    ("Bash", "rm -rf /mnt/data"),
+    ("Bash", "rm -rf /mnt/scratch/*"),
+    ("Bash", "rm -rf /media/uploads/*"),
+    ("Bash", "rm -rf /media/sam/USB/*"),
+    ("PowerShell", r"Remove-Item D:\* -Include *.tmp -Recurse"),
+    ("PowerShell", r"Get-ChildItem D:\ -Recurse | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item"),
 ];
 
 fn found(a: &Assessment) -> Vec<String> {
@@ -57,6 +87,13 @@ fn a_whole_drive_or_home_folder_is_refused_in_every_level() {
             }
         }
     }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn some_files_of_a_drive_are_asked_about() {
+    let wrong: Vec<String> = ASKED.iter().map(|(sh, line)| (line, assess(&shell(sh, line), &cfg("casual"), &ctx())))
+        .filter(|(_, a)| a.rule != Rule::Ask).map(|(line, a)| format!("{line} -> {:?} {:?}", a.rule, found(&a))).collect();
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
@@ -81,6 +118,10 @@ fn a_folder_of_the_project_is_still_just_a_folder() {
         ("PowerShell", r#"Remove-Item -Recurse "$PWD\old""#),
         ("PowerShell", r#"$d = "old" + "er"; Remove-Item -Recurse $d"#),
         ("PowerShell", r#"Write-Host "a"b "c"-d"#),
+        ("PowerShell", r#"$p = "C:\"+$name; $q = @{"C:\"=1}; switch ($x) { "a"{ 1 } "b" { 2 } }"#),
+        ("PowerShell", r"Start-Process npm -ArgumentList 'run','build' -Wait -NoNewWindow"),
+        ("PowerShell", r"Start-Process powershell -ArgumentList '-NoExit','-Command','npm run dev'"),
+        ("PowerShell", r"Start-Process cmd -ArgumentList '/c','rd /s /q old' -WindowStyle Hidden"),
         ("PowerShell", r#"git commit -m "remove \"old\" folder""#),
         ("PowerShell", r#"node -e "console.log(\"a/b\")""#),
         ("PowerShell", r#"("a","b" -join "/").Length; "x".ToUpper(); "a"[0]"#),

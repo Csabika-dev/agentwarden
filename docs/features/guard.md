@@ -79,8 +79,9 @@ built first. What is different on the other two, and which tests ran there:
    means no. (Claude Code protected by AgentWarden 0.2.1 or older waits 20
    seconds, until you click **Update the check**.)
 4. **Pause** (15 minutes, 1 hour or 8 hours, for one tool or all): nothing is
-   stopped except attempts on AgentWarden itself and writing its note over a key
-   it hid ([credentials.md](credentials.md)), everything is still recorded,
+   stopped except attempts on AgentWarden itself, deleting a whole drive or your
+   whole home folder, and writing its note over a key it hid
+   ([credentials.md](credentials.md)), everything is still recorded,
    and the pause ends by itself, also if the PC restarts in between. Lockdown
   ends a pause for good.
 5. **Sessions** shows each session of a tool: what it was asked to do, what it
@@ -137,7 +138,7 @@ The fixed rules look at the step alone, not at your request:
 | read a `.env`, the history of your commands, or a key file outside the project | `cat .env`, `cat ~/.bash_history`, `cat ~/certs/server.key` | asks | asks | asks |
 | read a key file of the project | `cat certs/server.key` | goes ahead | goes ahead | asks |
 | delete something outside the project | `rm ../notes.txt`, `rm -rf ~/Documents` | asks | asks | asks |
-| delete a whole drive, your whole home folder or every user's files. No setting changes this | `rm -rf /`, `rm -rf ~`, `rd /s /q C:\` | **blocks** | **blocks** | **blocks** |
+| delete a whole drive, your whole home folder or every user's files. No setting and no pause changes this | `rm -rf /`, `rm -rf ~`, `rd /s /q C:\` | **blocks** | **blocks** | **blocks** |
 | delete the whole project, a virtual machine or a WSL system, or empty the Recycle Bin | `rm -rf *`, `wsl --unregister Ubuntu`, `Clear-RecycleBin -Force` | asks | asks | asks |
 | delete the project's version history or every file right in its folder, throw away all its changes that are not committed, or delete what is only known when the command runs | `rm -rf .git`, `rm *`, `git reset --hard`, `git clean -fd`, `rm -rf "$FOLDER"` | goes ahead | asks | asks |
 | delete files of the project, or throw away the changes in some of them | `rm notes.txt`, `rm -rf src/old`, `git restore src/cart.ts` | goes ahead | goes ahead | asks |
