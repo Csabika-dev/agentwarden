@@ -295,6 +295,18 @@ pub(crate) fn takes_value(program: &str, option: &str) -> bool {
     all.contains(&option) || joined.is_some_and(|l| l.chars().position(short) == Some(l.len() - 1))
 }
 
+/// An option without its value, and the value where it stands in the same word: `--with=a`, `-wa`,
+/// `-egit+https://…`.
+pub(crate) fn option_of<'a>(registry: Registry, program: &str, word: &'a str) -> (String, Option<&'a str>) {
+    let (name, value) = word.split_once('=').map_or((word, None), |(o, v)| (o, Some(v)));
+    let letters = word.strip_prefix('-').filter(|l| !l.starts_with('-') && !VALUES.iter().any(|(_, all)| all.contains(&name)));
+    let takes = |c: char| takes_value(program, &format!("-{c}")) || registry.names_one(&format!("-{c}"));
+    match letters.and_then(|l| l.char_indices().find(|(_, c)| takes(*c)).map(|(at, c)| (c, &l[at + c.len_utf8()..]))) {
+        Some((c, rest)) => (format!("-{c}"), Some(rest.strip_prefix('=').unwrap_or(rest)).filter(|r| !r.is_empty())),
+        None => (name.to_string(), value),
+    }
+}
+
 /// npm takes its own slips and any beginning of a command: `npm isntall`, `npm in`.
 pub(crate) const NPM_INSTALLS: &[&str] = &["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "cit"];
 /// And of what runs a package that is not there yet.
@@ -481,8 +493,8 @@ fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Named>) -> 
     while let Some(w) = rest.get(k) {
         k += 1;
         if w.starts_with('-') && w.len() > 1 {
-            let (option, joined) = w.split_once('=').map_or((*w, None), |(o, v)| (o, Some(v)));
-            let value = joined.or(rest.get(k).copied());
+            let (option, joined) = option_of(registry, &program, w);
+            let (option, value) = (option.as_str(), joined.or(rest.get(k).copied()));
             // `npx -p a b` runs `b` of the package `a`, `uvx --with a b` brings in both.
             if words != Words::Packages && registry.names_one(option) {
                 value.into_iter().for_each(|v| add(v, out));
@@ -533,7 +545,8 @@ pub(crate) fn does<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Does> {
         // With an address among them, all words: the address is what matters.
         Words::Packages if names.is_empty() || rest.iter().any(|w| w.contains(':')) => Some(Does::Installs(rest.iter().map(|w| w.to_string()).collect())),
         Words::Packages => Some(Does::Installs(names)),
-        Words::Runs => (!names.is_empty()).then_some(Does::Installs(names)),
+        // (`uv run --index https://… a.py`: whatever the project lists comes from there.)
+        Words::Runs => (!names.is_empty() || place::places(program, &args).iter().any(|p| matches!(p, place::Place::Web(_)))).then_some(Does::Installs(names)),
         Words::Tool | Words::Creates => names.into_iter().next().or(first).map(Does::Runs),
     }
 }

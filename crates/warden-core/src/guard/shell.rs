@@ -4411,6 +4411,10 @@ impl Look<'_> {
             self.hit(Category::Install, High, place::from_now_on(p, &from), whole);
             return true;
         }
+        // A script from the web that runs at once. (`deno run https://…` has a line of its own.)
+        if p == "uv" && starters::started(p, args).is_some_and(|w| w[0].contains("://")) {
+            self.hit(Category::RunDownload, High, "download a program or script and run it straight away", whole);
+        }
         let s = sub(l);
         // (`poetry add -G dev x` names a group.)
         let global = args.iter().any(|a| a == "-g") || has(l, &["--global", "--location=global", "global"]);
