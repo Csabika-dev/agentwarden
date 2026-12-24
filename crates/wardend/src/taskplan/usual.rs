@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use warden_core::event::Severity;
-use warden_core::guard::{tainted_asks, Action, ActionKind, Category, Finding};
+use warden_core::guard::{named, tainted_asks, Action, ActionKind, Category, Finding};
 use warden_core::packages::place::{self, Place};
 use warden_core::packages::{known, Named, Registry};
 use warden_core::taskplan::asked::{asked, Asked, Judged};
@@ -290,7 +290,8 @@ impl Look {
                 }
                 let sites = sites_of(&p, &names);
                 if !sites.is_empty() {
-                    file.get_or_insert(p.file_name().unwrap_or_default().to_string_lossy().to_string());
+                    // (The command names it: `pip install -r <anything>`.)
+                    file.get_or_insert(named(&p.file_name().unwrap_or_default().to_string_lossy(), 60));
                     from.extend(sites);
                     // (What this file said before the session is no news.)
                     before.extend(self.before(&p).map(|t| sites_in(&p, &t, &names)).unwrap_or_default());

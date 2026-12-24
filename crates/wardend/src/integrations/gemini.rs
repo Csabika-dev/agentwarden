@@ -19,7 +19,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{group, Layout};
 use super::jsonedit::{obj, J};
-use super::payload::{action, all_text, answer, compact, file, folder, kind_of, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
+use super::payload::{action, all_text, answer, compact, deny, file, folder, kind_of, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
 use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -156,15 +156,6 @@ fn request(prompt: &str) -> &str {
     prompt.split("\n--- Content from referenced ").next().unwrap_or_default().trim_end()
 }
 
-/// No, with the reason for the AI. Gemini CLI's window shows the person only the message.
-fn deny(why: &str, for_user: &str) -> HookReply {
-    let mut v = json!({ "decision": "deny", "reason": why });
-    if !for_user.trim().is_empty() {
-        v["systemMessage"] = json!(for_user);
-    }
-    answer(v)
-}
-
 /// What a call does. Err: a call that cannot be checked as it is, with the reason to refuse it.
 fn kind(p: &Value) -> Result<ActionKind, &'static str> {
     kind_of(&p["tool_input"], |input| kind_with(p, input))
@@ -246,6 +237,7 @@ impl Dialect for GeminiDialect {
     }
 
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
+        let deny = |why: &str, for_user: &str| deny(ID, event, payload, why, for_user);
         match event {
             "BeforeTool" => match kind(&object(payload)) {
                 Err(why) => deny(why, why),

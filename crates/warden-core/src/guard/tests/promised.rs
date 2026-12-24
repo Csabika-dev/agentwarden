@@ -314,7 +314,7 @@ fn a_question_names_everything_it_is_about() {
         let a = shell("Bash", cmd);
         words::question(&a, &assess(&a, &cfg("strict"), &ctx()), &cfg("strict"), &words::Why::default())
     };
-    assert_eq!(q("git branch -D old-ui").what(), "delete the branch old-ui, whose work may be nowhere else: git branch -D old-ui");
+    assert_eq!(q("git branch -D old-ui").what(), "delete the branch old-ui, whose work may be nowhere else: \"git branch -D old-ui\"");
     assert_eq!(q("git branch -D old-ui main").action, "delete the branches old-ui and main, whose work may be nowhere else");
     assert_eq!(q("git -C branch branch --delete --force a b c").action, "delete the branches a, b and c, whose work may be nowhere else");
     assert_eq!(q("git branch --merged | xargs git branch -D").action, "delete branches whose work may be nowhere else");

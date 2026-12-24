@@ -181,9 +181,8 @@ lockdown). `ui-lockdown.js` puts the banner above every other page itself.
 
 - The daemon's answer to `POST /guard/hook` comes from `crate::advise::advise`, and a lockdown
   refusal gives the model `FOR_MODEL` and the person `FOR_USER` (`decided_by: "lockdown"`).
-- The hook program calls `is_on` and `allows` when it cannot reach the daemon (Claude Code in
-  its own format, Gemini CLI with a short answer of its own; other tools get exit code 2 with
-  `FOR_MODEL`).
+- The hook program calls `is_on` and `allows` when it cannot reach the daemon (each tool is
+  refused in its own format, with `FOR_MODEL`).
 - `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
   `protected` is empty the dashboard says "No AI tool is protected yet, so lockdown stops sandboxes
   only." A tool whose check stopped working is not in `protected` but in `attention`: STOP ALL names it and says

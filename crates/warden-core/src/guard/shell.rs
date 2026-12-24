@@ -17,7 +17,7 @@ use super::paths::{file_name, glob, is_absolute, Folder, Places, ENV_FILE};
 use super::{own, starters};
 use super::unix::{self, meant};
 use super::vars::{assignment, closing, ps_text, sign, Mark, Sure, Vars, MAX_BRACKET};
-use super::{clip, Announced, Category, Finding, Found, GuardConfig, Way};
+use super::{named, quoted, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
 use crate::event::Severity::{self, High, Low, Medium};
 use crate::packages::place::{self, Place};
@@ -1965,9 +1965,9 @@ fn installs_what(p: &str, l: &[String]) -> String {
     match new.as_slice() {
         _ if updates || p == "dotnet" => "update the packages of this project (their install scripts run)".into(),
         [] => "install the packages this project lists (their install scripts run)".into(),
-        [one] => format!("install a new package ({})", one.chars().take(60).collect::<String>()),
-        [one, two] => format!("install new packages ({one}, {two})").chars().take(140).collect(),
-        [one, two, rest @ ..] => format!("install new packages ({one}, {two} and {} more)", rest.len()).chars().take(140).collect(),
+        [one] => format!("install a new package ({})", named(one, 60)),
+        [one, two] => format!("install new packages ({}, {})", named(one, 60), named(two, 60)),
+        [one, two, rest @ ..] => format!("install new packages ({}, {} and {} more)", named(one, 60), named(two, 60), rest.len()),
     }
 }
 
@@ -2814,7 +2814,7 @@ impl Look<'_> {
 
     pub fn mcp(&mut self, server: &str, tool: &str, arguments: &str) {
         if mcp_changes(tool) {
-            self.hit(Category::McpAction, Medium, format!("use the \"{}\" tool of the connected server \"{}\", which changes or sends something", clip(tool, 60), clip(server, 60)), &format!("{server}: {tool}"));
+            self.hit(Category::McpAction, Medium, format!("use the {} tool of the connected server {}, which changes or sends something", quoted(tool, 60), quoted(server, 60)), &format!("{server}: {tool}"));
         }
         fn strings(v: &Value, out: &mut Vec<String>) {
             match v {
@@ -4385,7 +4385,7 @@ impl Look<'_> {
         // What is new here has a name; without one, the project's own list is installed.
         let small = installs_what(p, args);
         let small = small.as_str();
-        let run = |tool: &str| format!("run {} with {p} (downloaded first if this project does not have it)", super::hide_secrets(tool));
+        let run = |tool: &str| format!("run {} with {p} (downloaded first if this project does not have it)", named(&super::hide_secrets(tool), 60));
         let runs = run(l.iter().find(|a| !a.starts_with('-') && !matches!(a.as_str(), "exec" | "dlx" | "x")).map_or("a tool", String::as_str));
         // Tools the project already has: these never download one.
         if matches!((p, s.as_str()), ("pnpm" | "yarn", "exec")) || (p == "npx" && has(l, &["--no-install", "--no"])) {
