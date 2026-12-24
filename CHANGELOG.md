@@ -89,6 +89,11 @@ What is new in each version, in plain words. The full list of commits is on
   file". Now a name that an AI tool chose stands in quotation marks, and nothing in it can end them.
 - **On Linux, the link that signs in to the dashboard could end up in the system's log**, where administrators of the
   computer can read it. This happened only with "start when I log in". Now the link is shown only in a terminal.
+- **On Linux in a virtual machine, a sandboxed agent could talk to the computer the machine runs on,** over a kind of
+  connection made for that (vsock), which the closed network does not hold back. Now it only gets the kinds it needs.
+- **Undo was promised for files that were not saved.** Where a delete got its files from a list or a pattern that each
+  shell reads in its own way (`ls sub | xargs rm`, `[!a-z]*` in PowerShell), AgentWarden could save the wrong files and still
+  say that Undo brings them back. Now it promises Undo only where it is sure, and says so where it is not.
 
 ### New
 
@@ -160,6 +165,7 @@ What is new in each version, in plain words. The full list of commits is on
   deleted (it said "No files were changed"). A file is one file, whether a tool writes its path with `\` or with `/`.
 - On Linux, a program that failed in a sandbox could be recorded as if it had worked. A program that a shell starts in its
   own place (`exec`) was missing from the record, and nobody looked at its command.
+- On Linux inside Windows (WSL), and wherever a part of `/usr` is a disk of its own, no sandbox started. Now it does.
 - On a Mac with the whole Xcode, `cc` and `make` work in a sandbox. Before, they asked you to agree to Xcode's licence, even
   when you had.
 - Claude Code in a sandbox on Windows is no longer paused at its first command as if it ran a hidden script. The script is
