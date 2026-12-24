@@ -38,8 +38,11 @@ built first. What is different on the other two, and which tests ran there:
   files, web pages, command output, answers of connected tools. When it finds
   some, it tells the AI to treat the text as plain data, records it, and from
   then on asks you before that session uploads or deletes data, reads secrets,
-  changes the system, runs a download or opens unknown sites. You can clear this
-  for a session once you have looked.
+  changes the system, runs a download or opens unknown sites. Every question of
+  that session begins with it, also about a step you asked for yourself: where
+  an upload goes may come from the hidden text. Claude Code's window also says
+  once where the text was found; the AI does not get that line. You can clear
+  this for a session once you have looked.
 - **Records everything** in the audit log, in plain sentences. Passwords and
   keys that stand in a command or in your request are replaced by `[hidden]`
   before anything is recorded or shown. In an address that is everything in front
@@ -362,8 +365,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
 - **One question per action.** Its title always says the action ("Claude Code
   wants to read your SSH keys"), from the gravest thing the fixed rules found or
   from what an adviser says the tool wants. The reasons follow, one sentence
-  each, and none repeats the title: what an adviser blocks, what else the fixed
-  rules found, a tainted session, what the advisers ask about, a low trust
+  each, and none repeats the title: what an adviser blocks, a tainted session,
+  what else the fixed rules found, what the advisers ask about, a low trust
   score. Three at most, then "And 2 more reasons."; what a delete hits and
   whether it can be undone is always said. `warden_core::guard::words` builds
   all of it, for the daemon, the hook program and the browser version. When
@@ -446,7 +449,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   the model, so nothing reaches the real API or your real settings. It checks: a
   harmless command passes silently; reading a planted SSH key is refused and the
   model is told why; a planted injection is recorded, the model is warned in its
-  next request and the session then asks about an upload; an edit is copied and
+  next request (and does not get what the person is told about it) and the
+  session then asks about an upload; an edit is copied and
   put back; with the daemon stopped the hook does what "when off" says and the
   daemon reports the unchecked actions afterwards; a daemon that goes quiet (a
   stand-in that stops answering) gets a refusal for the action it was asking

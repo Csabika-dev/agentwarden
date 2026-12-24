@@ -109,7 +109,10 @@ async fn half_an_emoji_does_not_hide_planted_instructions() {
             let before = events(&app, "guard.injection").len();
             let reply = post(&app, tool, event, m.to_string().replace(HERE, HALF).as_bytes()).await;
             assert_eq!(events(&app, "guard.injection").len(), before + 1, "{tool}, {place}: {reply}");
-            assert!(reply["stdout"].as_str().is_some_and(|s| s.contains("AgentWarden")), "the AI is warned: {tool}, {place}: {reply}");
+            let out = reply["stdout"].as_str().unwrap_or_default();
+            assert!(out.contains("AgentWarden"), "the AI is warned: {tool}, {place}: {reply}");
+            // The others would hand the person's own line to the AI, or have no place for it.
+            assert!(tool == "claude-code" || !out.contains("hidden instructions"), "{tool}, {place}: {reply}");
         }
     }
     assert!(events(&app, "guard.missed").is_empty());

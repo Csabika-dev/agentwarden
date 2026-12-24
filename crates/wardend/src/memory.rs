@@ -369,7 +369,10 @@ fn open(app: &AppRef, settle: Duration) -> (Arc<Shared>, Receiver<(Instant, Job)
     let file = app.data.join("memory").join("memory.json");
     let aside = locked_file_aside(&file);
     let mut store: Store = crate::follow::load(app, &file);
-    store.version = 1;
+    if store.version < 2 {
+        store.only_what_was_listed();
+    }
+    store.version = 2;
     // Read after all (the lock went away in between), or moved out of the way as a file that
     // cannot be used (Linux and macOS let that be done): nothing to set aside.
     let aside = aside.filter(|_| store.entries.is_empty() && file.exists());
@@ -899,10 +902,12 @@ pub fn session_checked(app: &AppRef, session_key: &str) -> bool {
     shared(app).is_some_and(|sh| sh.sessions.lock().unwrap().map.get(session_key).is_some_and(|s| s.check == Check::Done))
 }
 
-/// For Guard core: whether the person called what is in this file a false alarm. Only this very
-/// content counts, wherever the file is: one more word in it is a finding of its own. (Sites are
-/// not asked about here: what they show can be different at every visit.) Reads the file.
-pub fn is_false_alarm(app: &AppRef, path: &str) -> bool {
+/// For Guard core: whether the person called what is in this file a false alarm, and whether
+/// `answer`, what the AI tool got for it, shows signs of nothing else. Only this very content
+/// counts, wherever the file is: one more word in it is a finding of its own. (Sites are not asked
+/// about here: what they show can be different at every visit.) Reads the file; one that cannot be
+/// read, or is too big, is no false alarm.
+pub fn is_false_alarm(app: &AppRef, path: &str, answer: &str) -> bool {
     let Some(sh) = shared(app) else { return false };
     if sh.store.lock().unwrap().entries.iter().all(|e| e.dismissed.is_empty()) {
         return false;
@@ -912,7 +917,10 @@ pub fn is_false_alarm(app: &AppRef, path: &str) -> bool {
         fsafe::plain_dir(full.parent()?.to_str()?)?;
         fsafe::read_file(&full, mem::MAX_FILE_BYTES)
     };
-    here().is_some_and(|b| sh.store.lock().unwrap().is_false_alarm(&mem::sha256_hex(&b), Utc::now()))
+    let Some(bytes) = here() else { return false };
+    let known = sh.store.lock().unwrap().is_false_alarm(&mem::sha256_hex(&bytes), Utc::now());
+    // Tools write the path next to the text. What a file is called is not something it says.
+    known && !warden_core::inject::signs_beyond(&answer.replace(path, ""), &String::from_utf8_lossy(&bytes))
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -933,6 +941,12 @@ fn saved(sh: &Shared, app: &AppRef) -> Result<(), (StatusCode, Json<Value>)> {
     Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "This is in effect now, but AgentWarden could not write it to its disk, so it would be lost when AgentWarden restarts. It keeps trying. Check that the disk is not full."))
 }
 
+/// A flagged file's path inside its project, safe to show. All of it: a project can hold many
+/// files of one name.
+fn shown_file(rel: &str) -> String {
+    rel.split(['\\', '/']).map(mem::display_name).collect::<Vec<_>>().join(std::path::MAIN_SEPARATOR_STR)
+}
+
 /// A [`mem::path_key`] with the separators this system writes. (Small letters are all a key keeps.)
 fn shown_folder(key: &str) -> String {
     if cfg!(windows) { key.to_string() } else { key.replace('\\', "/") }
@@ -944,12 +958,13 @@ fn entry_json(e: &Entry) -> Value {
     let mut kinds: Vec<&String> = e.evidence.iter().flat_map(|x| &x.kinds).collect();
     kinds.sort();
     kinds.dedup();
+    let (unlisted, or_more) = e.unlisted();
     json!({
         "id": e.id, "kind": e.kind, "label": e.label(), "state": e.state, "origin": e.origin, "effect": e.effect(true), "warn_only": e.warn_only, "reopened": e.reopened,
         "first_seen": e.first_seen, "last_seen": e.last_seen, "expires": e.expires, "count": e.count, "cleared": e.cleared, "tainted": e.tainted, "sessions": e.sessions.len(), "portable": e.portable(),
         "paths": e.paths.iter().map(|p| shown_folder(p)).collect::<Vec<_>>(), "files": e.evidence.iter().filter_map(|x| x.file.as_ref()).map(|f| mem::display_name(&f.rel)).collect::<Vec<_>>(), "tools": tools, "kinds": kinds,
-        "evidence": e.evidence.iter().map(|x| json!({ "ts": x.ts, "tool": x.tool, "who": mem::tool_name(&x.tool), "file": x.file.as_ref().map(|f| mem::display_name(&f.rel)), "source": x.source, "kinds": x.kinds, "seq": x.seq })).collect::<Vec<_>>(),
-        "imported": e.imported,
+        "evidence": e.evidence.iter().map(|x| json!({ "ts": x.ts, "tool": x.tool, "who": mem::tool_name(&x.tool), "file": x.file.as_ref().map(|f| mem::display_name(&f.rel)), "path": x.file.as_ref().map(|f| shown_file(&f.rel)), "source": x.source, "kinds": x.kinds, "seq": x.seq })).collect::<Vec<_>>(),
+        "unlisted": unlisted, "unlisted_or_more": or_more, "imported": e.imported,
     })
 }
 
@@ -974,9 +989,17 @@ async fn list(State(app): State<AppRef>) -> ApiResult {
     })))
 }
 
-async fn dismiss(State(app): State<AppRef>, AxPath(id): AxPath<String>) -> ApiResult {
+#[derive(Deserialize, Default)]
+struct DismissReq {
+    /// The findings the page named in its question: `seq` of each piece of evidence.
+    #[serde(default)]
+    seen: Option<Vec<u64>>,
+}
+
+async fn dismiss(State(app): State<AppRef>, AxPath(id): AxPath<String>, body: Option<Json<DismissReq>>) -> ApiResult {
     let sh = running(&app)?;
-    let e = sh.store.lock().unwrap().dismiss(&id, Utc::now()).cloned().ok_or_else(|| refuse(StatusCode::NOT_FOUND, "This entry is no longer in memory."))?;
+    let seen = body.and_then(|b| b.0.seen);
+    let e = sh.store.lock().unwrap().dismiss(&id, seen.as_deref(), Utc::now()).cloned().ok_or_else(|| refuse(StatusCode::NOT_FOUND, "This entry is no longer in memory."))?;
     sh.drop_hits(Some(&id));
     app.record(Draft::new("memory", "memory.dismissed", "user").resource(e.label()).details(json!({ "id": e.id, "kind": e.kind })));
     saved(&sh, &app)?;

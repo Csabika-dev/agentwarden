@@ -861,12 +861,14 @@ told = await rows();
 check(asks.length === 1 && told.length === 1 && told[0].includes('SETUP.md'), `one look clears the warning in all sessions of the folder, and leaves the other one (${asks.join(', ')} | ${told.join(' | ')})`);
 await click('It was a false alarm');
 await until('document.querySelector("#dlg").open', 'the question before a false alarm');
-check((await dlg()).includes('The warning goes from the sessions that work there now, too.'), 'a false alarm: the question says what it means for the sessions there');
+t = await dlg();
+check(t.includes('The warning goes from the sessions that work there now, too.'), 'a false alarm: the question says what it means for the sessions there');
+check(await js('[...document.querySelectorAll("#dlg li")].map(li => li.innerText).join("|")') === 'SETUP.md|vendor/tool/README.md' && t.includes('2 other findings in this project are not cleared by this.'), `and names the files that it covers, each once, and what it does not cover (${t})`);
 await js('document.querySelector("#dlg button[type=submit]").click()');
 await until('!document.querySelector("[data-slot=gd-todo]").innerText.includes("SETUP.md")', 'the false alarm to go');
 asks = await posts();
 told = await rows();
-check(asks.includes('POST /api/memory/mem2/dismiss') && asks.filter(p => p.endsWith('/trust')).length === 2 && !told.some(r => /\.md/.test(r)), `a false alarm is told to the memory and to the session (${asks.join(', ')} | ${told.join(' | ')})`);
+check(asks.includes('POST /api/memory/mem2/dismiss seen 60,61,62') && asks.filter(p => p.endsWith('/trust')).length === 2 && !told.some(r => /\.md/.test(r)), `a false alarm is told to the memory and to the session (${asks.join(', ')} | ${told.join(' | ')})`);
 
 // A project where the tool works without AgentWarden is out of reach too, on purpose or not.
 await open('projects-off');
