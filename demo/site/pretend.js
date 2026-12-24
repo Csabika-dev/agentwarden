@@ -223,7 +223,7 @@ function learn(learned) {
   for (const { address, shown } of learned) {
     if (known.some(k => k.address === address)) continue;
     known.push({ address, shown, added: now(), from: 'guard' });
-    record(draft('publish', 'publish.learned', 'daemon', { destination: shown, from: 'guard' }, { resource: SHOP }));
+    record(draft('publish', 'publish.learned', 'daemon', { destination: address, shown, from: 'guard' }, { resource: SHOP }));
   }
 }
 
