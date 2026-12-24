@@ -55,19 +55,20 @@ version and run its `Setup.cmd`. Such a copy never asks GitHub, so the releases 
 
 ## For the publisher: making a release
 
-There are three things to publish. `Package.ps1` makes the zip for Windows that people download by hand (see
-[tray-and-setup.md](tray-and-setup.md#the-download)); it needs no key. GitHub's machines make the downloads for Linux and
-macOS. The rest of this section is about the signed files that installed copies fetch by themselves.
+There are two things to publish: the downloads for people, which need no key, and the signed files that installed copies
+fetch by themselves.
 
-**The downloads for Linux and macOS:** push the commit of the new version as the branch `release-candidate`. GitHub runs its
-tests on it, and [packages.yml](../../.github/workflows/packages.yml) builds and checks the four downloads. When all is green,
-fetch `linux-x64`, `linux-arm64`, `macos-arm64` and `macos-x64` with `gh run download` (a name that ends in `-unchecked` is the file
+**The downloads:** push the commit of the new version as the branch `release-candidate`. GitHub runs its tests on it,
+[package-windows.yml](../../.github/workflows/package-windows.yml) makes the zip for Windows with `Package.ps1` (see
+[tray-and-setup.md](tray-and-setup.md#the-download)), and [packages.yml](../../.github/workflows/packages.yml) makes the four for
+Linux and macOS. Each one is installed, updated and removed there. (These checks delete things: do not run them on your own PC.)
+When all is green, fetch `windows-x64`, `linux-x64`, `linux-arm64`, `macos-arm64` and `macos-x64` with `gh run download` (a name that ends in `-unchecked` is the file
 from before its check, only for a look), merge the commit into `main` without squashing it (the downloads name it), and attach them
-to the release beside the zip for Windows. For a release that is out already, start `packages.yml` by hand with its tag. If GitHub
+to the release. For a release that is out already, start `packages.yml` by hand with its tag. If GitHub
 has no free Mac with an Apple chip, `packages.yml` can make that one download on an Intel Mac (`apple_chip_from_intel`), but it
 cannot start the programs there.
 
-`Release.ps1` builds the programs, writes the signed list of files and prints the command that
+**The signed files:** `Release.ps1` builds the programs, writes the signed list of files and prints the command that
 publishes the release. It never publishes anything itself.
 
 1. Once: `powershell -ExecutionPolicy Bypass -File .\Release.ps1 -NewKey`
