@@ -285,7 +285,8 @@ function scenario(name) {
       s.tainted = true; s.tainted_by = ['memory'];
       s.memory = { hit: { id: 'mem1', label: 'docs-site', plain: 'On Dec 19, hidden instructions for the AI were found in docs-site, in the file README.md.', cleared: false } };
       sessions = [s]; Object.assign(st.today, { checked: 48 });
-      more.memory = { entries: [{ id: 'mem1', kind: 'project', effect: 'taint', state: 'active', label: 'docs-site' }], tainted_this_week: 1 };
+      const known = (id, files, extra) => ({ id, kind: 'project', effect: 'taint', state: 'flagged', origin: 'local', label: 'docs-site', unlisted: 0, unlisted_or_more: false, evidence: files.map((path, i) => ({ seq: 60 + i, path, file: path.split('/').pop() })), ...extra });
+      more.memory = { entries: [known('mem1', ['README.md']), known('mem2', ['SETUP.md', 'vendor/tool/README.md', 'SETUP.md'], { unlisted: 2 })], tainted_this_week: 1 };
       // The same warning in a second session, in one that is over, and another warning about the same folder.
       if (opts.get('more') === '1') {
         const also = (key, extra) => Object.assign(everyday(session(key, 'claude-code', 'docs-site', 'Check the links', 15, 2)), { tainted: true, tainted_by: ['memory'], memory: { hit: { ...s.memory.hit } } }, extra);
@@ -625,7 +626,7 @@ http.createServer((req, res) => {
       return json(res, 200, { scenario: current, options: opts.toString() });
     }
     if (p === '/mock/posts') return json(res, 200, posts);
-    if (p.startsWith('/api/') && req.method !== 'GET') posts.push(`${req.method} ${p}`);
+    if (p.startsWith('/api/') && req.method !== 'GET') posts.push(`${req.method} ${p}${body.seen ? ` seen ${body.seen}` : ''}`);
     if (p === '/mock/link') {
       link = u.searchParams.get('s');
       if (link !== 'up') for (const s of streams) s.destroy(); // a service that is gone takes its open streams with it

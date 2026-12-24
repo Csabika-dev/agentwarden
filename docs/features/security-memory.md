@@ -23,10 +23,14 @@ kept.
 
 - **This was a false alarm**: AgentWarden stops warning about that place, and
   the same finding does not come back for a year (not for this folder, not for
-  another copy of the same file). An AI tool that reads this very file in Guard
-  mode is not warned either, and the light stays as it is; the activity list
-  says that you called it a false alarm. One changed word in the file, and it is
-  a finding again. If something *different* is found there
+  another copy of the same file). For a project, AgentWarden first names the
+  files that this covers. It covers no others: when more was found there than
+  the page lists, the question says how many findings stay. If an AI tool reads
+  one of the named files in Guard mode, the light stays as it is, nothing asks
+  because of it, and the activity list says that you called it a false alarm.
+  The AI is still told to treat the text as plain text. One changed word in the
+  file, or other suspicious text next to it in what the AI tool was given, and
+  it is a finding again. If something *different* is found there
   later, it is mentioned again, but nothing asks because of it, and what you
   dismissed stays dismissed: it is no longer listed or shared as a finding.
 - **Forget**: the entry is removed and nothing is kept. If the same thing is
@@ -281,7 +285,7 @@ Only observed and shown:
   `crates/wardend/src/memory/tests.rs`. Dashboard: `crates/wardend/static/ui-memory.js`.
 - Routes (all under the dashboard's sign-in): `GET /api/memory`,
   `GET /api/memory/export` (person only), `POST /api/memory/import`
-  `{data, name?, dry_run?}`, `POST /api/memory/{id}/dismiss`,
+  `{data, name?, dry_run?}`, `POST /api/memory/{id}/dismiss` `{seen?}`,
   `DELETE /api/memory/{id}`, `DELETE /api/memory` `{confirm: true}`.
 - Audit records (category `memory`): `memory.recorded`, `memory.hit`,
   `memory.quieter`, `memory.dismissed`, `memory.forgotten`, `memory.imported`,
@@ -307,6 +311,11 @@ Only observed and shown:
   `id` for a "false alarm" button), and `crate::memory::session_checked(app,
   session_key)` says whether that look-up has finished.
 - `GET /api/memory` answers `{counts, tainted_this_week, limits, left_out:
-  {reason: count}, entries}`. A route that changed memory but could not write
+  {reason: count}, entries}`. An entry's `evidence` is what the page lists, with
+  the file's `path` in the project and the record's `seq`; `unlisted` counts the
+  files that were found there and are no longer listed (`unlisted_or_more`: at
+  least so many). `dismiss` covers the evidence whose `seq` is in `seen`, without
+  `seen` all that is listed. A file that is found while the question is open
+  stays a finding. A route that changed memory but could not write
   the file answers 500 with a plain `error`; the change is in effect until the
   daemon restarts and is retried.

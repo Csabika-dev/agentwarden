@@ -535,12 +535,13 @@ async function trustProject(folder) {
 }
 /** Marks what security memory remembers about a session's place as a false alarm. */
 async function falseAlarm(hit, s) {
-  const ok = await confirmDialog({
-    title: 'Mark as a false alarm?',
-    body: [`AgentWarden stops warning about ${clean(hit.label) || 'this place'}, and the same finding does not come back.`, s && byMemory(s) ? 'The warning goes from the sessions that work there now, too.' : '', 'If something different is found there later, you are told again.'].filter(Boolean),
-    confirm: 'Yes, a false alarm', danger: false,
-  });
-  if (!ok || !await change('mark this as a false alarm', () => api('POST', `/api/memory/${encodeURIComponent(hit.id)}/dismiss`))) return;
+  // What the session met is as old as the session. The question names what is remembered now.
+  const now = await change('read security memory', () => api('GET', '/api/memory'));
+  if (!now) return;
+  const entry = (now.entries || []).find(e => e.id === hit.id);
+  if (!entry) return toast('error', 'Couldn\'t mark this as a false alarm', 'It is no longer in security memory.', '');
+  const shown = await AW.memory.askFalseAlarm(entry, s && byMemory(s) ? 'The warning goes from the sessions that work there now, too.' : null);
+  if (!shown || !await change('mark this as a false alarm', () => api('POST', `/api/memory/${encodeURIComponent(hit.id)}/dismiss`, shown))) return;
   // Whoever says that it was a false alarm does not want to be asked because of it any more.
   if (s && byMemory(s) && !await change('clear the warning', () => api('POST', sessionUrl(s.key, '/trust')))) return;
   toast('ok', 'Marked as a false alarm', 'Sessions there go on without the warning.');

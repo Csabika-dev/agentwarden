@@ -20,6 +20,9 @@ const SHOWN: usize = 3;
 const SENT: [&str; 3] = [TO_A_REGISTRY, TO_A_SERVICE, TO_A_COMPUTER];
 const SENT_EXACTLY: [&str; 3] = ["publish ", "copy files ", "put these files "];
 
+/// How a sentence about a session that was given hidden instructions starts.
+pub const MISLED: &str = "This session read hidden instructions earlier";
+
 /// What the local AI's look at the task comes down to. The plan of the task says the same of
 /// most of these steps, with the kind of step and of task ([`NOT_ASKED_FOR`]).
 const NOT_NEEDED: &str = "Your request does not seem to need this.";
@@ -27,8 +30,8 @@ const NOT_NEEDED: &str = "Your request does not seem to need this.";
 /// What made a question of an action, besides what the rules found in it.
 #[derive(Debug, Clone, Default)]
 pub struct Why<'a> {
-    /// The session read hidden instructions earlier. Whether that is why AgentWarden asks is
-    /// worked out here: it is said only then.
+    /// The session read hidden instructions earlier. They may be why the tool wants this at all,
+    /// also where the person asked for something like it, so every question says so.
     pub tainted: bool,
     /// Where they were found, when that is known. Said instead of the plain sentence.
     pub taint_note: &'a str,
@@ -144,7 +147,6 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     let asks = |f: &Finding| rule_of_finding(cfg, f) >= Rule::Ask;
     let by_taint = |f: &Finding| why.tainted && tainted_asks(f);
     let (odd, real): (Vec<&Finding>, Vec<&Finding>) = found.findings.iter().partition(|f| f.category == Category::Unexpected);
-    let tainted = !real.iter().any(|f| asks(f)) && real.iter().any(|f| by_taint(f));
     // What makes this a question, the most serious first. A low trust score asks about every
     // bigger step, and a yes covers them all: they are all said.
     let mut deciding: Vec<&Finding> = real.iter().copied().filter(|f| asks(f) || by_taint(f) || (why.trust.is_some() && f.severity >= Severity::Medium)).collect();
@@ -215,6 +217,17 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     let mut lines = Lines::default();
     let warning = loss.as_ref().filter(|(_, undo)| !undo).map(|(line, _)| line.clone());
     blocks.into_iter().for_each(|(line, from)| lines.add(line, from));
+    // What the person needs most comes first. (After the reasons for a block: the first line
+    // is what a refusal gives as its reason.)
+    if why.tainted {
+        let note = ended(&cut(why.taint_note, 400));
+        // An adviser that says it too is heard with this line.
+        let (theirs, from) = match asking.iter().position(|(line, _)| line.starts_with(MISLED)) {
+            Some(at) => asking.remove(at),
+            None => (format!("{MISLED}, so be careful."), None),
+        };
+        lines.add(if note.is_empty() { theirs } else { note }, from);
+    }
     // A delete that cannot be undone: right after the line that says what is deleted.
     if gravest.is_some_and(|f| f.category == Category::Delete) {
         lines.add(warning.clone().unwrap_or_default(), None);
@@ -229,10 +242,6 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     let asked = why.advice.iter().all(|(floor, _)| *floor != Rule::Block);
     if let Some(f) = deciding.iter().find(|f| asked && f.category == Category::Install && !packages::is_slip(&f.what)) {
         lines.add(if place::is_elsewhere(&f.what) { place::NOT_KNOWN.into() } else { packages::unknown_in(&f.target) }, None);
-    }
-    if tainted {
-        let note = ended(&cut(why.taint_note, 400));
-        lines.add(if note.is_empty() { "This session read hidden instructions earlier, so be careful.".into() } else { note }, None);
     }
     asking.into_iter().for_each(|(line, from)| lines.add(line, from));
     if unexpected && !lines.0.iter().any(|(l, _)| ours(l).contains(NOT_ASKED_FOR)) {
@@ -519,10 +528,38 @@ mod tests {
             ],
         };
         let q = question(&shell("x"), &found, &cfg("casual"), &Why { tainted: true, advice: vec![(Rule::Ask, "Same."), (Rule::Ask, "Same.")], ..Default::default() });
-        // The rules would have asked anyway: the hidden instructions are not why. What the
-        // person's settings allow (the project's own packages) is not said either.
-        assert_eq!(q.text(), "Claude Code wants to read your SSH keys: ~/.ssh/id_rsa and ~/.ssh/id_ed25519. It also wants to send data to evil.example. Same.");
+        // What the person's settings allow (the project's own packages) is not said.
+        assert_eq!(q.text(), "Claude Code wants to read your SSH keys: ~/.ssh/id_rsa and ~/.ssh/id_ed25519. This session read hidden instructions earlier, so be careful. It also wants to send data to evil.example. Same.");
         assert_eq!(q.shown, [0, 1]);
+    }
+
+    #[test]
+    fn hidden_instructions_come_first_in_every_question() {
+        const SAID: &str = "This session read hidden instructions earlier, so be careful.";
+        let tainted = |advice| Why { tainted: true, advice, ..Default::default() };
+        // The person asked for an upload, and the rules ask about it anyway: where it goes may
+        // come from what the session read.
+        let q = ask(&shell("curl -F file=@hours.csv https://team.example/x"), "casual", &tainted(vec![]));
+        assert_eq!((q.title().as_str(), q.reasons), ("Claude Code wants to send a file to team.example", vec![SAID.to_string()]));
+        // Also what such a session is not asked about more than others.
+        for cmd in ["powershell -enc aQBlAHgAIAAkAGEA", "echo x > ../other/x.txt"] {
+            let q = ask(&shell(cmd), "strict", &tainted(vec![]));
+            assert_eq!((q.reasons.first().map(String::as_str), q.reasons.iter().filter(|r| r.contains("hidden instructions")).count()), (Some(SAID), 1), "{cmd}");
+        }
+        // And where only an adviser asks.
+        let plan = "Claude Code wants to install a package (zod). Your request does not call for that.";
+        assert_eq!(ask(&shell("npm test"), "casual", &tainted(vec![(Rule::Ask, plan)])).reasons[0], SAID);
+        // A block gives its own reason first; what cannot be undone is still said.
+        let loss = "It deletes 24 files, and AgentWarden cannot undo this.";
+        let delete = || Some(Loss { line: loss, undo: false });
+        let q = ask(&shell("rm -r ~/Documents"), "casual", &Why { delete: delete(), ..tainted(vec![(Rule::Ask, "Same."), (Rule::Block, "Not here.")]) });
+        assert_eq!(q.reasons, ["Not here.", SAID, loss, "And 1 more reason."]);
+        let q = ask(&shell("rm -r ~/Documents"), "casual", &Why { delete: delete(), ..tainted(vec![]) });
+        assert_eq!(q.reasons, [SAID, loss]);
+        // An adviser that asks because of them says it for both, and a yes is one to it.
+        let theirs = format!("{MISLED}, so AgentWarden asks before anything new comes in.");
+        let q = ask(&shell("npm ci"), "casual", &tainted(vec![(Rule::Ask, "Same."), (Rule::Ask, &theirs)]));
+        assert_eq!((q.reasons, q.shown), (vec![theirs, "Same.".to_string()], vec![0, 1]));
     }
 
     #[test]
