@@ -244,8 +244,8 @@ there, so nothing tells AgentWarden. It looks by itself (`projects.rs`):
 - *How*: in the background, at most every ten seconds, while something asks for the light. It reads only those two
   files, only to find that setting, and only up to 4 MB. It follows a link only inside the project (in your home folder
   the links are your own). A larger file, and one that a link out of the project leads to, is not read: then the light
-  says that Claude Code *may* work without AgentWarden there. On Windows it stays on this computer's own disks; on Linux and macOS a network disk that
-  is mounted counts as one. A folder that does not answer for 20 seconds is left out until it does.
+  says that Claude Code *may* work without AgentWarden there. On Windows it stays on this computer's own disks; on
+  Linux and macOS a network disk that is mounted counts as one. A folder that does not answer for 20 seconds is left out until it does.
 - *What you see*: the light names the project, and "Needs your decision" has a row with the file and the line. The tool
   stays "Protected", because it is checked everywhere else, and Protect would change nothing in that project.
 - **This is on purpose** takes the project out of the light. Its name stays under the tool, and "Details and limits"

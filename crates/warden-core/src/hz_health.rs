@@ -2,7 +2,8 @@
 //!
 //! - `health.file_damaged`: one of AgentWarden's own files could not be read and was set
 //!   aside. details: file, error, kept_as, held (another program had it open, so it stayed where
-//!   it is), again (it is read again until that works); for the settings file of a sandbox (`sandbox.json`) also the sandbox's folder, and
+//!   it is), again (it is read again until that works); for the settings file of a sandbox
+//!   (`sandbox.json`) also the sandbox's folder, and
 //!   its name if the file still says it
 //! - `health.file_read`: such a file could be read after all. details: file
 //! - `health.job_gap`: a background job was away so long that older records had already
