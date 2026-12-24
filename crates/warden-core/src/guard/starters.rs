@@ -7,6 +7,7 @@ use super::shell::{options, program, Sh, SHELLS};
 
 /// Another name of the same program: `python3.12`, `pip3.11`, `nodejs`, Homebrew's `grm`.
 pub(super) fn known_as(name: &str) -> &str {
+    let name = crate::packages::unversioned(name);
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     let third = name[base.len()..].starts_with('3');
     match base {
@@ -88,6 +89,8 @@ pub(super) fn skips(p: &str, w: &[String], sh: Sh) -> Option<usize> {
         "command" if flags(args).any(|a| letter(a, &['v', 'V'])) => return None,
         "command" => ("", &[], 0),
         "exec" => ("a", &[], 0),
+        // `corepack pnpm@9 add x`. (`corepack enable` starts none.)
+        "corepack" => return args.first().is_some_and(|a| matches!(crate::packages::unversioned(a), "npm" | "npx" | "pnpm" | "pnpx" | "yarn")).then_some(1),
         "time" => ("fo", &["format", "output"], 0),
         "nice" => ("n", &["adjustment"], 0),
         "ionice" => ("cnpPu", &["class", "classdata", "pid", "pgid", "uid"], 0),

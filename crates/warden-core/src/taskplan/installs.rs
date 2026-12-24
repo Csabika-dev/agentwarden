@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::guard::{command_words, target_text, Sh, Words};
-use crate::packages::{takes_value, versioned, Named, Registry};
+use crate::packages::{installs_alone, takes_value, unversioned, versioned, Named, Registry, NPM_CLEAN};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Install {
@@ -119,10 +119,11 @@ const PNPM: Form = Form {
     values: &["-F", "--filter", "--loglevel", "--reporter"], folder: &["-C", "--dir"], ..NPM
 };
 const YARN: Form = Form {
-    locks: &["yarn.lock"], flags: &["-D", "-P", "-O", "-E", "-T", "-W", "--dev", "--peer", "--optional", "--exact", "--tilde", "--ignore-workspace-root-check", "--check-files", "--non-interactive"],
+    locks: &["yarn.lock"], flags: &["-D", "-P", "-O", "-E", "-T", "-W", "--dev", "--peer", "--optional", "--exact", "--tilde", "--ignore-workspace-root-check", "--check-files", "--non-interactive", "-A", "--all"],
     values: &[], folder: &["--cwd"], ..NPM
 };
 const BUN: Form = Form { locks: &["bun.lock", "bun.lockb"], flags: &["-d", "-D", "-E", "-p", "--dev", "--optional", "--peer", "--exact", "--no-save"], values: &[], folder: &["--cwd"], ..NPM };
+const DENO: Form = Form { list: None, locks: &[], flags: &["-D", "--dev"], values: &[], folder: &[], ..NPM };
 const COMPOSER: Form = Form { list: Some("composer.json"), locks: &["composer.lock"], beside: &["auth.json"], ..NONE };
 const PIP: Form = Form {
     registry: Some(Registry::Pypi), beside: &[".venv/pip.conf", ".venv/pip.ini", "venv/pip.conf", "venv/pip.ini", "env/pip.conf", "env/pip.ini"], flags: &["-U", "-v", "--upgrade", "--user", "--pre", "--no-deps", "--no-cache-dir", "--prefer-binary", "--no-compile", "--no-warn-script-location", "--break-system-packages", "--force-reinstall"],
@@ -197,18 +198,26 @@ pub fn read_words(ws: &[&str]) -> Install {
         }
         _ => {}
     }
+    if installs_alone(p, ws) {
+        return fetch(&YARN, ws, false);
+    }
     let Some((c, rest)) = verb(p, ws) else { return Install::Other };
     // (With `ci` and the like a name would be ignored: that is no usual line.)
     let (form, names) = match (p, c) {
         ("npm", "exec" | "x") => return tool(&rest),
         ("npm", "install" | "i" | "add") => (NPM, true),
-        ("npm", "ci") => (NPM, false),
+        ("npm", c) if NPM_CLEAN.contains(&c) => (NPM, false),
         ("pnpm", "install" | "i" | "add") => (PNPM, true),
         ("yarn", "add") => (YARN, true),
         ("yarn", "install") => (YARN, false),
         // `yarn workspace web add x`.
         ("yarn", "workspace") => match rest.split_first() {
             Some((web, rest)) if plain_value(web) && rest.first() == Some(&"add") => return fetch(&YARN, &rest[1..], true),
+            _ => return Install::Other,
+        },
+        // (What follows are parts of the project, no packages.)
+        ("yarn", "workspaces") => match rest.split_first() {
+            Some((&"focus", rest)) if rest.iter().all(|w| w.starts_with('-') || plain_value(w)) => return fetch(&YARN, &rest.iter().filter(|w| w.starts_with('-')).copied().collect::<Vec<_>>(), false),
             _ => return Install::Other,
         },
         ("bun", "install" | "i" | "add" | "a") => (BUN, true),
@@ -221,8 +230,14 @@ pub fn read_words(ws: &[&str]) -> Install {
             _ => return Install::Other,
         },
         ("poetry", "add") => (POETRY, true),
-        ("poetry", "install") => (POETRY, false),
+        ("poetry", "install" | "sync") => (POETRY, false),
         ("pdm", "add") => (PDM, true),
+        ("pdm", "install" | "sync") => (PDM, false),
+        ("pipenv", "sync") => (PIPENV, false),
+        ("deno", "add" | "install" | "i") => {
+            let names: Option<Vec<&str>> = rest.iter().map(|w| if w.starts_with('-') { Some(*w) } else { w.strip_prefix("npm:") }).collect();
+            return names.map_or(Install::Other, |names| fetch(&DENO, &names, true));
+        }
         ("pipenv", "install") => (PIPENV, true),
         ("cargo", "add") => (CARGO, true),
         _ => return Install::Other,
@@ -241,7 +256,7 @@ fn verb<'a>(p: &str, ws: &[&'a str]) -> Option<(&'a str, Vec<&'a str>)> {
 
 fn plain_program(w: &str) -> String {
     let l = w.to_lowercase();
-    l.trim_end_matches(".cmd").trim_end_matches(".exe").to_string()
+    unversioned(l.trim_end_matches(".cmd").trim_end_matches(".exe")).to_string()
 }
 
 /// `pip.exe` of `.venv/Scripts/pip.exe`: a program of a virtual environment. Whether that is one of
@@ -603,7 +618,7 @@ pub fn follow(tool: &str, line: &str, cwd: &Path) -> (Places, bool) {
             continue;
         }
         let p = first.rsplit(['/', '\\']).next().unwrap_or(first).to_lowercase();
-        let p = p.trim_end_matches(".exe").trim_end_matches(".cmd");
+        let p = unversioned(p.trim_end_matches(".exe").trim_end_matches(".cmd"));
         match p {
             "cd" | "chdir" | "pushd" | "set-location" | "push-location" | "sl" => {
                 let args: Vec<&String> = c.words[1..].iter().filter(|w| !matches!(w.to_lowercase().as_str(), "/d" | "--" | "-path" | "-literalpath")).collect();

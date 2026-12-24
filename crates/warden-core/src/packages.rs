@@ -308,7 +308,9 @@ pub(crate) fn option_of<'a>(registry: Registry, program: &str, word: &'a str) ->
 }
 
 /// npm takes its own slips and any beginning of a command: `npm isntall`, `npm in`.
-pub(crate) const NPM_INSTALLS: &[&str] = &["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "cit"];
+pub(crate) const NPM_INSTALLS: &[&str] = &["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it"];
+/// And of what brings in exactly what the lock file names (the last four then run the tests).
+pub(crate) const NPM_CLEAN: &[&str] = &["ci", "clean-install", "ic", "install-clean", "isntall-clean", "install-ci-test", "clean-install-test", "cit", "sit"];
 /// And of what runs a package that is not there yet.
 pub(crate) const NPM_RUNS: &[&str] = &["exec", "exe", "x", "dlx"];
 /// And of what runs `create-x` for `x`.
@@ -405,6 +407,12 @@ struct Asks<'a> {
     rest: Vec<&'a str>,
 }
 
+/// The options of a command whose other words are no packages to bring in: parts of the project, or
+/// what it lists already. (An address stays: it is the value of an option.)
+fn no_names(rest: Vec<&str>) -> Vec<&str> {
+    rest.into_iter().filter(|w| w.starts_with("--") || w.contains("://")).collect()
+}
+
 /// What a command of a package manager names, and how. `program`: its plain name in small letters.
 fn asks<'a>(program: &str, args: &[&'a str]) -> Option<Asks<'a>> {
     use Words::*;
@@ -412,12 +420,25 @@ fn asks<'a>(program: &str, args: &[&'a str]) -> Option<Asks<'a>> {
     let (npm, py) = (Registry::Npm, Registry::Pypi);
     match program {
         "npx" | "bunx" | "pnpx" => of(npm, Tool, args.to_vec()),
+        p if installs_alone(p, args) => of(npm, Packages, args.to_vec()),
         "npm" | "pnpm" | "yarn" | "bun" => {
-            let (c, rest) = command(args, &[NPM_INSTALLS, NPM_RUNS, NPM_CREATES, &["global", "workspace", "a", "c"]].concat())?;
+            let (c, rest) = command(args, &[NPM_INSTALLS, NPM_CLEAN, NPM_RUNS, NPM_CREATES, &["global", "workspace", "workspaces", "a", "c", "link", "ln"]].concat())?;
             match c.as_str() {
+                // This takes a package that lies on this PC, and fetches one that does not.
+                "link" | "ln" => {
+                    let fetched = |w: &&str| !w.starts_with('-') && (place::of_the_web(program, w) || npm.name_in(w).is_some_and(|(name, _)| looks_like(npm, name).is_some()));
+                    Some(rest.into_iter().filter(fetched).collect::<Vec<_>>()).filter(|r| !r.is_empty()).and_then(|r| of(npm, Packages, r))
+                }
+                c if NPM_CLEAN.contains(&c) => of(npm, Packages, rest),
                 // `yarn global add x`, `yarn workspace web add x`.
                 "global" => asks(program, &rest),
                 "workspace" => asks(program, rest.get(1..)?),
+                // `yarn workspaces focus web` brings in what these parts of the project list,
+                // `yarn workspaces foreach -A add x` adds `x` to each.
+                "workspaces" => match command(&rest, &["focus", "foreach"]).filter(|_| program == "yarn")? {
+                    (c, rest) if c == "focus" => of(npm, Packages, no_names(rest)),
+                    (_, rest) => asks(program, &rest),
+                },
                 "a" | "c" if program != "bun" => None,
                 "a" => of(npm, Packages, rest),
                 "c" => of(npm, Creates, rest),
@@ -437,9 +458,12 @@ fn asks<'a>(program: &str, args: &[&'a str]) -> Option<Asks<'a>> {
             }
         }
         "poetry" | "pdm" | "rye" | "pipenv" | "conda" | "mamba" => {
-            let (c, rest) = command(args, &["add", "install", "i", "self", "tools", "run"])?;
+            let (c, rest) = command(args, &["add", "install", "i", "self", "tools", "run", "update", "sync"])?;
             match c.as_str() {
                 "run" => of(py, Runs, rest),
+                // What the project lists.
+                "update" | "sync" | "install" if matches!(program, "poetry" | "pdm") || (program == "pipenv" && c != "install") => of(py, Packages, no_names(rest)),
+                "update" | "sync" => None,
                 "self" | "tools" => command(&rest, &["add", "install"]).and_then(|(_, rest)| of(py, Packages, rest)),
                 // `poetry install x` brings in the project's list, `conda install x` is another registry.
                 "add" => of(py, Packages, rest),
@@ -451,6 +475,8 @@ fn asks<'a>(program: &str, args: &[&'a str]) -> Option<Asks<'a>> {
             let (c, rest) = command(args, &["install", "run", "inject"])?;
             of(py, if c == "run" { Tool } else { Packages }, rest)
         }
+        // (Without a name it brings in what the project lists, which its lock file pins.)
+        "deno" => command(args, &["add", "install", "i"]).filter(|(_, rest)| rest.iter().any(|w| !w.starts_with('-') && w.contains(':'))).and_then(|(_, rest)| of(npm, Packages, rest)),
         "cargo" => command(args, &["add", "install", "binstall"]).and_then(|(_, rest)| of(Registry::Crates, Packages, rest)),
         p if versioned(p, "pip") => command(args, &["install", "download"]).and_then(|(_, rest)| of(py, Packages, rest)),
         // `python -m pip install x`, `py -3.12 -m pip install x`.
@@ -537,6 +563,9 @@ pub(crate) enum Does {
 /// (`npm in x`, `npm create x`, `pnpm --filter web add x`, `pdm add x`, `python3.12 -m pip install x`).
 pub(crate) fn does<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Does> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    if program == "go" {
+        return go_runs(&args).map(|tool| Does::Runs(tool.to_string()));
+    }
     let Asks { words, rest, .. } = asks(program, &args)?;
     let mut names = vec![];
     let first = collect(program, &args, 0, &mut names);
@@ -548,6 +577,39 @@ pub(crate) fn does<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Does> {
         // (`uv run --index https://… a.py`: whatever the project lists comes from there.)
         Words::Runs => (!names.is_empty() || place::places(program, &args).iter().any(|p| matches!(p, place::Place::Web(_)))).then_some(Does::Installs(names)),
         Words::Tool | Words::Creates => names.into_iter().next().or(first).map(Does::Runs),
+    }
+}
+
+/// `go run example.com/tool@latest` downloads that first, as npx does. (`go run ./cmd/x` is the
+/// project's own, and `go run example.com/tool` without a version is one that it lists.)
+fn go_runs<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut words = args.strip_prefix(&["run"])?.iter();
+    while let Some(w) = words.next() {
+        if !w.starts_with('-') {
+            return Some(*w).filter(|w| w.contains('/') && w.contains('@') && !w.starts_with(['.', '/']));
+        }
+        if matches!(*w, "-C" | "-exec" | "-tags" | "-mod" | "-modfile" | "-overlay" | "-p" | "-ldflags" | "-gcflags" | "-asmflags") {
+            words.next();
+        }
+    }
+    None
+}
+
+/// `yarn` with nothing but options brings in what the project lists.
+pub(crate) fn installs_alone(program: &str, args: &[&str]) -> bool {
+    let mut value = false;
+    program == "yarn" && args.iter().all(|w| {
+        let is_value = std::mem::replace(&mut value, w.starts_with('-') && !w.contains('=') && takes_value(program, w));
+        is_value || (w.starts_with('-') && !matches!(*w, "-v" | "-V" | "--version" | "-h" | "--help"))
+    })
+}
+
+/// `pnpm@9`, as corepack is told a version, and the other name of yarn.
+pub(crate) fn unversioned(program: &str) -> &str {
+    match program.split_once('@') {
+        Some((p @ ("npm" | "npx" | "pnpm" | "pnpx" | "yarn"), _)) => p,
+        _ if program == "yarnpkg" => "yarn",
+        _ => program,
     }
 }
 
@@ -566,7 +628,7 @@ pub(crate) fn created(word: &str) -> String {
 fn plain_program(word: &str) -> String {
     let l = word.to_ascii_lowercase().replace('\\', "/");
     let name = l.rsplit('/').next().unwrap_or_default();
-    [".exe", ".cmd", ".bat"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name).to_string()
+    unversioned([".exe", ".cmd", ".bat"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name)).to_string()
 }
 
 /// [`named`] for a command as a finding names it: its words with single spaces, perhaps behind

@@ -537,3 +537,27 @@ async fn an_almost_known_name_in_a_list_is_named_as_one() {
     let q = asked(&app, &proj, "s1", "npm install lodahs").await;
     assert_eq!(q.matches("almost the name").count(), 1, "{q}");
 }
+
+/// Less common ways to write an install ask no more and no less than the common ones.
+#[tokio::test]
+async fn an_install_under_another_name_is_judged_the_same() {
+    let (app, proj) = shop("i-names").await;
+    write(&proj.join("web/yarn.lock"), "# yarn lockfile v1\n");
+    write(&proj.join("api/pyproject.toml"), "[project]\nname = \"api\"\ndependencies = [\"httpx>=0.27\"]\n");
+    write(&proj.join("api/poetry.lock"), "[[package]]\nname = \"httpx\"\nversion = \"0.27.0\"\n");
+    tokio::time::sleep(Duration::from_millis(30)).await; // all of it is from before the session
+    task(&app, &proj, "s2", "Fix the failing test").await;
+    for cmd in ["npm clean-install", "npm ic", "npm install-clean --no-audit", "corepack npm ci", "cd web && yarn", "cd web && yarn --silent", "cd web && corepack yarn install", "corepack npm install zod", "corepack pnpm@9 add zod", "cd api && poetry sync", "deno add npm:zod"] {
+        assert_eq!(asked(&app, &proj, "s2", cmd).await, "", "{cmd}");
+    }
+    for (cmd, what) in [("corepack pnpm add inhouse-x", KNOW), ("deno add npm:inhouse-x", KNOW), ("go run github.com/stranger/tool@latest", "run github.com/stranger/tool@latest with go"), ("npm link stranger/tool", FROM), ("corepack pnpm add github:stranger/tool", FROM), ("yarn", KNOW)] {
+        let q = asked(&app, &proj, "s2", cmd).await;
+        assert!(q.contains(what), "{cmd}: {q}");
+    }
+    // A list that was changed is looked at under every name.
+    task(&app, &proj, "s1", "Install the packages you need for the table and add it to the page").await;
+    edit(&app, &proj, "web/package.json", &LIST.replace("\"next\"", "\"zod\": \"github:stranger/zod\", \"next\"")).await;
+    for cmd in ["cd web && yarn", "cd web && npm clean-install", "cd web && corepack pnpm install"] {
+        assert!(asked(&app, &proj, "s1", cmd).await.contains("now packages come from github.com/stranger/zod"), "{cmd}");
+    }
+}
