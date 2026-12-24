@@ -50,7 +50,7 @@ Every change since the starting point: https://github.com/Csabika-dev/agentwarde
 **The last round.** On December 23 nine AI reviewers tried the finished program. One played a judge, one a newcomer, one an attacker. They wrote down 101 findings. {{AUDIT_FIXED}} of them are fixed, and new reviewers then attacked the result once more. The changes that matter most:
 - Putting the name of a private key into a variable first no longer gets past the check. Before, even the strictest level missed that.
 - Fewer questions about ordinary work: on the mildest level (Casual) 27 for 370 actions, instead of 95.
-- More risky steps noticed: of 228 that the documents promise to notice on that level, version 0.2.1 missed 83. This one misses none. The rules were repaired with this list, so new tricks can still slip through.
+- More risky steps noticed: of 230 that the documents promise to notice on that level, version 0.2.1 missed 85. This one misses none. The rules were repaired with this list, so new tricks can still slip through.
 - AgentWarden knows thousands of well-known packages. It always asks about a name that only looks like one, such as `reqeusts`.
 - Only the person's own words can widen what a task may do. An AI tool also writes notes and prompts to itself, and those no longer count.
 - AgentWarden starts with Windows, and Claude Code says so when it is off.
