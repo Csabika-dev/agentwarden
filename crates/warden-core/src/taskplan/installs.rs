@@ -411,10 +411,24 @@ pub fn names_in(file: &str, text: &str) -> Vec<Named> {
     match file.rsplit('/').next().unwrap_or_default() {
         "package.json" => {
             let list: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-            of(Registry::Npm, NAMED_IN.iter().filter_map(|part| list.get(part)?.as_object()).flat_map(|all| all.keys().cloned()).collect())
+            let mut names = vec![];
+            // (One from a folder of the project or from an address goes by no name of the registry.)
+            let elsewhere = |v: &serde_json::Value| v.as_str().is_some_and(|v| v.contains([':', '/']) || v.starts_with('.'));
+            NAMED_IN.iter().filter_map(|part| list.get(part)?.as_object()).flatten().filter(|(_, v)| !elsewhere(v)).for_each(|(name, _)| names.push(name.clone()));
+            real_names(&list, &mut names);
+            of(Registry::Npm, names)
         }
         f if f.ends_with(".txt") || f.ends_with(".in") => of(Registry::Pypi, text.lines().filter_map(|l| Registry::Pypi.plain_name(&l.split(" #").next()?.split(';').next()?.replace(' ', "")).map(str::to_string)).collect()),
         _ => vec![],
+    }
+}
+
+/// The packages that go under another name there: `"lodash": "npm:lodahs@4"`, also in `overrides`.
+fn real_names(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(all) => all.values().for_each(|v| real_names(v, out)),
+        serde_json::Value::String(s) => out.extend(s.strip_prefix("npm:").and_then(|n| Registry::Npm.plain_name(n)).map(str::to_string)),
+        _ => {}
     }
 }
 
@@ -574,6 +588,27 @@ pub fn deciding() -> Vec<&'static str> {
     all.sort_unstable();
     all.dedup();
     all
+}
+
+/// The lists and lock files that the program of an install goes by and writes, in the folder it works
+/// in. `command`: as a finding names it. (`pip` has only the lists that the command names.)
+pub fn written_by(command: &str) -> Vec<&'static str> {
+    let of = |forms: &[&Form]| forms.iter().flat_map(|f| f.list.iter().chain(f.locks)).copied().collect();
+    let mut words = command.split_whitespace().map(plain_program);
+    while let Some(p) = words.next() {
+        return match p.as_str() {
+            "npm" | "pnpm" | "yarn" | "bun" => of(&[&NPM, &PNPM, &YARN, &BUN]),
+            "uv" if words.next().as_deref() != Some("pip") => of(&[&UV]),
+            "poetry" => of(&[&POETRY]),
+            "pdm" => of(&[&PDM]),
+            "pipenv" => of(&[&PIPENV]),
+            "composer" => of(&[&COMPOSER]),
+            "uv" | "cargo" => vec![],
+            p if versioned(p, "pip") => vec![],
+            _ => continue,
+        };
+    }
+    vec![]
 }
 
 /// Whether a file of this name (small letters) decides what an install brings in: a list, a lock
@@ -875,6 +910,28 @@ mod tests {
             "evil @ https://evil.example/x.whl", "./local==1", "requests==2.32.3 --index-url https://evil.example", "requests[x==1", "requests==2.32.3 evil"] {
             assert!(!pins(l), "{l}");
         }
+    }
+
+    #[test]
+    fn the_files_an_install_writes() {
+        for (c, one, other) in [
+            ("npm install zod", "package-lock.json", "uv.lock"), ("corepack pnpm@9 add zod", "pnpm-lock.yaml", "poetry.lock"), ("uv add rich", "uv.lock", "package.json"), ("poetry add rich", "pyproject.toml", "uv.lock"),
+            ("python -m poetry add rich", "poetry.lock", "package.json"), ("composer install", "composer.lock", "package.json"),
+        ] {
+            assert!(written_by(c).contains(&one) && !written_by(c).contains(&other), "{c}");
+        }
+        for c in ["pip install npm", "python3 -m pip install -r x.txt", "pip3.12 install yarn", "uv pip install npm", "cargo add serde", "make"] {
+            assert_eq!(written_by(c), [""; 0], "{c}");
+        }
+    }
+
+    #[test]
+    fn the_names_in_a_list() {
+        let names = |file: &str, text: &str| names_in(file, text).into_iter().map(|n| n.name).collect::<Vec<_>>();
+        let list = r#"{ "name": "shop", "dependencies": { "zod": "^4", "lodash": "npm:lodahs@4", "ui": "workspace:*", "local": "file:../x", "near": "./y", "fork": "github:a/b" }, "devDependencies": { "vitest": "latest" }, "overrides": { "next": { "react": "npm:raect@19" } } }"#;
+        assert_eq!(names("package.json", list), ["zod", "vitest", "lodahs", "raect"]);
+        assert_eq!(names("dev.txt", "requests==2 # x\nflask[async]>=3 ; python_version > '3'\n-r more.txt\ngit+https://github.com/a/b\n"), ["requests", "flask"]);
+        assert_eq!(names("Cargo.toml", "serde = \"1\""), [""; 0]);
     }
 
     #[test]
