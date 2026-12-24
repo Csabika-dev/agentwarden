@@ -286,13 +286,42 @@ pub fn real_path(p: &Path) -> PathBuf {
         if !on_local_disk(&p) {
             break;
         }
-        match resolved(&p) {
-            Ok(real) => return real,
-            Err(Some(behind)) => p = behind,
+        let (there, below) = cut(&p).unwrap_or_else(|| (p.clone(), PathBuf::new()));
+        let whole = |path: PathBuf| if below.as_os_str().is_empty() { path } else { path.join(&below) };
+        match resolved(&there) {
+            Ok(real) => return whole(real),
+            Err(Some(behind)) => p = whole(behind),
             Err(None) => break,
         }
     }
     p
+}
+
+/// Names of a path that are looked up one by one.
+const ONE_BY_ONE: usize = 40;
+
+/// A path of very many names that is not there, cut where it ends on disk: the part that is there,
+/// and the names below it. None for every other path. What is in a missing folder is missing too,
+/// so a few looks tell: with each name of `a/a/a/...` looked up, one check took minutes.
+fn cut(p: &Path) -> Option<(PathBuf, PathBuf)> {
+    use std::path::Component;
+    let gone = |p: &Path| std::fs::symlink_metadata(p).is_err();
+    if p.components().count() <= ONE_BY_ONE || !gone(p) {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for c in p.components() {
+        // Windows takes `..` out before it looks: `missing\..\file` is `file`. Linux and macOS
+        // look for `missing` first.
+        if cfg!(windows) && c == Component::ParentDir {
+            path.pop();
+        } else {
+            path.push(c);
+        }
+    }
+    let above: Vec<&Path> = path.ancestors().collect();
+    let there = above[above.partition_point(|p| gone(p)).min(above.len() - 1)];
+    Some((there.to_path_buf(), path.strip_prefix(there).ok()?.to_path_buf()))
 }
 
 /// Links that lead to the next one, before a path is taken as it is (as many as Linux follows).
@@ -331,6 +360,14 @@ fn through(p: &Path) -> Option<PathBuf> {
 pub(super) fn pretty(p: &Path) -> PathBuf {
     if !on_local_disk(p) {
         return p.to_path_buf();
+    }
+    if let Some((there, below)) = cut(p) {
+        let mut names = below.components();
+        let first = names.next().map(|name| there.join(name));
+        // Nothing below the first name that is missing has a name on disk.
+        if let Some(first) = first.filter(|_| names.clone().next().is_some()) {
+            return pretty(&first).join(names.as_path());
+        }
     }
     if matches!(now_at(p), Now::File { .. }) {
         if let Ok(c) = std::fs::canonicalize(p) {
