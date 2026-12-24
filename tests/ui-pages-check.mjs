@@ -333,6 +333,16 @@ const HEADINGS = `(() => {
   return last ? '' : 'no heading at all';
 })()`;
 
+/** A notice of the top bar that is not fully visible, or that lies under another part of the bar. */
+const PILLS = `(() => {
+  const bar = document.querySelector('.topbar').getBoundingClientRect(), stop = document.querySelector('#stopAll').getBoundingClientRect();
+  for (const p of document.querySelectorAll('#pills .pill')) {
+    const r = p.getBoundingClientRect(), under = r.right > stop.left && r.left < stop.right && r.bottom > stop.top && r.top < stop.bottom;
+    if (r.left < bar.left || r.right > bar.right || r.top < bar.top || r.bottom > bar.bottom || under || p.scrollWidth > p.clientWidth) return p.textContent;
+  }
+  return '';
+})()`;
+
 /** want: what the page must say. A list in it holds wordings of which one is enough. */
 async function look(state, page, { want = [], not = [] } = {}) {
   for (const width of [1280, 390]) for (const dark of process.argv.includes('--quick') ? [false] : [false, true]) {
@@ -363,6 +373,13 @@ async function look(state, page, { want = [], not = [] } = {}) {
         if (c !== null) check(!c, `${tag}: what the empty list says stands in the middle ${c}`);
         const tall = await js('document.documentElement.scrollHeight - innerHeight');
         check(tall === 0, `${tag}: only the page scrolls, not the window as well (${tall} px)`);
+        // In half a window the top bar gets a second line: a question that waits is never cut off.
+        for (const w of [500, 600, 830]) {
+          await view(w, false);
+          const cut = await js(PILLS);
+          check(!cut, `${tag}: the top bar shows all its notices at ${w} px ${cut}`);
+        }
+        await view(width, false);
       }
       if (width === 390) {
         // A 390 px browser window that shows a scroll bar leaves 375 px for the page.
