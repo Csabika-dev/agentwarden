@@ -3284,7 +3284,7 @@ impl Look<'_> {
         let read = |cuts: Cuts| {
             let mut vars = Vars::default();
             vars.cuts = Some(cuts);
-            let mut look = Look { pl: self.pl, cfg: self.cfg, literal: false, found: Found::default(), listed_deep: false, names: vec![], deep_names: Default::default(), seen: Default::default(), sh: None, not_worked_out: false, listed_part: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars, loops: vec![], careful: self.careful, only_runs: false, contacts: false, somewhere: false };
+            let mut look = Look { pl: self.pl, cfg: self.cfg, literal: false, found: Found::default(), listed_deep: false, names: vec![], deep_names: Default::default(), seen: Default::default(), sh: None, not_worked_out: false, listed_part: false, picked: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars, loops: vec![], careful: self.careful, only_runs: false, contacts: false, somewhere: false };
             look.command(cmd, sh);
             let mut plan = look.found.deletes;
             plan.targets.iter_mut().for_each(|t| (t.path, t.named) = (given_back(&t.path), given_back(&t.named)));
