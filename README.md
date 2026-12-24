@@ -3,7 +3,7 @@
 Your AI coding tool can delete your files, read your passwords and obey a sentence hidden in a file it opens.
 **AgentWarden checks each step the tool reports before it happens, asks you when it matters, and saves files first so you can undo.**
 
-![Claude Code wants to delete a folder outside the project. AgentWarden asks first, says it is 12 files, and saves copies](docs/images/guard-question.gif)
+![Claude Code wants to delete a folder outside the project. AgentWarden asks first and says it is 12 files. After a yes they are deleted, and Undo brings all 12 back](docs/images/guard-question.gif)
 
 - **[Watch the video](https://youtu.be/Eo_7oKUtc90)** (2 min 37 s)
 - **[Download for Windows, Linux and macOS](https://github.com/Csabika-dev/agentwarden/releases/latest)**, no administrator rights needed ([how to install](#install))
@@ -54,11 +54,12 @@ questions on: AgentWarden comes on top of them.
 - **Tests:** [![CI](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml) [![CI on macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml) ([what they prove, and what not](docs/TESTING.md#what-ci-proves-and-what-not))
 - **How it was built:** one student decided, AI agents wrote and reviewed the code. [The whole story](docs/HOW-IT-WAS-BUILT.md).
 
-| Hidden instructions found in a README | Lockdown | From before the event: a sandbox's alerts pause the agent |
+| Hidden instructions found in a README | A local AI's second opinion on a step | Lockdown |
 |---|---|---|
-| ![Red light on the Protection page after Claude Code read a README with hidden instructions](docs/images/2-red.jpg) | ![Lockdown is on: protected AI tools may only read](docs/images/3-lockdown.jpg) | ![Security alerts of a sandboxed agent that was paused](docs/images/4-analyst.jpg) |
+| ![Red light on the Protection page after Claude Code read a README with hidden instructions](docs/images/2-red.jpg) | ![AgentWarden asks before Claude Code reads an SSH key, and the local AI says it would not run this](docs/images/4-second-opinion.jpg) | ![Lockdown is on: protected AI tools may only read](docs/images/3-lockdown.jpg) |
 
-The pictures are from the video. The AI's choices are scripted there; what AgentWarden does is real.
+The pictures show the real Claude Code and a real local AI (gemma4:12b). What Claude Code's own AI model answers is scripted, and its
+own questions are switched off for the pictures. In normal use Claude Code shows AgentWarden's question itself.
 
 ## Where AI is used, and why it cannot be talked into a yes
 
