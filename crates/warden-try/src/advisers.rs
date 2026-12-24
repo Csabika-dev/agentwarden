@@ -262,11 +262,12 @@ fn judge(ask: &Ask, disk: &Disk, a: &Action, f: &Finding, writes: bool) -> Optio
     if steps.is_empty() || !at.dirs.iter().chain(&at.runs).all(|d| mine(d)) {
         return None;
     }
-    let mut new: Vec<Named> = vec![];
+    let (mut new, mut changes): (Vec<Named>, bool) = (vec![], false);
     for s in steps {
         let there = |name: &str| disk.get(&s.dir.join(name).to_string_lossy()).is_some();
         match &s.what {
-            Install::Tool(t) if there(&format!("node_modules/.bin/{t}")) && (writes || s.looks) => {}
+            Install::Tool(t) if there(&format!("node_modules/.bin/{t}")) => changes |= !writes && !s.looks,
+            Install::Package(t) if there(&format!("node_modules/.bin/{t}")) && known(Registry::Npm, t) => return Some(Judged::Own(t.clone())),
             Install::Tool(t) if writes && s.first && !changed => new.push(Named { registry: Registry::Npm, name: t.clone() }),
             Install::Package(t) if writes && s.first && !changed && !known(Registry::Npm, t) => new.push(Named { registry: Registry::Npm, name: t.clone() }),
             Install::Fetch(x) if writes && s.first && !changed && s.works_in().is_some_and(|d| mine(&d)) && (!x.names.is_empty() || x.locks.iter().any(|l| there(l))) => {
@@ -280,6 +281,7 @@ fn judge(ask: &Ask, disk: &Disk, a: &Action, f: &Finding, writes: bool) -> Optio
     Some(match new.is_empty() {
         false => Judged::Unknown(new),
         true if not_wanted => Judged::Other,
+        true if changes => Judged::Changes,
         true => Judged::Usual,
     })
 }
@@ -296,7 +298,7 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment, disk: &Disk) -> Option<Advice
     for f in &fixed.findings {
         let c = f.category;
         let known = matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c);
-        let usual = c == Category::Install && !news.as_ref().is_some_and(|n| std::ptr::eq(n.finding, f));
+        let usual = c == Category::Install && !news.as_ref().is_some_and(|n| !n.only_edits() && std::ptr::eq(n.finding, f));
         if !known && !usual && (taskplan::plannable(c) || fixed.rule == Rule::Allow) {
             outside.push(f);
         }
@@ -309,7 +311,7 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment, disk: &Disk) -> Option<Advice
     }
     .map(|what| Finding { category: Category::Upload, severity: Severity::Low, what: what.into(), target: core::target_of(a) });
     outside.extend(&pushed);
-    let edits = !plan.writes() && matches!(a.kind, ActionKind::Write { .. } | ActionKind::Shell { .. }) && core::changes_in_project(a, &ask.config, &ask.context());
+    let edits = !plan.writes() && matches!(a.kind, ActionKind::Write { .. } | ActionKind::Shell { .. }) && (news.as_ref().is_some_and(|n| n.only_edits()) || core::changes_in_project(a, &ask.config, &ask.context()));
     if outside.is_empty() && !edits {
         return None;
     }
