@@ -110,7 +110,10 @@
       buttons: [{ id: `om-${t.id}-rest`, label: 'All of these are on purpose', onclick: () => mean(t, rest, true) }] }] : [])];
   }
   /** Where a tool that is checked otherwise does not ask AgentWarden, on purpose or not: no lockdown reaches it there. */
-  const apart = () => (state.list || []).filter(t => uncheckedIn(t).length).map(t => `${said(t)} ${works(uncheckedIn(t))} without AgentWarden in ${some(uncheckedIn(t).map(placeOf))}, so lockdown does not stop it there.`);
+  const apart = () => (state.list || []).filter(t => uncheckedIn(t).length).map(t => {
+    const there = uncheckedIn(t);
+    return `${said(t)} ${works(there)} without AgentWarden in ${some(there.map(placeOf))}, so lockdown ${there.some(p => !p.unsure) ? 'does' : 'may'} not stop it there.`;
+  });
   /** The person says that a tool is meant to work without AgentWarden in these projects, or takes it back. */
   async function mean(t, projects, onPurpose) {
     const where = some(projects.map(placeOf));
