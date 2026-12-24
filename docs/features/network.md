@@ -147,7 +147,8 @@ that connects (`curl`, `wget`, `ping`, `nc`, `ssh`, `Invoke-WebRequest` and the 
 | The page | `crates/wardend/static/ui-netwatch.js` |
 
 **Sandboxes.** The proxy already records the connections and refusals of a sandbox in the audit
-log. A refused connection costs a program nothing, so it can cause thousands in a second. The first
+log. A refused connection costs a program nothing, and neither does a name that leads nowhere, so it
+can cause thousands in a second. The first
 20 are recorded one by one. Those that follow become one record every ten seconds with their number
 (`repeated`), and the list counts it as that many. If they went to different addresses, the record
 names the last one (`other_addresses`), and the list counts the others without a name. Addresses that

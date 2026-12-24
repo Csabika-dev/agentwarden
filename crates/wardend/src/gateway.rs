@@ -1693,9 +1693,13 @@ async fn handle_inner(app: AppRef, sb: Arc<Sandbox>, req: Request<Incoming>) -> 
                 // The provider calls its count an estimate that can be off by a small amount. It
                 // holds for the fallbacks too: older models, which count fewer tokens for the
                 // same text, have none. Without a count, the prompt can be as long as the models
-                // can read.
-                let longest = || runs.iter().map(|a| pricing::context_window(a.model.as_deref().unwrap_or_default())).max().unwrap_or_default();
-                est_input = counted.map_or_else(longest, |n| n.saturating_add(n / 20).saturating_add(1_000));
+                // can read. Where there is no budget nobody asked, and there is nothing to keep
+                // within: the length of the file is nearer to what an interrupted request costs.
+                est_input = match counted {
+                    Some(n) => n.saturating_add(n / 20).saturating_add(1_000),
+                    None if policy.budget_usd > 0.0 => runs.iter().map(|a| pricing::context_window(a.model.as_deref().unwrap_or_default())).max().unwrap_or_default(),
+                    None => est_input,
+                };
             } else {
                 // Some text has twice as many tokens as estimated. If a model then costs more per
                 // token, that is its price.
@@ -3185,6 +3189,11 @@ mod tests {
                 assert_eq!(line.events("api.response").len(), 1);
                 assert!(reservations().lock().unwrap().get(&line.sb.id).is_none());
             }
+            // Where there is no budget nobody asks how long a PDF is, and it is booked by its length: not
+            // as a million tokens ($4) each time that the person stops the agent.
+            let line = Line::to(0.0, hangs_up("").await).await;
+            assert_eq!(line.ask(&with_pdf(30_000)).await.0, 502);
+            assert!(line.spent() > FULL_ANSWER && line.spent() < 0.25, "${}", line.spent());
             // Nothing can have been billed where nobody was reached.
             let (_taken, nobody) = crate::testdir::nobody();
             let line = Line::to(5.0, format!("http://{nobody}")).await;
