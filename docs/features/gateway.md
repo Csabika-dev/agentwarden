@@ -233,10 +233,8 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 - **A PDF needs the provider's answer about its size, or a large budget.** If the provider never
   gives one, for example because the upload takes too long, a PDF is refused as soon as less is left
   than the longest prompt would cost ($4 with Claude Opus 5.6).
-- **Very long decimal numbers can arrive with other last digits.** This happens to about one in nine
-  numbers with 16 or 17 digits, such as `95.81463252028499`. If the AI wrote such a number into a tool
-  call and a sealed note follows in the same answer, the provider refuses to go on with that
-  conversation. A new one works.
+- **Very long numbers are rounded on their way:** whole numbers with more than 19 digits, and decimal
+  numbers with more than 17.
 - **The price table is part of AgentWarden.** It was last compared with the provider's list on
   December 23, 2026. If a price changes later, or a new model costs more than every model in the
   table, the counted cost is off until you update. The same goes for the list of models that
