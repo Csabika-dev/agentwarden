@@ -118,8 +118,10 @@ document.head.append(h('style', {}, `
 .gd-quote pre + pre { margin-top: 6px; }
 .gd-save { position: sticky; bottom: 0; display: grid; gap: 8px; padding: 10px 0; background: var(--panel); border-top: 1px solid var(--border); }
 /* A field that is reached with the keyboard comes into view above that bar, not behind it. It is said to
-   what scrolls: for a field of several lines the browser looks at the line with the cursor, not at the field. */
-:is(html, #scroll):has(.gd-save) { scroll-padding-bottom: 130px; }
+   what scrolls: for a field of several lines the browser looks at the line with the cursor, not at the field.
+   --save is the bar's height: that depends on the system's letters and on the note in it. The rest is the
+   room for the lines of the field below the first one. */
+:is(html, #scroll):has(.gd-save) { scroll-padding-bottom: calc(var(--save, 100px) + 70px); }
 .gd-rule { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
 .gd-rule small { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .gd .seg input:checked + span { text-decoration: underline; text-underline-offset: 4px; }
@@ -1226,6 +1228,9 @@ function drawAdjust(box) {
     h('div', { class: 'gd-save' }, err, note, h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: discard }, 'Discard changes'))));
   box.replaceChildren(form);
   onEdit();
+  // (0: the form is gone. The next one says its own.)
+  const bar = form.querySelector('.gd-save');
+  new ResizeObserver(() => { if (bar.offsetHeight) document.documentElement.style.setProperty('--save', `${bar.offsetHeight}px`); }).observe(bar);
 }
 
 /** `lab`: the light has no button to the pretend attacks. */
