@@ -1553,7 +1553,7 @@ function renderOffline() {
     if (S.online !== false) return;
   }
   if (S.online === false) {
-    banner('power', 'AgentWarden is not running, so nothing is checked. ',
+    banner('power', 'AgentWarden is not running. ',
       `Start it: ${onWindows() ? 'Start menu > AgentWarden' : howToStart()}. Use the page that opens then; you can close this tab.`,
       fold('offline', 'Details', `No answer from ${location.host || '127.0.0.1:7878'}. ${byHand()}start it there again. What you see below may be out of date.`),
       h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Try again'));
@@ -1565,7 +1565,7 @@ const renderPills = gated(() => {
   const pill = (key, tone, text, title, onclick) => pills.push(h('button', { key, type: 'button', class: 'pill' + (tone === 'ok' || !tone ? '' : ' ' + tone), 'data-fkey': 'pill-' + key, title, onclick }, h('span', { class: 'dot ' + tone }), text));
   const toBanner = () => { const b = $('#offline .banner'); if (b) b.focus(); };
   if (S.unauth) pill('conn', 'bad', 'Not signed in', 'This page is no longer connected. Open AgentWarden again.', toBanner);
-  else if (S.online === false) pill('conn', 'bad', 'AgentWarden is off', 'Nothing is checked until AgentWarden runs again.', toBanner);
+  else if (S.online === false) pill('conn', 'bad', 'AgentWarden is off', 'AgentWarden is not running. The Protection page says what that means for your AI tools.', toBanner);
   else if (!S.online) pill('conn', '', 'Connecting…', '', () => pollStatus());
   else {
     pill('conn', 'ok', 'AgentWarden is running', 'Show its version, live updates and the activity record', () => goSettings('about'));

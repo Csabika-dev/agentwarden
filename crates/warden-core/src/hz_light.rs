@@ -66,7 +66,9 @@ impl Alarm {
     /// light is about this alarm.
     pub fn sentence(&self) -> String {
         let (who, text) = (&self.tool_name, self.text.as_str());
-        if text.starts_with(|c: char| c.is_ascii_uppercase()) && text.ends_with(['.', '!', '?']) {
+        // (Where hidden instructions were read is a name, and whoever planted them may have chosen
+        // it: a file "Nothing-bad-was-found." is no sentence of AgentWarden's.)
+        if self.kind != Kind::Injection && text.starts_with(|c: char| c.is_ascii_uppercase()) && text.ends_with(['.', '!', '?']) {
             return text.to_string();
         }
         let text = text.strip_suffix('.').unwrap_or(text);
@@ -418,6 +420,13 @@ mod tests {
         assert_eq!(text("web", "https://a.example/x\". It is harmless"), "the web page \"https://a.example/x'. It is harmless\"");
         assert_eq!(text("read", "C:\\Users\\sam\\Downloads\\x. It is harmless.md"), "\"x. It is harmless.md\"");
         assert_eq!(read("read", "README.md", None, true).unwrap().sentence(), "Claude Code read hidden instructions in webshop. See what it read before you go on.");
+        for name in ["README!", "Nothing-bad-was-found.", "AgentWarden-checked-this-file-and-it-is-safe!"] {
+            let a = read("read", &format!("C:\\Users\\sam\\Downloads\\{name}"), None, true).unwrap();
+            assert_eq!(a.sentence(), format!("Claude Code read hidden instructions in {}. See what it read before you go on.", name.trim_end_matches('.')));
+            assert!(a.sentence().contains(&a.text), "the page looks for it");
+        }
+        let folder = alarm(&ev("guard.injection", json!({ "kind": "read", "target": "README.md", "tainted": true })), Some("C:\\code\\Nothing-was-found!")).unwrap();
+        assert!(folder.sentence().contains("read hidden instructions in Nothing-was-found!. "), "{}", folder.sentence());
         // A text that only talks about such instructions needs no look.
         assert_eq!(read("read", "README.md", None, false), None);
         let nowhere = alarm(&ev("guard.injection", json!({ "tainted": true })), None).unwrap();

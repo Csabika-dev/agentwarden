@@ -3031,7 +3031,7 @@ impl Look<'_> {
 
     pub fn command(&mut self, cmd: &str, sh: Sh) {
         self.pl.back_to_project();
-        if cmd.chars().any(|c| crate::inject::is_invisible(c) && !matches!(c as u32, 0xFE0E | 0xFE0F)) {
+        if crate::inject::hides_signs(cmd) {
             self.hit(Category::Disguised, High, "run a command that contains invisible characters", cmd);
         }
         self.commands(cmd, sh, 0);
