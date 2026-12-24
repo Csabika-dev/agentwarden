@@ -121,8 +121,9 @@ async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopb
 - **Stopping**: Quit sends Ctrl+C to the daemon's (hidden) console, so it records that it stopped and closes
   its audit log properly, and ends it after 8 seconds if it is still there (open dashboard pages can keep it
   waiting). A daemon the tray did not start (for example one started with `AgentWarden.ps1`) keeps running.
-  When Windows signs out or shuts down, the tray stops the daemon in the same way, waits less than 3 seconds
-  for it, and does not start it again. The daemon asks Windows to be ended after the tray.
+  When Windows signs out or shuts down, the tray sends Ctrl+Break instead: the daemon records its end just the
+  same, but does not wait for open pages. The tray waits less than 3 seconds for it, and does not start it
+  again. The daemon asks Windows to be ended after the tray.
 - **Icons** are drawn in code at the small-icon size of the screen; the same drawing gives `warden-tray.exe`
   its icon and the name "AgentWarden" (through `windres` at build time). The hidden window's title mirrors
   the icon and tooltip ("AgentWarden (Green): ..."), so tests can read the state back.

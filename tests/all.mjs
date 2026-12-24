@@ -168,7 +168,8 @@ class Test {
       for (const e of fs.readdirSync(binArg, { withFileTypes: true })) {
         if (!(e.isFile() ? /^(wardend|warden-[a-z-]+)(\.exe)?$|\.dll$/.test(e.name) : ['agent', 'skills'].includes(e.name))) continue;
         // FICLONE: at once and without taking space, where the disk can do that (macOS).
-        fs.cpSync(path.join(binArg, e.name), path.join(own, e.name), { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+        // With their times: a test can say then that one program is older than the others.
+        fs.cpSync(path.join(binArg, e.name), path.join(own, e.name), { recursive: true, preserveTimestamps: true, mode: fs.constants.COPYFILE_FICLONE });
       }
     }
     return own;
