@@ -691,6 +691,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         _ => String::new(),
     };
     let what = does(&q);
+    let stop = "Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide.";
     let (then, hint) = match by {
         // Nobody's "no": the copies go on being made, so a second try finds them.
         "copy_slow" => (
@@ -702,7 +703,9 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
             "Nothing was changed. Once those are answered you may try the same action once more, but do not try to reach the same result another way. If it is stopped again, tell the user what you wanted to do and why; they decide.",
             format!(" You were not asked, because {open} other questions of this session were already waiting for you."),
         ),
-        _ => ("Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide.", String::new()),
+        // The question stood on the page only, and is gone from it: the person may never have seen it.
+        "no_answer" => (stop, " You were asked on the AgentWarden page and did not answer in time.".to_string()),
+        _ => (stop, String::new()),
     };
     Outcome {
         rule: Rule::Block,
@@ -1357,6 +1360,10 @@ mod tests {
         let no = blocked(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "you");
         assert_eq!(no.for_user, "AgentWarden blocked this: it would send this project's code to a server (git push) (\"git push fork main\"). Sending files or data to a website is not part of what you asked for in this task (fixing code).");
         assert!(no.for_model.contains("in this task (fixing code). The user was asked and said no. Do not try"), "{}", no.for_model);
+        // Nobody's no: in the tool's window the person reads what became of a question they may not have seen.
+        let late = blocked(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "no_answer");
+        assert_eq!(late.for_user, format!("{} You were asked on the AgentWarden page and did not answer in time.", no.for_user));
+        assert!(late.for_model.contains("in this task (fixing code). The user was asked and did not answer in time. Do not try"), "{}", late.for_model);
     }
 
     #[test]
