@@ -4,14 +4,15 @@
 //
 // window.AW.integrations: section() makes the card "AI tools on this PC", which repaints itself;
 // protect(tools) opens the dialog that adds the check to one tool or several (entries of the
-// list); canProtect(tool) says whether that is possible.
+// list); canProtect(tool) says whether that is possible; unchecked(tool) makes the rows of "Needs
+// your decision" for the projects in which the tool works without AgentWarden.
 (() => {
   'use strict';
   const AW = window.AW;
   if (!AW) return;
   const { h, api, toast, icon, openDialog, S } = AW;
   const enc = encodeURIComponent;
-  const pathText = (AW.guard && AW.guard.pathText) || String;
+  const pathText = (AW.guard && AW.guard.pathText) || String, clean = (AW.guard && AW.guard.clean) || String;
 
   document.head.append(h('style', {}, `
 .awi-list { list-style: none; margin: 0; padding: 0; }
@@ -46,6 +47,7 @@
 .awi-more > :first-child { margin-top: 0; }
 .awi-more ul, .awi-dlg ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 19px; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
 .awi-more .row { margin-top: 12px; }
+.awi-more li .btn { margin: 4px 0; }
 .awi-dlg .awi-plain { font-size: 14px; line-height: 21px; gap: 6px; margin: 0; }
 .awi-steps p { margin: 2px 0 0; font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
 .awi-steps > :first-child { margin-top: 0; }
@@ -74,16 +76,55 @@
     not_supported: ['Not supported yet', 'st-unsupported'],
   };
 
+  // Projects whose own settings switch the tool's checks off (`unchecked`), as the service found them.
+  // (Such a project can come from anywhere, and so can its name.)
+  const placeOf = p => (name => (name.length > 40 ? `${name.slice(0, 39)}…` : name))(clean(p.name)) || 'your home folder';
+  const uncheckedIn = (t, meant) => (t.unchecked || []).filter(p => meant === undefined || p.on_purpose === meant);
+  const some = names => names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} other projects` : joined(names);
+  function exceptIn(t) {
+    const off = uncheckedIn(t, false), meant = uncheckedIn(t, true);
+    return [off.length ? `Not checked in ${some(off.map(placeOf))}: the settings there switch all checks off.` : '',
+      meant.length ? `Not checked in ${some(meant.map(placeOf))}, as you chose.` : ''].filter(Boolean).join(' ');
+  }
+  const ROWS = 3; // more projects than this share one row
+  function uncheckedRows(t) {
+    const off = uncheckedIn(t, false), few = off.length > ROWS + 1 ? off.slice(0, ROWS) : off, rest = off.slice(few.length);
+    const id = p => `${t.id}-${p.folder}`;
+    return [...few.map(p => ({ id: 'off-' + id(p), rank: 13, title: `${said(t)} works without AgentWarden in ${placeOf(p)}`,
+      text: p.line ? `The settings there switch all checks off. To have ${said(t)} checked, remove "disableAllHooks" (line ${p.line}) from this file, or set it to false:`
+        : 'This settings file is too large to read. It may switch all checks off. Settings need far less room than that:', detail: p.file,
+      buttons: [{ id: 'oc-' + id(p), label: 'Copy the path', icon: 'file', onclick: () => AW.copyPath(p.file) }, { id: 'om-' + id(p), label: 'This is on purpose', onclick: () => mean(t, [p], true) }] })),
+    ...(rest.length ? [{ id: `off-${t.id}-rest`, rank: 13, title: `${said(t)} works without AgentWarden in ${rest.length} more projects`,
+      text: `They are ${joined(rest.map(placeOf))}. “Details and limits” of ${said(t)} below lists their files.`,
+      buttons: [{ id: `om-${t.id}-rest`, label: 'All of these are on purpose', onclick: () => mean(t, rest, true) }] }] : [])];
+  }
+  /** The person says that a tool is meant to work without AgentWarden in these projects, or takes it back. */
+  async function mean(t, projects, onPurpose) {
+    const where = some(projects.map(placeOf));
+    try { await api('POST', `/api/integrations/${enc(t.id)}/on-purpose`, { folders: projects.map(p => p.folder), on_purpose: onPurpose }); }
+    catch (err) {
+      load(true);
+      toast('error', 'Couldn\'t save that', err.message, 'The list shows how things stand now.');
+      return;
+    }
+    await load(true);
+    if (AW.guard) await AW.guard.refresh();
+    if (AW.focusAfter) AW.focusAfter('#gd-h');
+    if (onPurpose) toast('ok', `No more warning about ${where}`, `${said(t)} goes on without AgentWarden there. To be warned again: “Details and limits” of ${said(t)}.`);
+    else toast('ok', `AgentWarden warns about ${where} again`);
+  }
+
   // What stands under the name: only what the badge does not say. A gap is always said here.
   function underName(t) {
     if (t.status === 'not_supported') return t.why || 'AgentWarden cannot check what this tool does.'; // `why`: Guard mode does not work on this system
     if (t.status === 'needs_attention') {
+      if (t.gap) return t.gap;
       // The service says what is in effect: a check that still runs keeps its level.
       return t.level === 'full' || t.level === 'partial'
         ? 'AgentWarden still checks this tool, but its settings are out of date.'
         : 'Protection was set up, but it is not working right now.';
     }
-    if (t.status === 'protected') return t.level === 'full' ? '' : 'This tool leaves some gaps. They are listed under “Details and limits”.';
+    if (t.status === 'protected') return [exceptIn(t), t.level === 'full' ? '' : 'This tool leaves some gaps. They are listed under “Details and limits”.'].filter(Boolean).join(' ');
     if (t.too_old) return t.too_old; // Protect would refuse this version: said before the click
     return t.level === 'advice' ? 'Only the safety skill is installed: advice the AI reads, not a check.' : t.why || '';
   }
@@ -109,8 +150,9 @@
     return state.loading;
   }
   // A tool whose check went missing can look as if it was not installed (its settings
-  // file is gone); it can still be protected again.
-  const canProtect = t => t.can_protect !== false && ((t.installed && t.status === 'off') || t.status === 'needs_attention');
+  // file is gone); it can still be protected again. Not while its own settings keep the check
+  // from running (`gap`): writing the same entries again would change nothing.
+  const canProtect = t => t.can_protect !== false && ((t.installed && t.status === 'off') || (t.status === 'needs_attention' && !t.gap));
   const hasHooks = t => t.status === 'protected' || t.status === 'needs_attention';
   /** What a newer check would bring, in the service's words. An offer: the one that is there still does its work. */
   const newer = t => (t.status === 'protected' && t.update) || '';
@@ -183,6 +225,9 @@
         tried && t.status !== 'not_supported' ? h('p', {}, tried) : null,
         t.skill ? h('p', {}, 'The safety skill is installed: advice for the AI on working safely. It is not a check.') : null,
         hasHooks(t) && AW.trust ? h('p', {}, AW.trust.badge('tool', t.id)) : null,
+        (t.unchecked || []).length ? [h('h3', {}, 'Projects without AgentWarden'), h('p', {}, 'The settings there switch all checks off.'), h('ul', {}, t.unchecked.map(p => h('li', { key: p.folder },
+          h('span', { class: 'awi-path' }, pathText(p.file)), p.line ? ` (line ${p.line})` : ' (too large to read)', p.on_purpose ? '. You said this is on purpose. ' : '. ',
+          h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': `awi-off-${t.id}-${p.folder}`, 'aria-label': `${p.on_purpose ? 'Warn me again' : 'This is on purpose'}: ${placeOf(p)}`, onclick: () => mean(t, [p], !p.on_purpose) }, p.on_purpose ? 'Warn me again' : 'This is on purpose'))))] : null,
         checks.length ? [h('h3', {}, 'What AgentWarden found'), h('ul', {}, checks.map(c => h('li', {}, c)))] : null,
         (t.limits || []).length ? [h('h3', {}, 'What AgentWarden cannot do here'), h('ul', {}, t.limits.map(l => h('li', {}, l)))] : null,
         (t.files || []).length ? [h('h3', {}, 'Files AgentWarden writes for this tool'), h('ul', {}, t.files.map(f => h('li', { class: 'awi-path' }, pathText(f))))] : null,
@@ -378,7 +423,7 @@
     return el;
   }
 
-  AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list, canProtect, protect: tools => changeDialog(tools, false) };
+  AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list, canProtect, protect: tools => changeDialog(tools, false), unchecked: uncheckedRows };
   // The Protection page may have been drawn already, with a plain list in this place.
   if (S.view === 'protection') AW.updateMounted();
 

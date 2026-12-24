@@ -9,6 +9,10 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   trust, use a sandbox.
 - **While AgentWarden is not running, tools go on unchecked.** For Claude Code you can choose to have risky steps blocked then; for
   the other tools you cannot.
+- **A project can make Claude Code work without AgentWarden.** Its settings can switch all hooks off, and AgentWarden cannot prevent
+  that. The light turns yellow and names the project. After a first start in a new folder it does so only when Claude Code has begun
+  to write that session down, so the first steps may be over by then. Start options such as `--bare` and an organization's settings can
+  do the same, and AgentWarden does not see them ([integrations.md](features/integrations.md#limits-honest)).
 - **Not every AI tool was tried with the real program** ([which ones were](TESTING.md#tested-with-a-stand-in)). The connections of the
   others come from their documentation and may be wrong in details. What each tool leaves open is in
   [integrations.md](features/integrations.md#limits-honest).

@@ -108,7 +108,9 @@ for you, when nobody answered one in time, when actions went unchecked, when
 something keeps Guard mode from working as you set it (your settings could not
 be read, the hook program could not be set up or a file it needs was missing,
 copies of changed files could not be kept, the activity record cannot be
-written), when Guard mode is paused, or when a protected tool needs attention;
+written), when Guard mode is paused, when a protected tool needs attention, or when
+Claude Code works without AgentWarden in one of your projects
+([why, and what to do](integrations.md#claude-code-without-agentwarden));
 **green** otherwise.
 
 The sentence next to it says which tool and what: "Claude Code was stopped: it
@@ -325,7 +327,8 @@ that may have changed files has finished: a reason to fetch the sessions again, 
 with the service. `alarm` is what the light calls out, or null: `{kind: "blocked"|"injection"|"unanswered",
 tool_name, text, session, more}`; `text` ends "it wanted to ..." or "hidden instructions in ...", or is a whole
 sentence; `session` is empty for what the hook program stopped while AgentWarden was off; `more` counts the others.
-`copies` is `{bytes, limit_bytes}` of all sessions together), `GET`/`PUT
+`copies` is `{bytes, limit_bytes}` of all sessions together. `todo` is what to do when the light is about a settings
+file, or null; `light_reason` ends with it), `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,
@@ -379,7 +382,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
 - **Guard mode can be switched off by anything that runs as you.** The tool asks
   voluntarily. A program started by the tool (a script, a build step, a package's
   install script) is not checked, and neither is a tool whose hooks are turned
-  off or that does not support them. AgentWarden blocks direct attempts on its
+  off or that does not support them. A project's own settings can do that to Claude Code: AgentWarden
+  says so once it knows the project, but cannot prevent it. AgentWarden blocks direct attempts on its
   own files and hooks, but this is not a guarantee.
 - **Commands are read, not run.** The check understands common command forms. A
   command built at run time (from a file, another program's output, a variable
