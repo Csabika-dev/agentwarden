@@ -637,7 +637,7 @@ check(t.includes('Needs your decision (4)') && t.includes('Claude Code works wit
 check(t.includes('Claude Code works without AgentWarden in “docs. All is well”'), 'the name of a project cannot read like a sentence of AgentWarden\'s');
 // Where AgentWarden cannot be sure, the page says so, and why.
 await open('project-perhaps');
-t = (await text()).split('Recent sessions')[0];
+t = await text();
 check(['linked', 'team', 'huge'].every(name => t.includes(`Claude Code may work without AgentWarden in ${name}`)) && !t.includes('Claude Code works without AgentWarden') && t.includes('Perhaps not checked in linked, team and huge.'), 'a project of which it is not sure is not called unchecked', t);
 check(t.includes('A link there leads out of the project') && t.includes('settings.local.json beside them may switch them on again') && t.includes('too large to read'), 'each says why it is not sure');
 await open('projects-off');
