@@ -81,8 +81,9 @@ const bin = path.resolve(binArg);
 const WARDEND = path.join(bin, exe('wardend'));
 const GUARD = path.join(bin, exe('warden-guard'));
 const CLAUDE = process.env.CLAUDE_EXE || path.join(os.homedir(), '.local', 'bin', exe('claude'));
-// (By its real path: on macOS the temp folder is behind a link, and AgentWarden names files as they are.)
-const scratch = path.resolve(scratchArg || path.join(win ? os.tmpdir() : fs.realpathSync(os.tmpdir()), `aw-guard-e2e-${process.pid}`));
+// (By its real path: on macOS the temp folder is behind a link, and AgentWarden names files as they are. On Windows it
+// can have a short name in it, such as `RUNNER~1`, and Claude Code does not edit a file there without asking.)
+const scratch = path.resolve(scratchArg || path.join(fs.realpathSync.native(os.tmpdir()), `aw-guard-e2e-${process.pid}`));
 // The scratch folder is wiped below: it must be a folder of its own under the temp folder.
 if (!inTemp(scratch)) {
   console.error(`the scratch folder must be inside ${os.tmpdir()}`);
