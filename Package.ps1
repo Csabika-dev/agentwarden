@@ -5,12 +5,13 @@
 #
 # Usage:  powershell -ExecutionPolicy Bypass -File .\Package.ps1
 #   -Out DIR       where the two files go (default: %TEMP%\aw-release)
+#   -Mingw DIR     the folder with gcc.exe (default: where winget installs WinLibs)
 #   -AllowDirty    package a folder with changes that are not committed (for trying things out)
 #   -Incremental   keep the last build and build only what changed (for trying things out)
 #
 # This is not the signed update that installed copies fetch by themselves: that one is made by
 # Release.ps1 and needs the publisher key. See docs/features/updates.md.
-param([string]$Out, [switch]$AllowDirty, [switch]$Incremental)
+param([string]$Out, [string]$Mingw, [switch]$AllowDirty, [switch]$Incremental)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $root = $PSScriptRoot
@@ -46,8 +47,8 @@ if (($Out + '\').StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase))
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 $cargo = Join-Path $cargoHome 'bin\cargo.exe'
 if (-not (Test-Path -LiteralPath $cargo)) { throw 'Rust is not installed. Install it with: winget install Rustlang.Rustup' }
-$mingw = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter 'BrechtSanders.WinLibs*' -ErrorAction SilentlyContinue |
-    ForEach-Object { Join-Path $_.FullName 'mingw64\bin' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $Mingw) { $Mingw = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter 'BrechtSanders.WinLibs*' -ErrorAction SilentlyContinue |
+    ForEach-Object { Join-Path $_.FullName 'mingw64\bin' } | Where-Object { Test-Path $_ } | Select-Object -First 1 }
 if (-not $mingw) { throw 'MinGW-w64 is needed to build. Install it with: winget install BrechtSanders.WinLibs.POSIX.UCRT' }
 $env:Path = "$(Split-Path $cargo);$mingw;$env:Path"
 $triple = 'x86_64-pc-windows-gnu'
