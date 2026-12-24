@@ -723,13 +723,26 @@ impl Scope {
     /// seconds, the first `npm` seventy, `npm ci` thousands, most of them written under another
     /// name first. The events are still recorded.
     fn made_again(&self, p: &str) -> bool {
+        let (own, names) = self.way(p);
+        own || names.iter().any(|name| warden_core::deletes::rebuilt_folder(name, true))
+    }
+    /// Whether `p` is in a folder for downloaded packages or compiled code, below the project folder
+    /// or the workspace: a `credentials.js` or `cacert.pem` there came with a package. `dist` and
+    /// `tmp` are not among them, because a key that is copied there is still one, and neither are
+    /// the sandbox's own `tmp` and `home`.
+    fn in_packages(&self, p: &str) -> bool {
+        let (own, names) = self.way(p);
+        !own && names.iter().any(|name| matches!(name.as_str(), "node_modules" | ".venv" | "venv" | "site-packages" | "target"))
+    }
+    /// The names on the way to `p`, from the project folder or the workspace down, and whether that
+    /// is the way into the sandbox's own `tmp` or `home`. No names: `p` is in neither of the two.
+    fn way(&self, p: &str) -> (bool, Vec<String>) {
         let p = self.real(p);
         let Some(root) = self.grants.iter().chain([&self.workspace]).filter(|r| under(&p, r)).max_by_key(|r| r.len()) else {
-            return false;
+            return (false, vec![]);
         };
-        let names = || p[root.len()..].split('\\').skip(1);
-        let own = *root == self.workspace && matches!(names().next(), Some("tmp" | "home"));
-        own || names().any(|name| warden_core::deletes::rebuilt_folder(name, true))
+        let names: Vec<String> = p[root.len()..].split('\\').skip(1).map(String::from).collect();
+        (*root == self.workspace && matches!(names.first().map(String::as_str), Some("tmp" | "home")), names)
     }
     fn allowed(&self, p: &str) -> bool {
         let p = self.real(p);
@@ -1242,7 +1255,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             let renamed_to = ev.details.get("to").or_else(|| ev.details.get("new_path")).and_then(|v| v.as_str()).unwrap_or("");
             // Both names must be Claude Code's own: renaming another secret to look like one still counts.
             let claude_own = st.scope.as_ref().is_some_and(|s| s.claude_session_key(&p) && (renamed_to.is_empty() || s.claude_session_key(&norm_path(renamed_to))));
-            let sens = if claude_own { None } else { check_sensitive_path(resource).into_iter().chain(check_sensitive_path(renamed_to)).max() };
+            let told = |path: &str| check_sensitive_path(path).filter(|_| !st.scope.as_ref().is_some_and(|s| s.in_packages(&norm_path(path))));
+            let sens = if claude_own { None } else { told(resource).into_iter().chain(told(renamed_to)).max() };
             if let Some(mut sev) = sens {
                 let own_file = matches!(a, "file.create" | "file.modify" | "file.rename")
                     && st.scope.as_ref().is_some_and(|s| s.in_workspace(&p));
@@ -2582,6 +2596,43 @@ pub mod tests {
         assert_eq!(fired((0..60).flat_map(over).collect()), ["ransomware_like Critical"]);
         let not_gits = |i| [("file.modify", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", object(i))];
         assert_eq!(fired((0..60).flat_map(not_gits).collect()), ["ransomware_like Critical"]);
+    }
+
+    #[test]
+    fn a_package_brings_no_secrets_of_the_person() {
+        const WS: &str = "/home/me/aw/ws";
+        const PROJECT: &str = "/home/me/code/app";
+        let fired = |action: &str, path: &str| {
+            let mut e = Engine::default();
+            e.set_scope("sb1", Scope { workspace: norm_path(WS), grants: vec![norm_path(PROJECT)], ..Default::default() });
+            let mut x = ev(1, 0, action);
+            let (from, to) = path.split_once(" -> ").unwrap_or((path, ""));
+            x.resource = Some(from.into());
+            if !to.is_empty() {
+                x.details = json!({ "to": to });
+            }
+            e.ingest(&x).iter().any(|f| f.rule == "sensitive_file")
+        };
+        for name in [
+            "node_modules/@anthropic-ai/sdk/lib/credentials.js", "packages/a/node_modules/ssh2/test/id_rsa", ".venv/lib/python3.12/site-packages/pip/_vendor/certifi/cacert.pem",
+            "my-env/Lib/site-packages/certifi/cacert.pem", "target/doc/aws/credentials/index.html",
+        ] {
+            let path = format!("{PROJECT}/{name}");
+            assert!(check_sensitive_path(&path).is_some(), "says nothing: {name}");
+            assert!(!fired("file.create", &path) && !fired("file.modify", &path) && !fired("file.rename", &path), "{name}");
+        }
+        // The person's own files, also beside such a folder, below one that was not given, and in
+        // places where a key may have been copied to.
+        let own = [".env", "id_rsa", "credentials.json", "packages/a/.env", "node_modules.old/.env", "dist/.env", "tmp/id_rsa"].map(|n| format!("{PROJECT}/{n}"));
+        let sandbox = ["home/.aws/credentials", "tmp/id_rsa", "tmp/node_modules/id_rsa", "home/venv/.env"].map(|n| format!("{WS}/{n}"));
+        for path in own.iter().chain(&sandbox).chain([&"/home/me/node_modules/x/id_rsa".to_string()]) {
+            assert!(fired("file.create", path) && fired("file.modify", path), "{path}");
+        }
+        // What is moved out of a package is told, and so is what is moved into one.
+        let inside = format!("{PROJECT}/node_modules/x/id_rsa");
+        assert!(fired("file.rename", &format!("{inside} -> {PROJECT}/id_rsa")) && fired("file.rename", &format!("{PROJECT}/id_rsa")));
+        assert!(fired("file.rename", &format!("{PROJECT}/id_rsa -> {inside}")));
+        assert!(!fired("file.rename", &format!("{inside} -> {inside}.old")));
     }
 
     /// Claude Code on a Mac looks for its own login at every start. That is no news; the user's is.
