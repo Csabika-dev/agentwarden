@@ -228,13 +228,15 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   becomes `\ufffd`), bytes that are no UTF-8, a byte order mark, and parts nested
   deeper than 64 levels (they are passed on as text). It finds the
   daemon through `warden-guard.json` next to itself, which the daemon writes at
-  every start (data folder, port, process id, AgentWarden's own files). The
-  daemon looks every two seconds whether both files are there and puts them back
-  if something removed them (`guard.config` problem `hook_file` with `repaired`).
+  every start (data folder, port, process id, on Linux and macOS which start of
+  which computer, AgentWarden's own files). The daemon looks every two seconds
+  whether both files are there and puts them back if something removed them
+  (`guard.config` problem `hook_file` with `repaired`).
 - **What counts as "not running".** That nobody takes the connection does not:
   any program can open so many of them that the system turns the next ones away.
   AgentWarden is off when it wrote so into `warden-guard.json` as it ended, or
-  when the process named there is gone or is another program's. While it may still
+  when the process named there is gone, is another program's or, on Linux and
+  macOS, ran on another computer that shares your home folder. While it may still
   be your `wardend`, the hook program tries again until its five seconds are up,
   and then it is "did not answer".
 - **Nobody else is told anything.** Once AgentWarden has ended, any program can

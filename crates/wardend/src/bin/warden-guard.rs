@@ -272,6 +272,8 @@ struct Daemon {
     /// Which processes the daemon can see (see `here::process_view`).
     #[cfg_attr(windows, allow(dead_code))]
     sees: Option<String>,
+    /// Which start of which computer the daemon belongs to (see `here::boot`).
+    boot: Option<String>,
     /// The person's home folder, as the daemon knows it.
     home: Option<PathBuf>,
     /// AgentWarden's own files and the hook files it manages.
@@ -282,7 +284,7 @@ impl Daemon {
     fn find() -> Option<Self> {
         if let (Some(data), Some(port)) = (test_var("WARDEN_GUARD_DATA"), test_var("WARDEN_GUARD_PORT").and_then(|p| p.to_str()?.parse().ok())) {
             let data = PathBuf::from(data);
-            return Some(Self { own: vec![data.clone()], data, port, pid: None, ended: false, sees: None, home: None });
+            return Some(Self { own: vec![data.clone()], data, port, pid: None, ended: false, sees: None, boot: None, home: None });
         }
         let exe = here::own_program().ok()?;
         let v: Value = serde_json::from_slice(&std::fs::read(exe.with_file_name(here::HOOK_FILE)).ok()?).ok()?;
@@ -293,13 +295,22 @@ impl Daemon {
         own.extend(exe.parent().map(PathBuf::from));
         let pid = v.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
         let ended = v.get("ended") == Some(&json!(true));
-        Some(Self { data, port: u16::try_from(v.get("port")?.as_u64()?).ok()?, pid, ended, sees: text("sees"), home: text("home").map(PathBuf::from), own })
+        Some(Self { data, port: u16::try_from(v.get("port")?.as_u64()?).ok()?, pid, ended, sees: text("sees"), boot: text("boot"), home: text("home").map(PathBuf::from), own })
     }
 
     /// False only when the daemon has surely ended: then there is no need to
     /// wait for a connection that nobody takes. (True proves nothing, see `hello`.)
     fn may_be_running(&self) -> bool {
-        !self.ended && self.may_have_its_process()
+        !self.ended && !self.is_elsewhere(here::boot()) && self.may_have_its_process()
+    }
+
+    /// Whether the daemon belongs to another computer that shares this home folder, or ran before
+    /// this one was started last. Nobody is asked here then: whoever has its port on this computer
+    /// could get the right proof from the daemon itself, on the other one, and pass it on. (Where
+    /// other processes are seen than where the daemon is, this says nothing: a container can have
+    /// a text of its own for it.)
+    fn is_elsewhere(&self, here: Option<String>) -> bool {
+        self.sees == here::process_view() && self.boot.is_some() && here.is_some() && self.boot != here
     }
 
     /// False only when the daemon's process is surely gone.
@@ -903,7 +914,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(&data).unwrap();
         // Nobody listens on this port: the daemon is off.
-        Daemon { own: vec![data.clone()], data, port: 9, pid: None, ended: false, sees: None, home: None }
+        Daemon { own: vec![data.clone()], data, port: 9, pid: None, ended: false, sees: None, boot: None, home: None }
     }
 
     fn pre(tool: &str, input: Value) -> Vec<u8> {
@@ -1400,7 +1411,7 @@ mod system_tests {
         let data = std::env::temp_dir().join(format!("aw-guard-sys-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(&data).unwrap();
-        Daemon { own: vec![data.clone()], data, port: 9, pid: None, ended: false, sees: here::process_view(), home: None }
+        Daemon { own: vec![data.clone()], data, port: 9, pid: None, ended: false, sees: here::process_view(), boot: None, home: None }
     }
 
     #[test]
@@ -1426,6 +1437,23 @@ mod system_tests {
                 assert!(d.may_be_running(), "{odd}");
             }
         }
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    /// Computers can share a home folder, and with it the small file that the daemon of one of them wrote.
+    #[test]
+    fn a_daemon_of_another_computer_is_not_the_one_of_this() {
+        let mut d = daemon("computers");
+        let here = |boot: &str| Some(boot.to_string());
+        assert!(!d.is_elsewhere(here("b")), "an older daemon does not say it");
+        d.boot = here("a");
+        assert!(d.is_elsewhere(here("b")));
+        assert!(!d.is_elsewhere(here("a")) && !d.is_elsewhere(None));
+        d.sees = Some("pid:[1]".into());
+        assert!(!d.is_elsewhere(here("b")), "a container can have its own");
+        // This system says it, and says the same each time.
+        assert!(here::boot().is_some() || cfg!(windows));
+        assert_eq!(here::boot(), here::boot());
         let _ = std::fs::remove_dir_all(&d.data);
     }
 

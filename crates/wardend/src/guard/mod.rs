@@ -174,8 +174,8 @@ fn in_order(exe: &Path) -> Result<(), NotUsable> {
 
 /// What the hook program needs to find this daemon, and to decide the same way when the
 /// daemon is not running: the data folder (token and settings), the port, this process
-/// (so it need not wait for a daemon that is gone), the person's home folder (a project can
-/// give the tool's programs another one) and the files AgentWarden protects.
+/// (so it need not wait for a daemon that is gone) and the computer it is on, the person's home
+/// folder (a project can give the tool's programs another one) and the files AgentWarden protects.
 fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
     let ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
     if ended.iter().any(|d| d == data) {
@@ -184,7 +184,7 @@ fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
     // Names that are not text are compared as `to_string_lossy` writes them, there as here.
     let text = |p: &Path| p.to_string_lossy().into_owned();
     let own: Vec<String> = own_paths(data).iter().map(|p| text(p)).collect();
-    let body = json!({ "data": text(data), "port": port, "pid": std::process::id(), "sees": here::process_view(), "home": text(&home()), "own": own });
+    let body = json!({ "data": text(data), "port": port, "pid": std::process::id(), "sees": here::process_view(), "boot": here::boot(), "home": text(&home()), "own": own });
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
 }
 
