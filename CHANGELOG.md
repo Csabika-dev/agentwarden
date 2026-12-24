@@ -161,6 +161,8 @@ What is new in each version, in plain words. The full list of commits is on
   `node_modules` and `target`.
 - Files that come with a package are no longer reported as your secrets, for example `credentials.js` in `node_modules` or
   `cacert.pem` in a virtual environment. Your own files with such names still are.
+- **PowerShell in a sandbox** finds its own commands on computers with large extra modules too (Azure's, for example). There, every command
+  of Claude Code took up to 38 seconds and then failed.
 - Everyday work with many files no longer looks like ransomware or a mass deletion to the alert watcher: `git add`,
   `checkout`, `stash`, `pull` and `gc`, `git clone` on Windows, `pip install` in a virtual environment that is not called
   `venv` or `.venv`, and `make` on a Mac. Before, they paused the agent.

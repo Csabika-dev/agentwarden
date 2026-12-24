@@ -372,6 +372,17 @@ const ISOLATION_LABEL: &str = "macos:seatbelt";
 #[cfg(all(not(windows), not(target_os = "macos")))]
 const ISOLATION_LABEL: &str = "linux:namespaces+seccomp";
 
+/// Where Windows PowerShell looks for its commands in a sandbox: in its own folder first, then in
+/// the one for all other modules. Without this it takes the computer's list, and other programs put
+/// theirs there: Azure's are dozens of large ones. What PowerShell knows about them from earlier is
+/// closed to a sandbox, so it read them all again for every command, for 16 to 38 seconds, and in
+/// the end did not even find `Write-Output`.
+#[cfg(windows)]
+pub fn powershell_modules(sysroot: &str) -> (String, String) {
+    let programs = std::env::var("ProgramFiles").unwrap_or_else(|_| format!(r"{}\Program Files", sysroot.chars().take(2).collect::<String>()));
+    ("PSModulePath".into(), format!(r"{sysroot}\System32\WindowsPowerShell\v1.0\Modules;{programs}\WindowsPowerShell\Modules"))
+}
+
 /// The operating system's part of the agent's environment, and the Node.js to use.
 #[cfg(windows)]
 fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Option<PathBuf>) {
@@ -388,6 +399,7 @@ fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Optio
         ("ComSpec".into(), format!(r"{sysroot}\System32\cmd.exe")),
         ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC;.PS1".into()),
         ("PATH".into(), path.join(";")),
+        powershell_modules(&sysroot),
         ("USERPROFILE".into(), home.display().to_string()),
         ("HOME".into(), home.display().to_string()),
         ("TEMP".into(), ws.join("tmp").display().to_string()),
@@ -1513,6 +1525,16 @@ mod tests {
         assert_eq!(proxy_url("aw-sbx-0123456789abcdef0123", 8123), "http://warden:aw-sbx-0123456789abcdef0123@127.0.0.1:8123");
         // anything outside the unreserved set is percent-encoded
         assert_eq!(proxy_url("a b@c:d", 1), "http://warden:a%20b%40c%3Ad@127.0.0.1:1");
+    }
+
+    /// Both folders have to be named: when one is missing, PowerShell adds the computer's list.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_looks_in_its_own_folder_first() {
+        let (name, value) = powershell_modules(r"C:\Windows");
+        let folders: Vec<&str> = value.split(';').collect();
+        assert_eq!((name.as_str(), folders.len(), folders[0]), ("PSModulePath", 2, r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules"));
+        assert!(folders[1].ends_with(r"Program Files\WindowsPowerShell\Modules"), "{value}");
     }
 
     #[test]
