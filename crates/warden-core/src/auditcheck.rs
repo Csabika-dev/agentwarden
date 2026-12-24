@@ -24,7 +24,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Local, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, SubsecRound, TimeZone, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -265,6 +265,12 @@ pub struct Input<'a> {
 
 /// Allowed between a record's own time and the time of its fingerprint.
 const SLACK: Duration = Duration::seconds(2);
+
+/// The time of a fingerprint as the record would have written it: with milliseconds, the rest cut
+/// off. Compared as it is, it would seem to be later than an entry of the same millisecond.
+fn as_recorded(t: DateTime<Utc>) -> DateTime<Utc> {
+    t.trunc_subsecs(3)
+}
 
 fn local(t: DateTime<Utc>) -> DateTime<Local> {
     t.with_timezone(&Local)
@@ -611,9 +617,9 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     // Where the record ended when a later start opened it, if that was before this fingerprint's
     // place: no more than that is left of what there was. Only that tells two seconds apart.
     let ended = |a: &Anchor| {
-        let noticed = own.iter().filter_map(|o| Some((o.at?, o.end.0)));
-        let began = good.iter().filter(|s| s.why == Why::Start).map(|s| (s.time, s.seq));
-        noticed.chain(began).filter(|(t, end)| *t >= a.time && *end < a.seq).map(|(_, end)| end).min()
+        let noticed = own.iter().filter(|o| o.at.is_some_and(|t| t >= as_recorded(a.time))).map(|o| o.end.0);
+        let began = good.iter().filter(|s| s.why == Why::Start && s.time >= a.time).map(|s| s.seq);
+        noticed.chain(began).filter(|end| *end < a.seq).min()
     };
     // Its place now holds a record written after the fingerprint: the old one is gone.
     let written_later = |a: &Anchor| ended(a).is_some() || time_at.get(&a.seq).copied().flatten().is_some_and(|x| x > a.time + SLACK);
@@ -786,7 +792,7 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     let last = |o: &Own, why: Why| good.iter().any(|a| a.why == why && a.seq == o.end.0 && a.hash == o.end.1);
     let mut open: Vec<&Own> = vec![];
     for o in &own {
-        match answers.get(&o.key).filter(|a| a.proof.is_some() || oldest.is_none_or(|t| a.at.is_some_and(|x| x < t))) {
+        match answers.get(&o.key).filter(|a| a.proof.is_some() || oldest.is_none_or(|t| a.at.is_some_and(|x| x < as_recorded(t)))) {
             Some(a) if a.person => v.past.push(Past { kind: o.kind(), sentence: o.sentence(&when), known: rfc(a.proof.or(a.at).unwrap_or(i.now)) }),
             Some(_) => {}
             // The run before ended in order with exactly this record, and none began after it.
