@@ -3251,12 +3251,19 @@ impl Look<'_> {
         let mut listed: Vec<String> = vec![];
         let (mut listed_deep, mut listed_part) = (false, false);
         let mut listed_worth = listed::Worth::default();
+        // PowerShell's `... | where { ... } | ri`: what goes on behind the block is what came in
+        // front of it, and not what the last command in the block prints.
+        let mut around: Option<(Vec<String>, Vec<String>, bool, listed::Worth)> = None;
         let mut kills = false;
         let line = Line::new(&lower);
         // The text a command gets with `<<EOF` or `<<<`.
         let mut docs: HashMap<usize, Vec<&str>> = HashMap::new();
         sp.docs.iter().for_each(|(owner, text)| docs.entry(*owner).or_default().push(text));
         for (n, seg) in sp.segs.iter().enumerate() {
+            if let Some((names, lists, deep, worth)) = around.take_if(|_| !seg.inside).filter(|_| piped_in && sp.segs[n - 1].inside) {
+                self.names = names;
+                (listed, listed_deep, listed_part, listed_worth) = (lists, deep, true, worth);
+            }
             let given = docs.get(&n).map(Vec::as_slice).unwrap_or_default();
             self.seen.next(seg, sh, given, put_together, piped_in.then(|| listed_worth.clone()));
             if sh == Sh::Ps && seg.arg && n > 0 {
@@ -3388,6 +3395,9 @@ impl Look<'_> {
             decoded |= flow.decodes;
             if flow.text.is_some() {
                 text = flow.text;
+            }
+            if sh == Sh::Ps && piped_in && !seg.piped && !seg.inside && matches!(prog.as_str(), "where" | "where-object" | "?" | "sort" | "sort-object") {
+                around = Some((self.names.clone(), flow.lists.clone(), flow.lists_deep, flow.worth.clone()));
             }
             piped_in = seg.piped;
             listed = flow.lists;
@@ -4430,8 +4440,9 @@ impl Look<'_> {
             let as_they_are = listed::hands_on(p, &args, sh, !worth.away);
             worth.loose |= !as_they_are;
             flow.worth.join(&worth);
-            // These hand on the names as they are, but not all of them.
-            if as_they_are && !matches!(p, "foreach-object" | "%" | "foreach" | "get-item" | "gi" | "resolve-path") {
+            // These hand on what comes, but not all of it. (Where it does not arrive as it is, the
+            // files it was made of are saved all the same.)
+            if matches!(p, "head" | "tail" | "sort" | "uniq" | "grep" | "egrep" | "rg" | "tee" | "findstr" | "select" | "select-object" | "where" | "where-object" | "?" | "sort-object") {
                 (flow.lists, flow.lists_part) = (listed.to_vec(), true);
             }
         }
