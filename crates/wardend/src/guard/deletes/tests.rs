@@ -887,6 +887,9 @@ fn a_list_is_only_believed_where_its_names_lead_to_the_files() {
         ("PowerShell", "gci -r -Filter *.md | % { ri $_ }"),
         ("PowerShell", "gci sub -File | % { [IO.File]::Delete($_) }"),
         ("PowerShell", "gci sub -File | % { cmd /c del $_ }"),
+        ("PowerShell", "gci sub -File | ? { $_.Length -gt 1 } | % { ri $_ }"),
+        ("PowerShell", "gci sub -File | ? { $_.Length -gt 1 } | select -ExpandProperty Name | ri"),
+        ("PowerShell", "gci sub -File | sort { $_.Length } -Descending | select -Skip 1 | ri"),
     ];
     for (shell, cmd) in not_known {
         let f = w.look(shell, cmd);
@@ -894,17 +897,20 @@ fn a_list_is_only_believed_where_its_names_lead_to_the_files() {
         assert!(!f.scope.asks(), "that is said, and by itself no reason to ask: {cmd}");
     }
     // The right files are saved, though the line leaves it open which they are.
-    let counted: [(&str, &str, &[&str]); 5] = [
+    let counted: [(&str, &str, &[&str]); 7] = [
         ("Bash", "for f in $(ls sub); do rm -f \"sub/$f\"; done", &["a.txt", "keep.md", "z.txt"]),
         ("Bash", "find sub -name '*.md' | while read -r f; do rm -f \"$f\"; done", &["keep.md"]),
         ("PowerShell", "gci sub -File | % { ri $_.FullName }", &["a.txt", "keep.md", "z.txt"]),
         ("PowerShell", "gci sub -File | % { ri \"sub/$_\" }", &["a.txt", "keep.md", "z.txt"]),
         ("PowerShell", "gci -r -Include *.md | % { ri $_ }", &["keep.md", "keep.md"]),
+        // Here the names of all files below are those of files here as well.
+        ("PowerShell", "gci old1, . -File | select -ExpandProperty Name | ri", &["a.txt", "c.txt", "k.txt", "keep.md", "my", "my notes.txt", "notes.txt"]),
+        ("PowerShell", "gci sub -File | ? { $_.Length -gt 1 } | % { ri $_.FullName }", &["a.txt", "keep.md", "z.txt"]),
     ];
     for (shell, cmd, files) in counted {
         assert_eq!(names(&w.look(shell, cmd)), files, "{cmd}");
     }
-    let known: [(&str, &str, &[&str]); 30] = [
+    let known: [(&str, &str, &[&str]); 35] = [
         ("Bash", "ls sub/*.md | xargs rm -f", &["keep.md"]),
         ("Bash", "ls c* | grep '^c' | xargs rm -f", &["c.txt"]),
         ("Bash", "ls c.txt keep.md | xargs rm -f", &["c.txt", "keep.md"]),
@@ -935,11 +941,21 @@ fn a_list_is_only_believed_where_its_names_lead_to_the_files() {
         ("PowerShell", "gci keep.md | ri", &["keep.md"]),
         ("PowerShell", "gci -r z.txt | ri", &["z.txt"]),
         ("PowerShell", "gci -r a.txt | ri", &["a.txt", "a.txt", "a.txt"]),
+        // A block picks some of them: all are saved.
+        ("PowerShell", "gci sub -r | where { $_.Extension -eq '.md' -and $_.Name -notlike 'x*' } | ri", &["a.txt", "a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci sub -File | ? { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | ri -Force", &["a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci sub -File | sort { $_.Length } | select -Skip 1 | ri", &["a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci sub -r | ? { $_.Name -match 'k' } | ? { !$_.PSIsContainer } | ri", &["a.txt", "a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci old1 | ? { $_.Length } | % { $_.Delete() }", &["k.txt"]),
     ];
     for (shell, cmd, files) in known {
         let f = w.look(shell, cmd);
         assert!(names(&f) == files && f.scope.can_undo(), "{cmd}: {:?} {:?}", names(&f), f.scope);
+        assert!(!cmd.contains("$_.") || !cmd.ends_with("ri") || f.scope.at_most, "{cmd}: {:?}", f.scope);
     }
+    // What comes behind the next command has nothing to do with the block.
+    let f = w.look("PowerShell", "gci sub -File | ? { $_.Length } ; gci old1 -File | ri");
+    assert!(names(&f) == ["k.txt"] && f.scope.can_undo(), "{:?} {:?}", names(&f), f.scope);
     // Nothing is there: nothing to put back, and no promise.
     let f = w.look("Bash", "rm -f nothing.txt");
     assert!(!f.scope.can_undo() && !f.scope.asks() && f.scope.missing == 1);
