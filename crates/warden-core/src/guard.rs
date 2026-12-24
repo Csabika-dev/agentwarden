@@ -524,8 +524,9 @@ pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
 /// itself counts too. Whether a file lies in the project is a matter of the disk alone.
 pub fn assess_both(seen: &Action, given: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
     let mut findings = inspect(seen, cfg, ctx).hits;
+    let given = with_project_names(seen, given, cfg, ctx);
     if given.kind != seen.kind {
-        for f in inspect(given, cfg, ctx).hits {
+        for f in inspect(&given, cfg, ctx).hits {
             let telling = matches!(f.category, Category::Secrets | Category::System | Category::SelfProtect);
             if telling && !findings.iter().any(|x| x.category == f.category && x.severity >= f.severity) {
                 findings.push(f);
@@ -533,6 +534,20 @@ pub fn assess_both(seen: &Action, given: &Action, cfg: &GuardConfig, ctx: &Conte
         }
     }
     ranked(findings, cfg, ctx)
+}
+
+/// `given`, with the project's own files by the names they have in it. The folder can be reached
+/// through a link too (`~/code/app` that leads to `~/disk2/work/app`): its `.env` is its own then.
+fn with_project_names(seen: &Action, given: &Action, cfg: &GuardConfig, ctx: &Context) -> Action {
+    use ActionKind::*;
+    let mut given = given.clone();
+    if let (Read { paths: real }, Read { paths }) | (Write { paths: real }, Write { paths }) | (Delete { paths: real }, Delete { paths }) = (&seen.kind, &mut given.kind) {
+        let places = paths::Places::new(seen.cwd.as_deref(), cfg, ctx);
+        if real.len() == paths.len() {
+            paths.iter_mut().zip(real).filter(|(p, real)| places.through_a_link(p, real)).for_each(|(p, real)| p.clone_from(real));
+        }
+    }
+    given
 }
 
 /// The findings, the one that decides first, and the rule it leads to.
