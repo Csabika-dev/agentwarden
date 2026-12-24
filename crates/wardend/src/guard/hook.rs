@@ -681,7 +681,7 @@ fn does(q: &Question) -> String {
 fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
     let open = crate::asks::MAX_PENDING_PER_SANDBOX;
     let not_asked = format!("The user was not asked about it, because {open} other questions of this session were already waiting for an answer.");
-    let never = by == "rule" && c.mine.findings.iter().any(core::never_allowed);
+    let never = matches!(by, "rule" | "self_protect") && c.mine.findings.iter().any(core::never_allowed);
     let because_of = match by {
         _ if never => "AgentWarden never lets an AI tool do this, whatever the settings are.",
         "you" => "The user was asked and said no.",

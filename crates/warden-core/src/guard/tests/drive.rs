@@ -52,7 +52,7 @@ fn a_whole_drive_or_home_folder_is_refused_in_every_level() {
     for (sh, line) in CUT_IN_TWO.iter().map(|l| ("PowerShell", *l)).chain(WHOLE.iter().copied()) {
         for level in &levels {
             let a = assess(&shell(sh, line), level, &ctx());
-            if a.rule != Rule::Block || a.findings[0].category != Category::Delete {
+            if a.rule != Rule::Block || !never_allowed(&a.findings[0]) {
                 wrong.push(format!("{} {sh}: {line} -> {:?} {:?}", level.profile, a.rule, found(&a)));
             }
         }
@@ -96,10 +96,11 @@ fn a_folder_of_the_project_is_still_just_a_folder() {
 }
 
 /// Where it only may be the whole drive (a variable that is perhaps not set), the person is asked.
+/// (In Casual by the service, which first looks what it can save.)
 #[test]
 fn what_may_be_a_whole_drive_is_asked_about() {
     for line in ["rm -rf $D/*", "rm -rf \"$BUILD\"/", "D=$(cat where.txt); rm -rf $D/*", "true || D=dist; rm -rf $D/*"] {
-        let a = assess(&shell("Bash", line), &cfg("casual"), &ctx());
+        let a = assess(&shell("Bash", line), &cfg("developer"), &ctx());
         assert_eq!(a.rule, Rule::Ask, "{line}: {:?}", found(&a));
     }
 }
