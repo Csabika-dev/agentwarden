@@ -418,6 +418,8 @@ impl Runs {
     }
     /// Starts the daemon, which writes `n` records.
     fn start(&mut self, n: usize) -> &mut Self {
+        // A record's time has whole milliseconds. No real start is in the same one as the end before it.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let log = AuditLog::open(&self.path, "test").unwrap();
         log.set_notifier(self.out.clone());
         for i in 0..n {
