@@ -113,7 +113,7 @@ fn this_command(s: &SessionView, a: &Action, look: Option<&Look>, list: bool) ->
         let files: Vec<&str> = installs::deciding().into_iter().chain(named).collect();
         for p in look.map_or(&[real_path(&cwd)][..], |l| &l.dirs).iter().flat_map(|d| files.iter().map(|f| d.join(f))) {
             match crate::fsafe::entry(&p) {
-                Some(crate::fsafe::Kind::File { size, mtime }) if !look.is_some_and(|l| l.same(&p)) => all.push(format!("{} {size} {mtime}", id_of(&p))),
+                Some(crate::fsafe::Kind::File { size, mtime }) if !look.is_some_and(|l| l.no_news(&p)) => all.push(format!("{} {size} {mtime}", id_of(&p))),
                 _ => {}
             }
         }
@@ -272,6 +272,12 @@ impl Look {
         !installs::decides(&name, true) || !self.changed.contains_key(&id_of(p))
     }
 
+    /// Whether a file is as it was before the session, or only an install changed it. (One that the
+    /// session wrote stays a part of a yes also after the install that read it: nothing is new then.)
+    fn no_news(&self, p: &Path) -> bool {
+        self.as_before(p) || (self.same(p) && !self.changed.contains_key(&id_of(p)))
+    }
+
     /// Whether nothing this session changed says where packages come from.
     fn usual_places(&self, d: &Path, beside: &[&str]) -> bool {
         !self.decides && self.up(d).all(|x| beside.iter().all(|f| self.same(&x.join(f)))) && *self.at_home.get_or_init(|| installs::HOME_FILES.iter().all(|f| self.same(&self.home.join(f))))
@@ -408,8 +414,10 @@ impl Look {
             written |= own_list.is_none() && !self.same(&p);
             let before = if same { Some(now.clone()) } else { self.before(&p) };
             // What stood there before is no news with the exact versions it had, or when the command
-            // is about another package.
-            let before = before.filter(|t| if own_list.is_some() { locked || by_name } else { installs::pins(t) });
+            // is about another package. (An install may leave a list that has a new name without one:
+            // the names from before the session still had theirs.)
+            let told = |t: &String| if own_list.is_some() { locked || by_name } else { installs::pins(t) };
+            let before = before.filter(told).or_else(|| self.before_session(&p).filter(|t| !same && told(t)));
             let new = installs::added(&p.file_name()?.to_string_lossy(), before.as_deref(), &now)?;
             names.extend(new.into_iter().map(|name| Named { registry: f.registry, name }));
         }
@@ -428,7 +436,11 @@ impl Look {
         if let Some(Left { text: Some(t), .. }) = self.left.get(&norm) {
             return Some(t.clone());
         }
-        text_of(self.changed.get(&norm)?.1.as_deref()?, MAX_LIST)
+        self.before_session(p)
+    }
+
+    fn before_session(&self, p: &Path) -> Option<String> {
+        text_of(self.changed.get(&id_of(p))?.1.as_deref()?, MAX_LIST)
     }
 }
 

@@ -561,3 +561,35 @@ async fn an_install_under_another_name_is_judged_the_same() {
         assert!(asked(&app, &proj, "s1", cmd).await.contains("now packages come from github.com/stranger/zod"), "{cmd}");
     }
 }
+
+/// "This command is allowed for the rest of this task, until the list of packages changes": running
+/// it is no change.
+#[tokio::test]
+async fn a_yes_holds_after_the_command_ran() {
+    let (app, proj) = shop("i-again").await;
+    edit(&app, &proj, "dev.txt", "requests\n-r more.txt\n").await;
+    edit(&app, &proj, "more.txt", "inhouse-tool\n").await;
+    edit(&app, &proj, "requirements.txt", "inhouse-api==2.0.1\nrequests==2.32.3\nmy-inhouse-tool\n").await;
+    for (cmd, names) in [("pip install -r dev.txt", ""), ("pip install -r requirements.txt", "\"my-inhouse-tool\"")] {
+        let q = asked(&app, &proj, "s1", cmd).await;
+        assert!(!q.is_empty() && q.contains(names) && !q.contains("inhouse-api"), "{cmd}: {q}");
+        ran(&app, &proj, "s1", cmd).await;
+        // (What an install left behind is noted off the hook's path: before that and after it.)
+        for k in 0..15 {
+            assert_eq!(asked(&app, &proj, "s1", cmd).await, "", "{cmd}: {k}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    // Something new in it is a question again.
+    edit(&app, &proj, "dev.txt", "requests\ninhouse-other\n-r more.txt\n").await;
+    assert_ne!(asked(&app, &proj, "s1", "pip install -r dev.txt").await, "");
+}
+
+/// A link in a note behind a package is no place that packages come from.
+#[tokio::test]
+async fn a_link_in_a_note_is_no_other_place() {
+    let (app, proj) = shop("i-note").await;
+    task(&app, &proj, "s1", "Install the packages you need for the payments and add them to the api").await;
+    edit(&app, &proj, "requirements.txt", "inhouse-api==2.0.1\nrequests==2.32.3\nstripe==11.2.0  # https://github.com/stripe/stripe-python\n").await;
+    assert_eq!(asked(&app, &proj, "s1", "pip install -r requirements.txt").await, "");
+}
