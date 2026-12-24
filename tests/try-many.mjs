@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const rest = process.argv.slice(2), opt = name => rest[rest.indexOf(name) + 1];
 const PORT = opt('--port'), DATA = opt('--data'), MOCK = opt('--mock-port'), CLAUDE = opt('--claude'), PROJECT = opt('--project');
@@ -30,7 +30,7 @@ const rounds = [
 ];
 const steps = list => list.flatMap((r, round) => r.map(command => ({ tool: 'shell', round, input: { command, description: 'Look around' } })));
 
-execFileSync('git', ['clone', '-q', '--depth', '1', `file://${path.join(HERE, '..')}`, PROJECT]);
+execFileSync('git', ['clone', '-q', '--depth', '1', pathToFileURL(path.join(HERE, '..')).href, PROJECT]);
 const git = (...a) => execFileSync('git', ['-C', PROJECT, '-c', 'user.name=me', '-c', 'user.email=me@example.com', ...a]);
 const tracked = path.join(PROJECT, 'tracked'); fs.mkdirSync(tracked);
 const commitSixty = text => { for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(tracked, `${i}.txt`), `${text} ${i}\n`); git('add', 'tracked'); git('commit', '-q', '-m', text); };
@@ -43,7 +43,8 @@ for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(pkg, `m${i}.py`), `x = $
 fs.writeFileSync(path.join(pkg, '__init__.py'), [...Array(40).keys()].map(i => `from . import m${i}`).join('\n') + '\n');
 fs.writeFileSync(path.join(c, 'Makefile'), `OBJ=$(patsubst %.c,%.o,$(wildcard f*.c))\nall: $(OBJ)\n%.o: %.c\n\tcc -c -O1 $< -o $@\nclean:\n\trm -f *.o\n`);
 
-async function measure(name, list, limits) {
+async function measure(name, list, limits, before) {
+  before?.();
   const file = path.join(path.dirname(PROJECT), 'steps.json');
   fs.writeFileSync(file, JSON.stringify(steps(list)));
   const mock = spawn(process.execPath, [mockFile, '--port', MOCK, '--steps', file, '--delay', '2000'], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -73,7 +74,7 @@ async function measure(name, list, limits) {
 await api('POST', '/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
 const py = process.platform === 'win32' ? 'python' : 'python3';
 const only = (process.env.MANY_ONLY || '').split(',').filter(Boolean);
-for (const [name, list, limits] of [
+for (const [name, list, limits, before] of [
   ['14 commands in 3 answers', rounds],
   ['npm --version', [['npm --version']]],
   ['npm ci', [['npm ci --prefix agent --ignore-scripts --no-audit --no-fund']]],
@@ -86,6 +87,9 @@ for (const [name, list, limits] of [
   ['git checkout of a branch with sixty changed files', [['git checkout -q other && head -1 tracked/7.txt'], ['git checkout -q - && head -1 tracked/7.txt']]],
   ['git stash of sixty changed files', [['for i in tracked/*.txt; do echo more >> $i; done; git -c user.name=me -c user.email=me@example.com stash -q && git -c user.name=me -c user.email=me@example.com stash pop -q && git status --short tracked | wc -l']]],
   ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
+  ['Windows, git checkout of a branch with sixty changed files', [['git checkout -q other'], ['git checkout -q -'], ['git status']]],
+  ['Windows, git stash of sixty changed files', [['git -c user.name=me -c user.email=me@example.com stash -q'], ['git -c user.name=me -c user.email=me@example.com stash pop -q'], ['git status']], undefined, () => { for (let i = 0; i < 60; i++) fs.appendFileSync(path.join(tracked, `${i}.txt`), 'more\n'); }],
+  ['Windows, git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
   ['why, the end of the error', [[`${py} -m venv --without-pip v1; v1/bin/${py} -m ensurepip --upgrade --default-pip 2>&1 | tail -4 | cut -c1-500; exit 3`]]],
   ['why, the paths in the error', [[`${py} -c "import runpy, sys, traceback; sys.argv = ['x', '--upgrade', '--default-pip']
 try: runpy.run_module('ensurepip', run_name='__main__')
@@ -93,7 +97,7 @@ except BaseException as e: print(repr(e)[:400], [f.filename.split('/')[-1] + ':'
   ['why, the compiler', [['cc -c small-c/f1.c -o f1.o && ls f1.o; make -C small-c 2>&1 | tail -3; exit 3']]],
   ['make in a sandbox', [['make -C small-c clean all']]],
   ['why, the command line tools alone', [['export DEVELOPER_DIR=/Library/Developer/CommandLineTools; rm -f small-c/*.o; make -C small-c 2>&1 | tail -3; exit 3']]],
-].filter(m => only.length || !m[0].startsWith('why')).filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
+].filter(m => only.length || !/^(why|Windows)/.test(m[0])).filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits, before).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
 if (process.env.MANY_OUT) fs.copyFileSync(path.join(DATA, 'audit', 'audit.jsonl'), process.env.MANY_OUT);
 console.log('all checks passed');
