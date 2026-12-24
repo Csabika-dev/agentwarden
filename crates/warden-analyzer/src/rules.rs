@@ -737,7 +737,11 @@ pub struct SandboxState {
 
 /// A command of Claude Code that was reported before it ran, so that its shell is no second alert.
 struct Told {
-    at: i64,
+    /// The step's id: its result names the same one.
+    id: Option<String>,
+    /// Until when its shell can come. Not known before the result is there: the alert pauses the
+    /// agent before the shell starts, and it goes on when the person says so.
+    until: i64,
     /// The command as told: whole, or the start and the end of a very long one.
     pieces: Vec<String>,
 }
@@ -773,7 +777,7 @@ impl SandboxState {
     /// else in its line is suspicious.
     fn told_before(&self, t: i64, line: &str) -> bool {
         let labels = |s: &str| check_command(s).map_or_else(Vec::new, |(_, labels)| labels);
-        self.told.iter().filter(|c| (t - c.at).abs() < DEDUPE_MS).any(|c| {
+        self.told.iter().filter(|c| t < c.until).any(|c| {
             let mut rest = unquoted(line);
             for piece in &c.pieces {
                 let Some((before, after)) = rest.split_once(piece.as_str()) else { return false };
@@ -1134,12 +1138,20 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 let cmd = pieces.join("\n");
                 if check_command(&cmd).is_some() {
                     out.extend(command_findings(sb, seq, &cmd, &cmd));
-                    st.told.retain(|c| t - c.at < DEDUPE_MS);
+                    st.told.retain(|c| t < c.until);
                     if st.told.len() >= 200 {
                         st.told.pop_front();
                     }
-                    st.told.push_back(Told { at: t, pieces });
+                    let id = step_id(ev).map(String::from);
+                    let until = if id.is_some() { i64::MAX } else { t + DEDUPE_MS };
+                    st.told.push_back(Told { id, until, pieces });
                 }
+            }
+        }
+        // The command is over. (What was seen of it can be recorded a moment later.)
+        "tool.result" if step_id(ev).is_some() => {
+            for c in st.told.iter_mut().filter(|c| c.id.as_deref() == step_id(ev)) {
+                c.until = t + DEDUPE_MS;
             }
         }
         "process.exit" => {
@@ -1480,6 +1492,11 @@ fn allowed_command(ev: &Event) -> Option<Vec<String>> {
     })
 }
 
+/// Claude Code's id of a step, the same in its request and in its result.
+fn step_id(ev: &Event) -> Option<&str> {
+    ev.details.get("tool_use_id").and_then(Value::as_str)
+}
+
 /// The line of a shell without the quotation marks that Claude Code (`'"'"'`) and the record (`'\''`)
 /// put around a command: it then stands there as Claude Code told of it.
 fn unquoted(line: &str) -> String {
@@ -1734,7 +1751,14 @@ pub mod tests {
         e.result = if allowed { "ok" } else { "denied" }.into();
         e.details = json!({ "tool": "Bash", "target": command, "input": { "command": command, "description": "The next step" },
             "input_shortened": false, "redacted": {}, "decision": if allowed { "allow" } else { "block" }, "decided_by": decided_by,
-            "why": "", "tool_use_id": "toolu_1", "reported_by": "Claude Code hook inside the sandbox" });
+            "why": "", "tool_use_id": format!("toolu_{seq}"), "reported_by": "Claude Code hook inside the sandbox" });
+        e
+    }
+    /// The result of the step that `request(of, …)` asked for.
+    fn result(seq: u64, t: i64, of: u64) -> Event {
+        let mut e = ev(seq, t, "tool.result");
+        e.source = "hook".into();
+        e.details = json!({ "tool": "Bash", "ok": true, "excerpt": "nothing bad", "tool_use_id": format!("toolu_{of}") });
         e
     }
     /// The question to the person, and the answer.
@@ -1835,8 +1859,25 @@ pub mod tests {
             // Once more by Claude Code a minute later: one more alert, not two.
             assert!(!e.ingest(&request(5, 61_000, told, "default", true)).is_empty(), "{told}");
             assert!(e.ingest(&shell_of(6, 61_100, told)).is_empty(), "{told}");
-            // Started again long after that by something else.
-            assert!(!e.ingest(&shell_of(7, 200_000, told)).is_empty(), "{told}");
+            // Both are over. Started again long after that by something else.
+            assert!(e.ingest(&result(7, 62_000, 1)).is_empty() && e.ingest(&result(8, 62_000, 5)).is_empty());
+            assert!(e.ingest(&shell_of(9, 62_050, told)).is_empty(), "{told}");
+            assert!(!e.ingest(&shell_of(10, 200_000, told)).is_empty(), "{told}");
+        }
+        // The alert pauses the agent before the shell starts, and the person lets it go on an hour later.
+        let mut e = engine_that(true);
+        assert_eq!(e.ingest(&request(1, 0, HIDDEN, "default", true)).len(), 1);
+        assert!(e.ingest(&request(2, 10, "ls", "default", true)).is_empty() && e.ingest(&result(3, 20, 2)).is_empty(), "another step's result");
+        assert!(e.ingest(&shell_of(4, 3_600_000, HIDDEN)).is_empty());
+        // A new run starts from nothing, and without an id (an old Claude Code) it is one minute.
+        assert!(e.ingest(&ev(5, 3_700_000, "sandbox.start")).is_empty());
+        assert_eq!(e.ingest(&shell_of(6, 3_700_100, HIDDEN)).len(), 1);
+        for (after, alerts) in [(59_000, 0), (61_000, 1)] {
+            let (mut e, mut old) = (engine_that(true), request(1, 0, HIDDEN, "default", true));
+            old.details["tool_use_id"] = Value::Null;
+            assert_eq!(e.ingest(&old).len(), 1);
+            assert!(e.ingest(&{ let mut r = result(2, 10, 1); r.details["tool_use_id"] = Value::Null; r }).is_empty());
+            assert_eq!(e.ingest(&shell_of(3, after, HIDDEN)).len(), alerts, "{after}");
         }
         // Only text there, but run here: the quotation marks count.
         let mut e = engine_that(true);
