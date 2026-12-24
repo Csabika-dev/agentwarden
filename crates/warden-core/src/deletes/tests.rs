@@ -295,6 +295,11 @@ fn names_match_parts() {
     assert!(part_matches(&format!("{}*.txt", long.to_lowercase()), &format!("{long} 2.txt")));
     assert!(part_matches("[ab].txt", "[ab].txt"), "a pattern also matches the same name written out");
     assert!(!part_matches("*.log", "a.txt"));
+    // A letter with an accent is one sign, or as many as it has bytes: which, the shell's language says.
+    for part in ["?.txt", "??.txt", "[!a-z].txt", "[!a-z][!a-z].txt", "*??.txt"] {
+        assert!(part_matches(part, "\u{d1}.txt"), "{part}");
+    }
+    assert!(!part_matches("???.txt", "\u{f1}.txt") && !part_matches("[a-z][a-z].txt", "\u{f1}.txt"));
 }
 
 #[test]
