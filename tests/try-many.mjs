@@ -62,6 +62,7 @@ async function measure(name, list, limits) {
   const results = evs.filter(e => e.action === 'tool.result'), t0 = Date.parse(evs.find(e => e.action === 'tool.request')?.ts), t1 = Date.parse(results.at(-1)?.ts);
   const alerts = (await api('GET', '/api/alerts')).filter(a => a.sandbox_id === sb.id).map(a => `${a.severity} ${a.details.rule}: ${a.details.summary || a.details.title}`);
   console.log(`MEASURED ${name}: ${results.length} commands (${results.filter(r => r.result !== 'ok').length} failed) in ${((t1 - t0) / 1000).toFixed(1)} s; ${all.length} starts recorded, ${counted.length} count; most within 10 s: ${most.length} of 100 ${JSON.stringify(by)}; paused ${pauses} times; status ${status}; alerts: ${alerts.join(' | ') || 'none'}`);
+  for (const r of results.filter(r => r.result !== 'ok')) console.log(`FAILED IN ${name}: ${r.details.target}\n${r.details.excerpt}\n---`);
   await api('DELETE', `/api/sandboxes/${sb.id}`).catch(() => {});
   const gone = new Promise(r => mock.once('exit', r)); mock.kill(); await gone;
 }
@@ -79,7 +80,10 @@ for (const [name, list, limits] of [
   ['a venv with a name of its own', [[`${py} -m venv small-venv`]]],
   ['a Python project of forty modules', [[`${py} -c "import pkg; print(pkg.m1.x)"`]]],
   ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
-].filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
+  ['why, the virtual environment', [[`${py} -m venv --without-pip v1; v1/bin/${py} -m ensurepip --upgrade --default-pip 2>&1 | tail -40; exit 3`]]],
+  ['why, the compiler', [['xcode-select -p; ls -la /Library/Preferences/com.apple.dt.Xcode.plist; plutil -p /Library/Preferences/com.apple.dt.Xcode.plist | head; cc -c small-c/f1.c -o f1.o; git --version; exit 3']]],
+  ['why, the command line tools alone', [['export DEVELOPER_DIR=/Library/Developer/CommandLineTools; cc --version; make -C small-c 2>&1 | tail -5; exit 3']]],
+].filter(m => only.length || !m[0].startsWith('why')).filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
 if (process.env.MANY_OUT) fs.copyFileSync(path.join(DATA, 'audit', 'audit.jsonl'), process.env.MANY_OUT);
 console.log('all checks passed');

@@ -3,6 +3,7 @@ name: Try rules
 on:
   push:
     branches: [unix-tests]
+    paths: [crates/**, .github/workflows/try-rules.yml]
 permissions:
   contents: read
 concurrency:
