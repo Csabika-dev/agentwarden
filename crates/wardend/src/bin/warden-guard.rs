@@ -24,8 +24,9 @@
 //! it does what the settings say (`when_off` in `<data>/guard.json`): allow everything
 //! (the default), or block what the same rules would ask about or block.
 //!
-//! A daemon that is there but gives no usable answer (it crashed on the way, or is too
-//! slow) is not "switched off": nobody chose that. What the built-in rules would ask about
+//! A daemon that is there but gives no usable answer (it crashed on the way, is too slow, or
+//! cannot be reached because of all the others that want to) is not "switched off": nobody chose
+//! that. What the built-in rules would ask about
 //! or block, and every delete (nothing was saved first), is then put to the person in the
 //! tool's own question; everything else goes ahead.
 //!
@@ -100,10 +101,14 @@ const MAX_INPUT: usize = 16 * 1024 * 1024 - 4096;
 const MAX_ANSWER: usize = 4 * MAX_INPUT;
 /// The largest answer read from somebody who still has to prove who they are: a few lines.
 const MAX_HELLO: usize = 4096;
-/// The daemon is on this PC: if it does not take the connection at once, it is not there.
+/// How long the first try to reach the daemon may take. It is on this PC, and the system takes the
+/// connection for it, so this is plenty.
 const CONNECT: Duration = Duration::from_millis(300);
-/// How long the daemon gets for an ordinary answer, its proof included. Questions to the person
-/// use the daemon's "hold" answer and wait as long as the daemon says.
+/// How long each further try takes. Whoever was not let in is not told so on Windows, and gets in
+/// sooner by asking again than by waiting.
+const AGAIN: Duration = Duration::from_millis(50);
+/// How long the daemon gets for an ordinary answer, all tries to reach it and its proof included.
+/// Questions to the person use the daemon's "hold" answer and wait as long as the daemon says.
 const ANSWER: Duration = Duration::from_secs(5);
 /// How much longer than the daemon says this program waits for that answer, counted from its
 /// own start. The daemon keeps ten seconds free before the tool gives up: a daemon that hangs
@@ -126,7 +131,7 @@ enum Asked {
     Answer(HookReply),
     /// Nobody there, or only somebody else: it is not running.
     Off,
-    /// It is there, but gave no answer that can be used in time.
+    /// It is there, but could not be reached, or gave no answer that can be used, in time.
     NoAnswer,
     /// It was asking the person, or copying files first, and the answer never came.
     Lost,
@@ -196,6 +201,27 @@ fn who_is(pid: u32) -> (Option<bool>, Option<PathBuf>) {
     (std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid() == me), std::fs::read_link(format!("/proc/{pid}/exe")).ok())
 }
 
+/// Whether this process has ended. It keeps its number until the program that started it takes
+/// note of that.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn has_ended(pid: libc::pid_t) -> bool {
+    // Its state stands after its name, which is in brackets and can hold some itself.
+    let about = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    about.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with(['Z', 'X']))
+}
+
+/// As on Linux. The system says "no such process" of one that has ended, although a signal finds it.
+#[cfg(target_os = "macos")]
+fn has_ended(pid: libc::pid_t) -> bool {
+    // SAFETY: the call gets a buffer and its size.
+    unsafe {
+        let mut about: libc::proc_bsdshortinfo = std::mem::zeroed();
+        let size = std::mem::size_of_val(&about) as libc::c_int;
+        libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut about).cast(), size) != size
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
 /// As on Linux.
 #[cfg(target_os = "macos")]
 fn who_is(pid: u32) -> (Option<bool>, Option<PathBuf>) {
@@ -241,6 +267,8 @@ struct Daemon {
     data: PathBuf,
     port: u16,
     pid: Option<u32>,
+    /// It said itself that it answers nobody any more. Its process can still be there for a while.
+    ended: bool,
     /// Which processes the daemon can see (see `here::process_view`).
     #[cfg_attr(windows, allow(dead_code))]
     sees: Option<String>,
@@ -254,7 +282,7 @@ impl Daemon {
     fn find() -> Option<Self> {
         if let (Some(data), Some(port)) = (test_var("WARDEN_GUARD_DATA"), test_var("WARDEN_GUARD_PORT").and_then(|p| p.to_str()?.parse().ok())) {
             let data = PathBuf::from(data);
-            return Some(Self { own: vec![data.clone()], data, port, pid: None, sees: None, home: None });
+            return Some(Self { own: vec![data.clone()], data, port, pid: None, ended: false, sees: None, home: None });
         }
         let exe = here::own_program().ok()?;
         let v: Value = serde_json::from_slice(&std::fs::read(exe.with_file_name(here::HOOK_FILE)).ok()?).ok()?;
@@ -264,13 +292,19 @@ impl Daemon {
         own.push(data.clone());
         own.extend(exe.parent().map(PathBuf::from));
         let pid = v.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
-        Some(Self { data, port: u16::try_from(v.get("port")?.as_u64()?).ok()?, pid, sees: text("sees"), home: text("home").map(PathBuf::from), own })
+        let ended = v.get("ended") == Some(&json!(true));
+        Some(Self { data, port: u16::try_from(v.get("port")?.as_u64()?).ok()?, pid, ended, sees: text("sees"), home: text("home").map(PathBuf::from), own })
     }
 
-    /// False only when the daemon's process is surely gone: then there is no need to
+    /// False only when the daemon has surely ended: then there is no need to
     /// wait for a connection that nobody takes. (True proves nothing, see `hello`.)
-    #[cfg(windows)]
     fn may_be_running(&self) -> bool {
+        !self.ended && self.may_have_its_process()
+    }
+
+    /// False only when the daemon's process is surely gone.
+    #[cfg(windows)]
+    fn may_have_its_process(&self) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
         let Some(pid) = self.pid else { return true };
@@ -287,28 +321,59 @@ impl Daemon {
         }
     }
 
-    /// As on Windows. A closed port answers at once here, so this saves little time.
+    /// As on Windows.
     #[cfg(unix)]
-    fn may_be_running(&self) -> bool {
+    fn may_have_its_process(&self) -> bool {
         let Some(pid) = self.pid.and_then(|p| libc::pid_t::try_from(p).ok()).filter(|p| *p > 0) else { return true };
         // SAFETY: signal 0 is not sent to anybody, it only asks whether the process is there.
         let there = unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
         // "No such process" says nothing to a program that sees other processes than the daemon.
-        there || self.sees != here::process_view()
+        there && !has_ended(pid) || self.sees != here::process_view()
     }
 
     /// False only when the process that is noted as the daemon surely is not: its number went to
     /// another user's process or to another program. What cannot be told counts as "it may be",
     /// and nothing can be told about a process that has ended since.
     fn may_be_ours(&self) -> bool {
-        // Where other processes are seen than where the daemon is, its number says nothing.
-        let Some(pid) = self.pid.filter(|_| self.sees == here::process_view()) else { return true };
+        let Some(pid) = self.number() else { return true };
         let (mine, program) = who_is(pid);
         mine != Some(false) && program.is_none_or(|p| is_daemon(&p))
     }
 
-    fn connect(&self) -> Option<TcpStream> {
-        TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), CONNECT).ok()
+    /// The number of the daemon's process, where it says something: it does not where other
+    /// processes are seen than where the daemon is.
+    fn number(&self) -> Option<u32> {
+        self.pid.filter(|_| self.sees == here::process_view())
+    }
+
+    /// A connection to the daemon, or what it means that there is none.
+    ///
+    /// That nobody takes the connection does not say that the daemon is off: any program can open so
+    /// many of them that the system turns the next ones away, and this one with them. So as long as
+    /// the daemon's process is there, this tries again until the time is up, and then it is a daemon
+    /// that did not answer. Only its process, or the daemon itself, says that it is off.
+    fn reach(&self, until: Instant) -> Result<TcpStream, Asked> {
+        let mut time = CONNECT;
+        loop {
+            let tried = Instant::now();
+            let Some(left) = left(until) else { return Err(Asked::NoAnswer) };
+            let refused = match TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), left.min(time)) {
+                Ok(connection) => return Ok(connection),
+                Err(e) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+            };
+            // It may have ended in the meantime: it says so in its file before its process is gone.
+            let says_so = || Self::find().is_some_and(|now| now.ended && now.pid == self.pid);
+            if !self.may_be_running() || says_so() || !self.may_be_ours() {
+                return Err(Asked::Off);
+            }
+            // Nothing can be told about its process. Linux and macOS refuse a connection only where
+            // nobody listens, and drop it where too many wait. Windows does not say which it is.
+            if self.number().is_none() && (refused || cfg!(windows)) {
+                return Err(Asked::Off);
+            }
+            time = AGAIN;
+            std::thread::sleep(AGAIN.saturating_sub(tried.elapsed()));
+        }
     }
 
     /// Asks whoever took this connection to prove that it is the daemon: that it knows the key,
@@ -358,13 +423,16 @@ impl Daemon {
         // took this connection.
         let token = std::fs::read_to_string(self.data.join("secrets").join("guard.token")).unwrap_or_default();
         let token = token.trim();
-        let Some(mut connection) = self.connect() else { return Asked::Off };
+        let until = Instant::now() + ANSWER;
+        let mut connection = match self.reach(until) {
+            Ok(connection) => connection,
+            Err(why) => return why,
+        };
         // Without its key this program cannot ask, but somebody is there: a tool that cleans
         // up removed the file while the daemon runs (which puts it back within seconds).
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Asked::NoAnswer;
         }
-        let until = Instant::now() + ANSWER;
         match self.hello(&mut connection, token, until) {
             Proof::Right => {}
             // Somebody else has its port and its process number: it is not running.
@@ -386,8 +454,9 @@ impl Daemon {
         if let Some(hold) = answer.get("hold") {
             let claim = || {
                 let until = started + Duration::from_secs(hold.get("seconds")?.as_u64()?.min(600)) + LATE;
-                let mut connection = self.connect()?;
-                let Proof::Right = self.hello(&mut connection, token, until.min(Instant::now() + ANSWER)) else { return None };
+                let soon = until.min(Instant::now() + ANSWER);
+                let mut connection = self.reach(soon).ok()?;
+                let Proof::Right = self.hello(&mut connection, token, soon) else { return None };
                 self.post(connection, token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), until)
             };
             match claim() {
@@ -834,7 +903,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(&data).unwrap();
         // Nobody listens on this port: the daemon is off.
-        Daemon { own: vec![data.clone()], data, port: 9, pid: None, sees: None, home: None }
+        Daemon { own: vec![data.clone()], data, port: 9, pid: None, ended: false, sees: None, home: None }
     }
 
     fn pre(tool: &str, input: Value) -> Vec<u8> {
@@ -1331,7 +1400,7 @@ mod system_tests {
         let data = std::env::temp_dir().join(format!("aw-guard-sys-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(&data).unwrap();
-        Daemon { own: vec![data.clone()], data, port: 9, pid: None, sees: here::process_view(), home: None }
+        Daemon { own: vec![data.clone()], data, port: 9, pid: None, ended: false, sees: here::process_view(), home: None }
     }
 
     #[test]

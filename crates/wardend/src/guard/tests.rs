@@ -3478,6 +3478,33 @@ fn the_demo_does_not_take_the_hook_programs_file() {
     assert!(!super::left_alone(&exe, &mine));
 }
 
+/// The daemon lets its port go, but an open dashboard page can hold up its process: the small file
+/// says that it is over, and no part of it that still runs writes it as it was.
+#[tokio::test]
+async fn the_hook_programs_file_says_when_the_daemon_has_ended() {
+    let (app, proj) = setup("guard-ended");
+    let g = of(&app);
+    let (exe, theirs) = (proj.join(super::PROGRAM), proj.join("theirs"));
+    let says = || serde_json::from_slice::<Value>(&std::fs::read(proj.join("warden-guard.json")).unwrap()).unwrap();
+    super::write_hook_file(&exe, &app.data, 0).unwrap();
+    let before = says();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    crate::api::serve(listener, app.clone(), async {}).await.unwrap();
+    // (It says so in the file next to its own program, and here that is another folder.)
+    super::say_it_ended(&exe, &theirs);
+    assert_eq!(says(), before, "it is not this one's file");
+    super::say_it_ended(&exe, &app.data);
+    let mut after = before.clone();
+    after["ended"] = json!(true);
+    assert_eq!(says(), after);
+    super::write_hook_file(&exe, &app.data, 0).unwrap();
+    super::keep_reachable(&app, &g, &exe, 0);
+    assert_eq!((says(), events(&app, "guard.config").len()), (after, 0));
+    // The next daemon does.
+    super::write_hook_file(&exe, &theirs, 0).unwrap();
+    assert!(says()["ended"].is_null() && says()["data"] == json!(theirs));
+}
+
 /// Several parts name the hook program at the same time (the list of AI tools, the test lab):
 /// each writes its small file again, and none of them may fail over another's.
 #[test]
