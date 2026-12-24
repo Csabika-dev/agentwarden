@@ -9,9 +9,10 @@ What is new in each version, in plain words. The full list of commits is on
 
 - **A delete with wrong quotes was asked about, but with the wrong folder in the question.** PowerShell ends a text at `\"`.
   So `cmd /c "rd /s /q \"%CD%\old\""`, which was meant to delete one folder, deletes the whole drive. AgentWarden asked, but
-  named the folder. Now it reads such a line as PowerShell does.
+  named the folder, and with `del` instead of `rd` it did not even ask. Now it reads such a line as PowerShell does.
 - **Deleting a whole drive, your whole home folder or every user's files is now always blocked**, in every level and also
-  under Custom. Before, one yes was enough. If you really want it, do it yourself.
+  under Custom. Before, that was so only where AgentWarden's own files were in it: for `rm -rf /` or `rd /s /q \` one yes
+  was enough. If you really want it, do it yourself.
 - **A "No" to a push was saved like a "Yes".** When you refused a push to a new address, AgentWarden still remembered
   the address, so the next push there went through without a question. Now a "No" remembers nothing. On the first start,
   0.3.0 forgets the addresses that an older version saved, and says so under Settings, because it cannot tell which of

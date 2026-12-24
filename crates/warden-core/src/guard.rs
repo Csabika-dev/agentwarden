@@ -576,7 +576,8 @@ fn ranked(mut findings: Vec<Finding>, cfg: &GuardConfig, ctx: &Context) -> Asses
         let r = rule_of_finding(cfg, f);
         if r == Rule::Allow && ctx.tainted && tainted_asks(f) { Rule::Ask } else { r }
     };
-    findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)));
+    // (A whole drive holds AgentWarden's own files too: what else is lost with it comes first.)
+    findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)).then(never_allowed(b).cmp(&never_allowed(a))));
     Assessment { rule: findings.first().map(rule).unwrap_or_default(), findings }
 }
 
