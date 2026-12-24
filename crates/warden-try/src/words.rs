@@ -101,9 +101,10 @@ pub fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> (String, String) {
         _ => String::new(),
     };
     let what = does(&q);
+    let hint = if by == "no_answer" { " You were asked on the AgentWarden page and did not answer in time." } else { "" };
     (
         format!("AgentWarden blocked this action: it would {what}.{why} {because_of} Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide."),
-        format!("AgentWarden blocked this: it would {what}.{why}"),
+        format!("AgentWarden blocked this: it would {what}.{why}{hint}"),
     )
 }
 
