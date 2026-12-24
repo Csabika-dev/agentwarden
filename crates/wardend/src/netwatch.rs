@@ -1276,9 +1276,10 @@ mod tests {
         drop(helper);
         assert!(row["looked_up"] == name.as_str() && row["ip"] == own.to_string(), "another name or address than this PC's own");
         assert_eq!((row["other_names"].as_u64(), row["suspicious"].is_null(), row["service"].is_null()), (Some(0), true, true));
-        let st = watch.status();
+        // (The name is there a moment before its round is counted.)
+        let st = wait_for("the end of that round", || Some(watch.status()).filter(|st| st["names"]["rounds"].as_u64() >= Some(1)));
         assert_eq!(st["names"]["available"], true);
-        assert!(st["names"]["rounds"].as_u64() >= Some(1) && st["names"]["entries"].as_u64() >= Some(1), "{}", st["names"]);
+        assert!(st["names"]["entries"].as_u64() >= Some(1), "{}", st["names"]);
         drop(listener);
         let _ = std::fs::remove_dir_all(&app.data);
     }

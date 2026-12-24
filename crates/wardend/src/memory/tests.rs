@@ -118,7 +118,7 @@ fn left_out(sh: &Shared, why: &str) -> u64 {
 }
 
 fn events(app: &AppRef, action: &str) -> Vec<Event> {
-    app.audit.query(&Filter { category: Some("memory".into()), ..Default::default() }).into_iter().filter(|e| e.action == action).collect()
+    app.audit.query(&Filter { category: action.split('.').next().map(Into::into), ..Default::default() }).into_iter().filter(|e| e.action == action).collect()
 }
 
 #[test]
