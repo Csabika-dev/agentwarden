@@ -81,6 +81,8 @@ the name and at the place it comes from:
 | A name that is almost a known one (`npm install lodahs`) | always asks, and names both |
 | A program that `npx` would download first: one of the usual build, test and check tools | goes ahead in a task that changes code |
 | Any other program that `npx` or `uvx` would download, in a task that did not call for installs | asks |
+| Nothing, because the project has the tool already: one of the usual build, test and check tools (`npx vitest`) | goes ahead. In a task that only asks something, one that changes the project's files (`npx prettier --write`) is asked about as a change, not as an install |
+| Nothing, because the project has the program already: another well-known one (`npx lighthouse`), in a task that did not call for installs | asks, and says that nothing is installed |
 | Anything from another place: an address, a git repository, another registry (`npm install zod --registry https://…`) | always asks, and names the place |
 | The same, said by a variable in the same line | always asks, and names the place |
 | The same, said by a list, a lock file or a setting that was changed in this session | always asks; when your request called for installs, the question names the file and the place |

@@ -30,6 +30,36 @@ pictures or other files written as one unbroken run of base64 (8,192 characters 
 The AI gateway takes the *sure* ones also out of what a sandbox sends to the AI. Besides, it has a list
 of its own, and it takes out the password in a connection address ([gateway.md](gateway.md)).
 
+## What Guard mode treats as keys
+
+Guard mode goes by the place, not by what is in the file, before an AI tool reads, copies, changes or sends it.
+Casual and Developer ask about these, and Strict refuses them:
+
+| What | For example |
+|---|---|
+| SSH and GPG keys | `~/.ssh/id_rsa`, `~/.gnupg/secring.gpg`, `~/keys/server.ppk` |
+| Logins of cloud services | `~/.aws/credentials`, `~/.azure/accessTokens.json`, `~/.config/gcloud/credentials.db`, `~/.kube/config` |
+| Passwords that the system keeps | `~/AppData/Local/Microsoft/Credentials/x`, `~/Library/Keychains/login.keychain-db`, `~/.local/share/keyrings/login.keyring`, `/etc/shadow` |
+| The profile of a browser: passwords, cookies, history | `~/AppData/Local/Google/Chrome/User Data/Default/Login Data`, `~/.mozilla/firefox/x.default/logins.json`, `~/Library/Safari/History.db` |
+| Password managers and crypto wallets | `~/passwords.kdbx`, `~/.password-store/mail.gpg`, `~/.bitcoin/wallet.dat` |
+| Saved logins of programs, and files named like them | `~/.npmrc`, `~/.netrc`, `~/.git-credentials`, `~/.docker/config.json`, `~/.config/gh/hosts.yml`, `~/credentials.json` |
+| Messages, e-mail, notes and phone backups on macOS and Linux | `~/Library/Messages/chat.db`, `~/.thunderbird/x.default/Mail/x` |
+| A command that prints a saved login | `gh auth token`, `gcloud auth print-access-token`, `git credential fill`, `cmdkey /list` |
+
+On every level it asks about these:
+
+| What | For example |
+|---|---|
+| Settings files that usually hold passwords | `.env`, `.env.production`, `.envrc` |
+| The history of what you typed | `~/.bash_history`, `~/.zsh_history`, `~/.psql_history` |
+| Other key files outside the project | `~/certs/server.pem`, `~/certs/server.key` |
+| One of the first table that lies in the project | `credentials.json`, `deploy/id_ed25519` |
+
+Only Strict asks about a `*.pem` or `*.key` file in the project. Not counted: the public half of a key (`*.pub`),
+`~/.ssh/config`, `~/.ssh/known_hosts` and `~/.aws/config`, examples such as `.env.example`, and the certificates of the
+authorities that every program trusts. A file or folder that you mark as protected counts like the first table. The lists are
+`crates/warden-core/src/guard/paths.rs` and `guard/unix.rs`; they are the same on every system.
+
 ## A project's `.env`
 
 Reading a `.env` asks: with the tool's own Read, with `cat`, `grep API_KEY .env`, `diff .env …` or

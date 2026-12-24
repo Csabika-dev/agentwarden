@@ -163,7 +163,8 @@ with the reason.
 **Process monitoring** reports starts (also a program replacing itself, `exec`) and exits with
 path, parent and full command line, from kqueue process events and a scan every 100 ms
 (libproc and `sysctl`, no administrator rights). Limits: a process that starts and ends between
-two scans can be missed, and exit codes are known for the first process and for processes seen
+two scans can be missed (the alert watcher therefore judges Claude Code's commands when its hook
+reports them, before they run), and exit codes are known for the first process and for processes seen
 before their parent collected them. Seeing every single process needs Endpoint Security, which
 requires an entitlement from Apple.
 

@@ -140,8 +140,8 @@ replaces them. See `docs/API.md` for the rest of the API.
     that AgentWarden does not know yet.
   - Every other encoded script, such as one in a command of the agent, stays an alert that pauses it.
   - Seven programs start with each command, and one of them is the agent's. That one counts towards
-    the alert "20 programs started within 10 seconds"; Claude Code's reader, AgentWarden's hooks and
-    the console host that Windows starts for each of them do not.
+    the alert "100 programs started within 10 seconds" (without a pause, once a run); Claude Code's
+    reader, AgentWarden's hooks and the console host that Windows starts for each of them do not.
 - **Links are never followed.** The agent can change everything in its workspace and in the
   folders it may write. That includes emptying a folder and turning it into a junction (a link)
   to somewhere else. Windows lets a sandbox make a junction only to a place it may write at that

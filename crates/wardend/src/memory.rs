@@ -906,8 +906,8 @@ pub fn session_checked(app: &AppRef, session_key: &str) -> bool {
 /// `answer`, what the AI tool got for it, shows signs of nothing else. Only this very content
 /// counts, wherever the file is: one more word in it is a finding of its own. (Sites are not asked
 /// about here: what they show can be different at every visit.) Reads the file; one that cannot be
-/// read, or is too big, is no false alarm.
-pub fn is_false_alarm(app: &AppRef, path: &str, answer: &str) -> bool {
+/// read, or is too big, is no false alarm. `path`: its name on the disk; `named`: as the tool said it.
+pub fn is_false_alarm(app: &AppRef, path: &str, named: &[String], answer: &str) -> bool {
     let Some(sh) = shared(app) else { return false };
     if sh.store.lock().unwrap().entries.iter().all(|e| e.dismissed.is_empty()) {
         return false;
@@ -920,7 +920,8 @@ pub fn is_false_alarm(app: &AppRef, path: &str, answer: &str) -> bool {
     let Some(bytes) = here() else { return false };
     let known = sh.store.lock().unwrap().is_false_alarm(&mem::sha256_hex(&bytes), Utc::now());
     // Tools write the path next to the text. What a file is called is not something it says.
-    known && !warden_core::inject::signs_beyond(&answer.replace(path, ""), &String::from_utf8_lossy(&bytes))
+    let answer = named.iter().map(String::as_str).chain([path]).filter(|n| !n.is_empty()).fold(answer.to_string(), |a, n| a.replace(n, ""));
+    known && !warden_core::inject::signs_beyond(&answer, &String::from_utf8_lossy(&bytes))
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;

