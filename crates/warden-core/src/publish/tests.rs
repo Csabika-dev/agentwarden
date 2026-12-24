@@ -433,13 +433,12 @@ fn a_yes_to_a_long_address_covers_that_one_only() {
     assert!(s.run(&push("one")).is_empty());
     let other = s.run(&push("two"));
     assert!(other.len() == 1 && other != asked, "{other:?}");
-    // The same for a long way to another folder.
-    let folder = |end: &str| s_other(&format!("git -C ../{}/{end} push", "b".repeat(150)));
-    assert!(folder("one").len() == 1 && folder("one") == folder("one") && folder("one") != folder("two"));
-}
-
-fn s_other(command: &str) -> Vec<String> {
-    Session { remotes: Ok(remotes()), approved: vec![], rules: vec![], aliases: vec![], changes: Changes::default() }.run(command)
+    // The same for a long way to another folder, which is named in full where it is compared.
+    let folder = |end: &str| format!("../{}/{end}", "b".repeat(150));
+    let one = s.run(&format!("git -C {} push", folder("one")));
+    let two = s.run(&format!("git -C {} push", folder("two")));
+    assert!(one.len() == 1 && one[0].starts_with("other:") && one == s.run(&format!("git -C {} push", folder("one"))) && one != two, "{one:?} {two:?}");
+    assert_eq!(steps(&format!("git -C {} push", folder("one")), "Bash")[0].other_repo, Some(folder("one")));
 }
 
 #[test]

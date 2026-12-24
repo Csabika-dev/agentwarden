@@ -110,8 +110,9 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// must not use them up, because after its limit the tool would just go on.
 const LATE: Duration = Duration::from_secs(6);
 /// How long this program looks where the protected places really are, all together. A disk in the
-/// network that stopped answering can keep a look for minutes.
-const LOOK: Duration = Duration::from_millis(300);
+/// network that stopped answering can keep a look for minutes. (The tests run many at a time on a
+/// busy computer; how long it takes is not what they are about.)
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 5_000 } else { 300 });
 /// The record of what happened without the daemon never grows past this.
 const MAX_OFFLINE_LOG: u64 = 256 * 1024;
 
