@@ -93,7 +93,7 @@ not an independent benchmark. [Repeat it on your PC](docs/TESTING.md#measured-th
 
 ## Install
 
-**Windows 10 and 11** (tried on Windows 11 Home only). No Rust and no compiler needed.
+**Windows 10 and 11** (tried on Windows 11 only). No Rust and no compiler needed.
 
 1. Download `AgentWarden-<version>-windows-x64.zip` from the
    **[latest release](https://github.com/Csabika-dev/agentwarden/releases/latest)** and unpack the whole zip.
@@ -163,8 +163,8 @@ separately. The code is Rust; the dashboard is plain HTML and JavaScript.
 ## What is tested
 
 More than 1,000 tests pass on each of Windows, Ubuntu and macOS on GitHub's machines. On Ubuntu and macOS they start
-real sandboxes and try to get out, and the end-to-end scripts run there too: with the real Claude Code and a stand-in for its
-AI model. On Windows these scripts, which start a sandbox and an AI tool, are run by hand on one Windows 11 PC.
+real sandboxes and try to get out. The end-to-end scripts start a sandbox and the real Claude Code, with a stand-in for its
+AI model. They run on GitHub's Ubuntu, macOS and Windows 11, and by hand on one PC with Windows 11.
 [Numbers, commands, and what is not proven](docs/TESTING.md).
 
 ## Known limitations
