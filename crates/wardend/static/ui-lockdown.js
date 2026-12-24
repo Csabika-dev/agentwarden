@@ -85,7 +85,9 @@ async function end() {
   if (!ok) return false;
   const r = await act('end lockdown', () => api('POST', '/api/lockdown/end', { by: 'dashboard' }), 'Lockdown ended');
   if (!r) return false;
-  st = r; if (AW.guard) await AW.guard.refresh();
+  // First what the light says without lockdown: in the other order the page shows for a moment
+  // what it said before.
+  if (AW.guard) await AW.guard.refresh();
   took(r);
   AW.focusAfter('#gd-h', '#content h1');
   return !r.on;
@@ -116,8 +118,8 @@ async function resumeAll() {
 }
 
 // What lockdown does about AI tools outside a sandbox. It must not promise a stop where no tool asks AgentWarden.
-const guardLine = () => (tools() === 0
-  ? 'No AI tool is protected yet, so lockdown stops sandboxes only.'
+const guardLine = () => (AW.isDemo() ? 'The demo does not check the AI tools you use, so lockdown stops its sandboxes only.'
+  : tools() === 0 ? 'No AI tool is protected yet, so lockdown stops sandboxes only.'
   : 'Protected AI tools can still read, but new commands and file changes are refused when they ask.');
 // What lockdown does not stop: protection is not a wall.
 const LIMITS = 'It cannot stop a command that is already running, a tool that ignores AgentWarden, or AI tools in the cloud. Close those yourself.';

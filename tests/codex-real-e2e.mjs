@@ -29,7 +29,8 @@
 //      hidden instructions are noticed, also in what a failing command printed;
 //   3. a session with direct tool calls: another working folder, a patch inside a shell
 //      command, a picture, an MCP tool; and a sub-agent;
-//   4. AgentWarden not running, lockdown, a project's own settings, the Strict profile.
+//   4. AgentWarden not running (the interactive Codex says so, once in a session), lockdown,
+//      a project's own settings, the Strict profile.
 // With --slow, instead of all that, what takes long (about two minutes): nobody answers, a
 // late answer, a question that Codex no longer waits for, long commands.
 // Lines: PASS and FAIL are checks. GAP is something known not to work; it does not fail the
@@ -388,6 +389,7 @@ async function setUp() {
       check(await s.shows(/Blocked by hook/) && /AgentWarden blocked this action/.test(s.text()), 'after a no Codex shows "Blocked by hook" with the reason', screen());
       await s.shows(/All done/);
       check(!log().some(l => l.new_text.includes(SECRET)), 'the model did not get the key');
+      check(!/is not running/.test(s.text()), 'while AgentWarden runs, Codex says nothing about it being off', screen());
       await s.calm();
       await s.enter('/quit');
       check(await Promise.race([s.ended, sleep(10000).then(() => 'still running')]) === 0, 'Codex ends as usual');
@@ -540,6 +542,28 @@ async function switchedOff() {
   await stopDaemon();
   r = await look();
   check(r.code === 0 && r.all.includes(SECRET), 'AgentWarden not running: Codex works as if it were not there', r.err.slice(-900));
+  // The person is told in Codex's own window.
+  const told = text => text.replace(/\s+/g, ' ').split('AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden.').length - 1;
+  gap(told(r.out + r.err), 'codex exec says that AgentWarden is not running', 'codex exec does not say that AgentWarden is not running; only the interactive Codex does');
+  play([]);
+  const s = hiddenConsole({ exe: CODEX, cwd: w.project, env: codexEnv(), scratch });
+  try {
+    const screen = () => s.text() + s.errors(), answered = n => until(() => s.text().split('All done.').length - 1 === n);
+    await s.shows(/Ask Codex/);
+    await s.calm();
+    await s.enter('Say hello.');
+    await answered(1);
+    await s.calm();
+    check(told(s.text()) === 1, 'the interactive Codex says so with the first request', screen());
+    await s.enter('Say hello again.');
+    const second = await answered(2);
+    await s.calm();
+    check(second && told(s.text()) === 1, 'and only once in a session', screen());
+    await s.enter('/quit');
+    check(await Promise.race([s.ended, sleep(10000).then(() => 'still running')]) === 0, 'and it ends as usual');
+  } finally {
+    await s.close();
+  }
   await startDaemon();
   const missed = await until(async () => (await events('guard.missed'))[0]);
   check(/did not check 1 action/.test(missed?.summary), 'afterwards AgentWarden says that one action was not checked', missed?.summary);

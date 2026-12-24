@@ -186,7 +186,8 @@ lockdown). `ui-lockdown.js` puts the banner above every other page itself.
   `FOR_MODEL`).
 - `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
   `protected` is empty the dashboard says "No AI tool is protected yet, so lockdown stops sandboxes
-  only."
+  only." A tool whose check stopped working is not in `protected` but in `attention`: STOP ALL names it and says
+  that its window has to be closed by hand.
 - Tested with the real Claude Code in `tests/guard-e2e.mjs` (section 13), also with the daemon
   stopped.
 

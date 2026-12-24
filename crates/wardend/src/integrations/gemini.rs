@@ -112,6 +112,7 @@ impl Tool for GeminiCli {
             "A search through a whole folder is not looked at file by file: lines it finds in a file with passwords reach the AI.",
             "When an editor drives Gemini CLI (ACP mode), and in its a2a server, tools run without checks.",
             "If the check fails, is missing or takes too long, Gemini CLI goes on without it. Gemini CLI has no setting to make it stop instead.",
+            "If AgentWarden is not running, Gemini CLI goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. It tells you so when a session starts.",
             "A project you trusted can switch hooks off, or disable AgentWarden's check by name, in its own settings.",
             "A web fetch that names several addresses is refused: AgentWarden checks one address at a time.",
             "Gemini Code Assist in an editor is not covered.",
