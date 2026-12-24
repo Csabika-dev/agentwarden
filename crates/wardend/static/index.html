@@ -1165,7 +1165,7 @@ async function pollStatus() {
   // is asked for once, and again when it has read everything anew.
   const now = recordState();
   if (now.state === 'changed' && (!S.verify || was.state !== 'changed' || was.checked !== now.checked)) verifyAudit(false);
-  renderPills(); renderStopAll();
+  renderName(); renderPills(); renderStopAll();
   if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts' || S.tab === 'audit') updateMounted();
 }
 async function refreshSandboxes() {
@@ -1493,8 +1493,16 @@ function timelinePush(e) {
 
 // ---------------------------------------------------------------- chrome rendering
 const renderChrome = gated(() => { renderSidebar(); renderPills(); renderStopAll(); renderHeader(); renderTabs(); });
+/** Demo.ps1 runs a copy with data of its own, which looks just like the one a person uses. */
+const isDemo = () => !!(S.status && S.status.demo);
+let nameSaid = null;
+function renderName() {
+  if (nameSaid === isDemo()) return;
+  nameSaid = isDemo();
+  $('#brand').replaceChildren(...[icon('shield'), h('span', {}, 'AgentWarden'), nameSaid ? h('span', { class: 'badge', title: 'This is the demo. It does not check the AI tools you use on this PC.' }, 'Demo') : null].filter(Boolean));
+}
 function renderBrand() {
-  $('#brand').replaceChildren(icon('shield'), h('span', {}, 'AgentWarden'));
+  renderName();
   $('#protectPc').replaceChildren(icon('sandbox'), 'Run an agent in a sandbox');
   $('#protectPc').onclick = () => (AW.openProtect ? AW.openProtect() : openNewSandbox());
   $('#newSb').replaceChildren(icon('plus'), 'New sandbox, all options');
@@ -3367,10 +3375,16 @@ async function stopAll() {
       : `Open AgentWarden again and use the button there: ${howToStart()}.`)),
     h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
   const targets = S.sandboxes.filter(isActive), n = targets.length, tools = await protectedTools();
-  if (!n && tools === 0) { toast('warn', 'Nothing to stop', 'No sandbox is running and no AI tool is protected.'); return; }
+  // A tool whose check does not work does not ask, so nothing here reaches it.
+  const lost = AW.guard && AW.guard.outOfReach ? AW.guard.outOfReach() : [];
+  const byHand = lost.length ? `${lost.length < 3 ? lost.join(' and ') : `${lost.slice(0, -1).join(', ')} and ${lost.at(-1)}`} ${lost.length === 1 ? 'does' : 'do'} not ask AgentWarden at the moment, so this cannot stop ${lost.length === 1 ? 'it' : 'them'}. Close ${lost.length === 1 ? 'its window' : 'their windows'} yourself.` : '';
+  if (!n && tools === 0 && byHand) return void openDialog(close => h('div', { class: 'dlg-body' }, h('h2', { id: 'dlgTitle' }, `AgentWarden cannot stop ${lost.length === 1 ? 'this one' : 'these'}`), h('p', { id: 'dlgBody' }, byHand),
+    h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
+  if (!n && tools === 0) { toast('warn', 'Nothing to stop', isDemo() ? 'No sandbox is running. The demo does not check or stop the AI tools you use.' : 'No sandbox is running and no AI tool is protected.'); return; }
   const choice = await openDialog(close => h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close('lockdown'); } },
     h('h2', { id: 'dlgTitle' }, 'Stop all agents?'),
     h('p', { id: 'dlgBody' }, 'Sandboxes are paused and cut off. Protected AI tools are refused new commands and file changes when they ask. A command that is already running continues.'),
+    byHand ? h('p', {}, h('strong', {}, byHand)) : null,
     h('div', { class: 'dlg-actions' },
       h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(null) }, 'Cancel'),
       n ? h('button', { type: 'button', class: 'btn', onclick: () => close('sandboxes') }, n === 1 ? 'Only stop the sandbox' : `Only stop the ${n} sandboxes`) : null,
@@ -3595,6 +3609,7 @@ const AW = window.AW = {
 Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
 Object.assign(AW, { isFullPath, pathExample, pathKey, inFolder, keyMissing, keyHint });
 Object.assign(AW, { onWindows, howToStart, osName }); // the words that fit the system
+Object.assign(AW, { isDemo });
 
 // ---------------------------------------------------------------- boot
 function boot() {

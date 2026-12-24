@@ -87,6 +87,9 @@ most for your safety:
 
 - The Windows programs are not code-signed, so Windows will probably warn before they start, and Smart App Control can block them.
 - Automatic updates wait for a publisher key. Until then you update by hand.
+- While AgentWarden is off, a program that takes its port, even one of another user, can catch the dashboard's old key and make an open
+  dashboard or the tray icon show something false. The key opens nothing once AgentWarden runs again; only an automatic update will
+  keep it ([guard.md](features/guard.md#how-it-works)).
 - The Linux and macOS programs are not signed either. macOS may refuse to start programs from a file that a browser saved;
   [INSTALL.md](INSTALL.md#linux-and-macos) says what to do.
 - No human security expert has reviewed the code ([reviews so far](SECURITY-REVIEW.md)).

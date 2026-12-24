@@ -61,9 +61,13 @@ built first. What is different on the other two, and which tests ran there:
      throwaway files (`/tmp`, `%TEMP%`), caches of programs (`~/.cache/pip`,
      `~/.npm/_cacache`), folders that tools build again whose name says so
      (`../api/node_modules`), and files the session made itself.
-   - **Strict**: asks about every kind of risk, also the small ones, and blocks
-     the dangerous cases: reading your keys and passwords, dangerous system
-     changes, downloading and running programs, and disguised commands.
+   - **Strict**: edits in the project and its own commands, such as tests, go
+     ahead when your request needs them. It asks before riskier steps that your
+     request names, also small ones (installing, deleting, uploading, new
+     websites), and refuses them when your request does not name them (see
+     [Automatic permissions](auto-permissions.md)). It blocks the dangerous
+     cases: reading your keys and passwords, dangerous system changes,
+     downloading and running programs, and disguised commands.
    - **Custom**: your own allow / ask / block per kind. Small everyday cases (a
      file in the project, the project's own packages) stay allowed.
 3. Work as usual. When something needs your answer, the AI tool asks you itself
@@ -88,7 +92,8 @@ built first. What is different on the other two, and which tests ran there:
 6. **When AgentWarden is not running**, tools keep working. By default nothing
    is checked then. You can choose to block everything that would need a question
    instead; that works for Claude Code only (see limits).
-   Claude Code tells you so at the start of a session. When AgentWarden is back,
+   Claude Code and Gemini CLI tell you so at the start of a session, and Codex
+   with your first request; the other tools say nothing. When AgentWarden is back,
    it tells you how many actions went ahead unchecked.
 7. **When AgentWarden runs but does not answer** a tool within five seconds, or
    stops while it works on the answer, that is not the same as switched off:
@@ -173,6 +178,13 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   of it reaches the tool. As long as the process that `warden-guard.json` names
   may still be your `wardend`, it counts as "did not answer" instead: a damaged
   token file does not switch the check off.
+- **The dashboard's key is not protected like that.** An open dashboard page and,
+  on Windows, the tray icon and setup send it to whatever answers on the port, and
+  believe the answer. A key caught that way opens nothing once AgentWarden runs
+  again, because every start makes a new one. Only the restart of an
+  [automatic update](updates.md) will keep it (today no copy updates itself): a
+  program of another user that takes the port in just those seconds could then
+  answer questions and end a lockdown until AgentWarden is started again.
 - **Without an answer.** Whatever goes wrong, the hook program prints nothing and
   exits with 0, which every tool reads as "no opinion", so a problem in
   AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
@@ -182,8 +194,9 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   has Claude Code ask you about a delete or a risky step (in a mode where Claude
   Code does not ask, it refuses). Every action that goes ahead without an answer,
   and every result nobody looked at, leaves a line in `guard/offline.jsonl`, which
-  the daemon takes in and reports (`guard.missed`). At the start of a Claude Code
-  session it prints one message when the daemon is off. It is a console program on
+  the daemon takes in and reports (`guard.missed`). At the start of a session in
+  Claude Code, Codex or Gemini CLI it prints one message for you when the daemon
+  is off. It is a console program on
   purpose: tools that start hooks through a shell wait only for console
   programs. Tools start hooks hidden, so no window shows. Its test variables
   (`WARDEN_GUARD_DATA`, `WARDEN_GUARD_PORT`, `WARDEN_HOME`) work only in debug
@@ -318,14 +331,16 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
   passwords and keys hidden. `guard.session` carries `tool_name`. `guard.trust` carries `reason`
-  (`memory` when only security memory's warning was cleared).
+  (`memory` when only security memory's warning was cleared, `same_warning` for the other sessions of the
+  folder that the same click cleared). `guard.plan` carries `ruled_out`: what the person's request says no to.
 
 API (dashboard sign-in required): `GET /api/guard/state` (`changes_noted` grows each time an action
 that may have changed files has finished: a reason to fetch the sessions again, not a count of changes; it starts at 0
 with the service. `alarm` is what the light calls out, or null: `{kind: "blocked"|"injection"|"unanswered",
 tool_name, text, session, more}`; `text` ends "it wanted to ..." or "hidden instructions in ...", or is a whole
 sentence; `session` is empty for what the hook program stopped while AgentWarden was off; `more` counts the others.
-`copies` is `{bytes, limit_bytes}` of all sessions together), `GET`/`PUT
+`copies` is `{bytes, limit_bytes}` of all sessions together; `protected`: the ids of the tools whose steps
+are checked right now; `attention`: of those that need something from you, a tool can be in both), `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,

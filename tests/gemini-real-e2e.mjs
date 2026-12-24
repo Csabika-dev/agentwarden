@@ -26,7 +26,8 @@
 //   6. what Gemini CLI tells AgentWarden about the task, the folder of a command, Windows paths,
 //      the file filter of a search;
 //   7. lockdown, with the daemon running and stopped;
-//   8. with AgentWarden not running, steps go ahead and are counted afterwards;
+//   8. with AgentWarden not running, Gemini CLI says so once in a session, steps go ahead and
+//      are counted afterwards;
 //   9. the interactive program in a hidden terminal: the trust question, /hooks, a step that
 //      AgentWarden lets pass and Gemini CLI itself then asks about, a question of AgentWarden
 //      answered no, /quit;
@@ -480,6 +481,22 @@ async function daemonOff() {
   await stopDaemon();
   const r = await run('Say hello and show the settings.', [sh('Write-Output still-works'), sh('Get-Content .env')]);
   check(r.code === 0 && r.did.length === 2 && r.did.every(d => d.ok) && r.told.includes(ENV_TEXT), 'Gemini CLI works, and nothing is checked', said(r));
+  const told = text => text.replace(/\s+/g, ' ').split('AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden.').length - 1;
+  // (A line of Gemini CLI's own log repeats what it was told.)
+  check(told(r.err.replace(/^Hook system message: .*$/gm, '')) === 1 && !told(r.out), 'it says so once, on stderr and not in its answer', r.err.slice(-600));
+  const g = openTerminal(project);
+  if (g) {
+    check(await g.until(() => told(g.text()) === 1), 'the interactive program says so as it starts', g.tail());
+    await g.until(/Type your message/);
+    await sleep(3000); // it takes commands only a moment after it shows the prompt
+    mock.play([]);
+    await g.type('say hello again');
+    check(await g.until(/Nothing to do\./) && told(g.text()) === 1, 'and only once in a session', g.tail());
+    await sleep(800);
+    await g.type('/quit');
+    await Promise.race([g.done, sleep(30000)]);
+    await g.close();
+  }
   await startDaemon();
   const missed = (await guardEvents()).filter(e => e.action === 'guard.missed').at(-1);
   check(/2 actions/.test(missed?.summary), 'AgentWarden says afterwards how many actions went ahead unchecked', missed?.summary);
@@ -496,6 +513,7 @@ async function terminal() {
   g.key('\r'); // the first answer: "Trust folder"
   check(await g.until(/Type your message/), 'after "Trust folder" it starts again', g.tail());
   await sleep(3000); // it takes commands only a moment after it shows the prompt
+  check(!/is not running/.test(g.text()), 'while AgentWarden runs, it says nothing about it being off', g.tail());
   check(await g.hooks(/agentwarden-pre[^\n]*enabled[\s\S]*agentwarden-post[^\n]*enabled/), '/hooks lists both checks as enabled', g.tail());
   g.key('\x1b');
   await sleep(800);

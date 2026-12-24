@@ -208,7 +208,11 @@ fn every_tool_can_be_protected_and_put_back() {
         let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), !tried);
         assert_eq!(checks.iter().any(|c| c.starts_with("Tested with the real program on Windows") && c.ends_with(&format!("not yet on {SYSTEM}."))), tried && !tool.tested_on().contains(&SYSTEM), "{checks:?}");
-        assert!(!entry["limits"].as_array().unwrap().is_empty());
+        // Every row says what happens while AgentWarden is off, and whether the tool tells the
+        // person (`tells_the_person` in the hook program).
+        let off: Vec<&str> = entry["limits"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|l| l.starts_with("If AgentWarden is not running, ")).collect();
+        let tells = ["claude-code", "codex", "gemini"].contains(&tool.id());
+        assert!(matches!(off[..], [l] if l.contains(if tells { " tells you so when " } else { ", and nothing in " })), "{}: {off:?}", tool.id());
         // What was written is what the dialect of that tool is registered for.
         let found = hooks_in(tool, &tool.hook_file(&s.env));
         assert!(!found.is_empty() && found.iter().all(|o| same_file(&o.program, &program)), "{}", tool.id());
@@ -282,8 +286,34 @@ fn notices_when_protection_stops_working() {
     stand_in(&moved);
     protect(&app, &s.env, &moved, "gemini", false, "user").ok().unwrap();
     assert_eq!(status(Some(&moved)).0, "protected");
-    assert!(status(Some(&program)).2.contains("another copy of AgentWarden"));
-    assert!(list_with(&s.env, Some(&program)).1.is_empty(), "the other copy still checks: nothing broke");
+    let look = || {
+        let (list, broken) = list_with(&s.env, Some(&program));
+        let e = list.iter().find(|e| e["id"] == "gemini").unwrap();
+        assert!(e["status"] == "needs_attention" && e["level"] == "none" && e["next_step"] == "Click Protect to point it at this copy.", "{e}");
+        assert!(checked_and_waiting(&list).0.is_empty(), "this AgentWarden does not check it");
+        (e["checks"].to_string(), e["why"].as_str().unwrap().to_string(), broken.len())
+    };
+    let (checks, why, broken) = look();
+    assert!(checks.contains("starts another copy of AgentWarden (") && checks.contains("that is not running, so nothing is checked."), "{checks}");
+    assert_eq!((why.as_str(), broken), ("Its check starts another copy of AgentWarden that is not running, so nothing is checked.", 1), "it was protected here");
+    // Never protected here: something to know about, and nothing that broke.
+    remember(&s.env.data, "gemini", false).unwrap();
+    assert_eq!(look().2, 0);
+    remember(&s.env.data, "gemini", true).unwrap();
+    // The small file next to that program says whom it asks: a copy that runs, or this very one
+    // by another name.
+    let theirs = s.dir.join("their data");
+    let names = |data: &Path| std::fs::write(moved.with_file_name("warden-guard.json"), json!({ "data": data, "port": crate::guard::own_port(), "pid": std::process::id() }).to_string()).unwrap();
+    names(&theirs);
+    assert!(look().1.ends_with("that is not running, so nothing is checked."), "its process is there, and its data folder is not in use");
+    let running = crate::state::lock_data_dir(&theirs).unwrap();
+    let (checks, why, _) = look();
+    assert!(checks.contains("That copy decides what Gemini CLI may do, not this one."), "{checks}");
+    assert_eq!(why, "Another copy of AgentWarden checks this tool, not this one.");
+    drop(running);
+    names(&s.env.data);
+    assert_eq!(status(Some(&program)).0, "protected", "it asks this one");
+    std::fs::remove_file(moved.with_file_name("warden-guard.json")).unwrap();
     std::fs::remove_file(&moved).unwrap();
     let (state, _, checks) = status(Some(&program));
     assert_eq!(state, "needs_attention");
@@ -404,7 +434,12 @@ fn a_change_of_profile_shows_until_protect_is_clicked_again() {
         assert_eq!(entry["level"], tool.level(), "{id}: the check still runs");
         assert!(entry["checks"].to_string().contains("before you chose the Strict profile"), "{id}: {}", entry["checks"]);
         assert_eq!(entry["next_step"], "Click Protect to apply the Strict profile.");
-        assert!(list_with(&strict, Some(&program)).1.is_empty(), "{id}: out of date, not broken");
+        assert_eq!(entry["why"], OTHER_LEVEL, "{id}");
+        let (list, broken) = list_with(&strict, Some(&program));
+        assert!(broken.is_empty(), "{id}: out of date, not broken");
+        // STOP ALL reaches it, and the light says that something is left to do.
+        let (checked, waiting) = checked_and_waiting(&list);
+        assert!(checked.contains(&&json!(id)) && waiting.contains(&&json!(id)), "{id}: {checked:?} {waiting:?}");
 
         assert_eq!(protect(&app, &strict, &program, id, false, "user").ok().unwrap()["status"], "protected", "{id}");
         // And back again.
@@ -948,6 +983,40 @@ fn the_strict_profile_is_read_from_the_guard_settings() {
     assert!(!strict_profile(&data));
     std::fs::write(data.join("guard.json"), r#"{ "profile": "strict" }"#).unwrap();
     assert!(strict_profile(&data));
+}
+
+/// The demo runs beside the AgentWarden a person uses: it says of every tool that it does not
+/// check it, and changes nobody's settings.
+#[tokio::test]
+async fn the_demo_leaves_the_persons_tools_alone() {
+    use tower::ServiceExt;
+    let app = crate::api::test_app_for("int-demo");
+    std::fs::write(app.data.join(".agentwarden-demo"), "").unwrap();
+    let ask = |method: &str, path: &str, body: &str| {
+        let req = axum::http::Request::builder().method(method).uri(path).header("host", "127.0.0.1:7878").header("x-warden", "1").header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", app.tokens.user)).body(axum::body::Body::from(body.to_string())).unwrap();
+        let router = crate::api::router(app.clone());
+        async move {
+            let res = router.oneshot(req).await.unwrap();
+            let (status, body) = (res.status(), http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes());
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        }
+    };
+    let (status, list) = ask("GET", "/api/integrations", "").await;
+    let list = list.as_array().unwrap();
+    assert!(status == StatusCode::OK && list.len() == tools().len() + NOT_COVERED.len());
+    for e in list {
+        assert!(e["can_protect"] == false && e["level"] == "none" && matches!(e["status"].as_str(), Some("not_supported" | "not_installed")), "{e}");
+        assert!(e["why"].as_str().unwrap().starts_with("This is the demo: it does not check"), "{e}");
+    }
+    assert!(checked_and_waiting(list).0.is_empty() && checked_and_waiting(list).1.is_empty());
+    let changes = [("POST", "/api/integrations/gemini/preview", "{}"), ("POST", "/api/integrations/gemini/protect", "{}"), ("POST", "/api/integrations/gemini/unprotect", "{}"), ("POST", "/api/integrations/protect", r#"{"ids":["gemini"]}"#), ("PUT", "/api/decoy/guard", r#"{"on":true}"#)];
+    for (method, path, body) in changes {
+        let (status, said) = ask(method, path, body).await;
+        assert!(status == StatusCode::CONFLICT && said["error"].as_str().unwrap().starts_with("This is the demo: "), "{path}: {status} {said}");
+    }
+    assert!(events(&app).is_empty(), "nothing was changed");
+    assert_eq!(ask("GET", "/api/status", "").await.1["demo"], true);
 }
 
 #[test]

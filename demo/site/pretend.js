@@ -271,7 +271,7 @@ function state() {
   alarms = alarms.filter(a => Date.now() - Date.parse(a.ts) < CALLED_FOR);
   const light = ask('light', { protected: 1, lockdown: lock.on, alarms, pending, paused: until, paused_tool: p && p.tool });
   const copies = { bytes: sessions.flatMap(s => [...s.kept.values()]).reduce((n, k) => n + (k.first?.size || 0) + (k.present?.size || 0), 0), limit_bytes: MOST_COPIES };
-  return { ...light, paused: p, profile: config.profile, protected: [TOOL], pending, today: { ...today }, last, lockdown: lock.on, problem: null, problem_stays: false, changes_noted: noted, copies };
+  return { ...light, paused: p, profile: config.profile, protected: [TOOL], attention: [], pending, today: { ...today }, last, lockdown: lock.on, problem: null, problem_stays: false, changes_noted: noted, copies };
 }
 /** The person has looked. Only what the light is about goes off it: an open question or lockdown stays. */
 function markSeen() {

@@ -135,11 +135,11 @@ pub fn own_port() -> u16 {
 /// The hook program every protected tool runs: `<this>` + `["hook", <tool id>, <event>]`.
 /// It sits next to wardend and finds this daemon through a small file next to itself,
 /// so the command line needs no folder or port (and no quoting beyond its own path).
-/// Each call writes that file again, so it always names this daemon.
+/// Each call writes that file again, so it always names this daemon (see [`left_alone`]).
 pub fn hook_program() -> Result<PathBuf, NotUsable> {
     let exe = expected_program()?;
     in_order(&exe)?;
-    if let Some(data) = store::started_data() {
+    if let Some(data) = store::started_data().filter(|data| !left_alone(&exe, data)) {
         write_hook_file(&exe, &data, PORT.load(Ordering::Relaxed))
             .map_err(|e| NotUsable::not_ready(format!("cannot be set up, because {HOOK_FILE} next to it could not be written ({e:#})"), "Check that AgentWarden may write in its own folder"))?;
     }
@@ -188,6 +188,61 @@ fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
 }
 
+/// Whether the demo leaves the small file next to this hook program as it is, because it leads
+/// to the AgentWarden a person uses from the same folder. Otherwise the demo would decide what
+/// their own AI tools may do, also while theirs is not running.
+pub fn left_alone(exe: &Path, data: &Path) -> bool {
+    crate::state::is_demo(data) && data_of(exe).is_some_and(|theirs| theirs != data && theirs.is_dir())
+}
+
+/// Whether the hook program at this place asks this very daemon: it can be known by two names.
+pub fn asks_here(exe: &Path, data: &Path) -> bool {
+    let port = PORT.load(Ordering::Relaxed);
+    hook_file_of(exe).is_some_and(|v| v["data"].as_str().map(Path::new) == Some(data) && v["port"] == port && v["pid"] == std::process::id())
+}
+
+/// Whether an AgentWarden answers the hook program at this place: the process its small file names
+/// is there, and somebody holds that one's data folder. (The process comes first: to try the lock
+/// could get in the way of a daemon that starts in this moment.)
+pub fn is_answered(exe: &Path) -> bool {
+    let Some(v) = hook_file_of(exe) else { return false };
+    let there = v["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).is_some_and(process_is_there);
+    there && v["data"].as_str().is_some_and(|data| crate::state::data_dir_in_use(Path::new(data)))
+}
+
+#[cfg(windows)]
+fn process_is_there(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    // SAFETY: plain Win32 calls on a handle this function opens and closes itself.
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            // Access denied (5): it is there, and belongs to somebody else.
+            return std::io::Error::last_os_error().raw_os_error() == Some(5);
+        }
+        let there = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        CloseHandle(h);
+        there
+    }
+}
+
+#[cfg(unix)]
+fn process_is_there(pid: u32) -> bool {
+    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else { return false };
+    // SAFETY: signal 0 is sent to nobody, it only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) }
+}
+
+/// The data folder of the daemon that the hook program at this place asks.
+fn data_of(exe: &Path) -> Option<PathBuf> {
+    hook_file_of(exe)?["data"].as_str().map(PathBuf::from)
+}
+
+fn hook_file_of(exe: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(exe.with_file_name(HOOK_FILE)).ok()?).ok()
+}
+
 /// Puts back what a hook needs to reach this daemon, where it is gone: the key the hook
 /// program shows, and the small file that says where the daemon is. A program that cleans up,
 /// or a person tidying a folder, can take either away while the daemon runs, and then nothing
@@ -209,7 +264,7 @@ fn put_back(app: &AppRef, exe: &Path, port: u16) -> anyhow::Result<Vec<&'static 
             back.push("guard.token");
         }
     }
-    if gone(&exe.with_file_name(HOOK_FILE), &|t| leads_to_a_daemon(t, &app.data, port)) {
+    if !left_alone(exe, &app.data) && gone(&exe.with_file_name(HOOK_FILE), &|t| leads_to_a_daemon(t, &app.data, port)) {
         write_hook_file(exe, &app.data, port)?;
         back.push(HOOK_FILE);
     }

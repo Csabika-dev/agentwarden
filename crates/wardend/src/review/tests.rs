@@ -425,8 +425,8 @@ async fn a_slow_or_unloaded_model_never_holds_up_the_question() {
     let _ = std::fs::remove_dir_all(&app2.data);
 
     // Ollama is not running: no opinion, at once.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let off: &'static LocalAi = Box::leak(Box::new(LocalAi::at_port(closed)));
+    let (_taken, nobody) = crate::testdir::nobody();
+    let off: &'static LocalAi = Box::leak(Box::new(LocalAi::at_port(nobody.port())));
     let app3 = app_with("review-down", Mode::Refuse, true);
     assert_eq!(opinion(off, &app3, UPLOAD).await, Opinion::None);
     assert_eq!(why_not(&app3), ("failed".to_string(), "Ollama is not running on this PC.".to_string()));

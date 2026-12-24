@@ -85,6 +85,9 @@ What is new in each version, in plain words. The full list of commits is on
   dashboard always opens there, not on a sandbox, and a page that you load again stays where it was.
 - **Questions** say who wants to do what, why it is asked, and what cannot be undone. They show the whole command. A
   double click or a held Enter key can no longer answer a question you have not read.
+- **Codex and Gemini CLI, too, tell you when a session starts that AgentWarden is off.** Before, only Claude Code did.
+- **One warning is one row.** When several sessions work in a folder where hidden instructions were found, one click
+  clears the warning in all of them. A second button says that it was a false alarm.
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
   pass otherwise. The same goes for "don't delete anything".
 - **Fewer questions about ordinary work:** of {{DAY_TOTAL}} ordinary actions in our test, the Casual level asks about
@@ -115,7 +118,17 @@ What is new in each version, in plain words. The full list of commits is on
   by itself is no longer called "Stopped" after a restart of AgentWarden.
 - Cutting an agent's network yourself no longer raises the alert "Repeated blocked network attempts" about it.
 - "STOP ALL AGENTS" in a tab that is no longer signed in says so and names another way. Before, nothing happened.
-- Rules that you changed and did not save are kept while the page is open, and "Save changes" stays in view.
+- After a change to Strict or back, a tool that AgentWarden was still checking counted as unprotected, also for "STOP ALL
+  AGENTS". Now it counts as what it is, and one button writes its check again for the new level.
+- The demo leaves the AI tools you use alone and says so. Before, it could make them ask the demo instead of the
+  AgentWarden you have installed.
+- A tool whose check starts another copy of AgentWarden says so, and whether that copy is running.
+- The line about what a task may do, and the description of the Strict level, promised questions that did not come. They
+  now say "bigger deletes" and "unknown packages" where small deletes and well-known packages go ahead.
+- A path to a program that does not exist is said when you make the sandbox, not when you start the agent.
+- AI add-ons no longer lists AgentWarden's own safety skill as something to look at.
+- Rules that you changed and did not save are kept while the page is open, also when a website is allowed meanwhile, and
+  "Save changes" stays in view.
 - The incident report can be read in a narrow window.
 - The record no longer says "You" for what the security test did with its own sandbox.
 - A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
