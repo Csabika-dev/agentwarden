@@ -46,8 +46,8 @@ Every change since the starting point: https://github.com/Csabika-dev/agentwarde
 
 <!-- POLISH-ROUND: check against what was really merged -->
 **The last round.** On December 23 nine AI reviewers tried the finished program, among them a judge, a newcomer and a security tester. They wrote down 101 findings. {{AUDIT_FIXED}} of them are fixed, and new reviewers then attacked the result once more. The changes that matter most:
-- `K=~/.ssh/id_rsa; cat $K` no longer reads a private key without a question. Before, even the strictest level missed it. My test holds {{MISS_TOTAL}} risky actions that the documents promise to notice: version 0.2.1 missed {{MISS_OLD}} of them, this one misses {{MISS_NEW}}.
-- Ordinary work causes about a third of the questions: {{DAY_NEW}} for {{DAY_TOTAL}} ordinary actions, before {{DAY_OLD}}.
+- `K=~/.ssh/id_rsa; cat $K` no longer reads a private key without a question. Before, even the strictest level missed it. My test holds 228 risky actions that today's documents promise to notice: version 0.2.1 missed 83 of them, this one misses none.
+- Ordinary work causes less than a third of the questions it did before: 27 for 370 ordinary actions, instead of 95.
 - AgentWarden knows thousands of well-known packages. It always asks about a name that only looks like one, such as `reqeusts`.
 - Only the person's own words can widen what a task may do. An AI tool also writes notes and prompts to itself, and those no longer count.
 - AgentWarden starts with Windows, and Claude Code says so when it is off.
