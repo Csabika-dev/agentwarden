@@ -16,7 +16,7 @@ use super::calls::{self, Lang};
 use super::paths::{file_name, glob, is_absolute, Folder, Places, ENV_FILE};
 use super::{own, starters};
 use super::unix::{self, meant};
-use super::vars::{assignment, closing, ps_text, sign, Mark, Sure, Vars, MAX_BRACKET};
+use super::vars::{assignment, closing, given_back, ps_text, sign, Cuts, Mark, Opens, Sure, Vars, MAX_BRACKET};
 use super::{named, quoted, Announced, Category, Finding, Found, GuardConfig, Way};
 use crate::deletes::{Discard, GitDiscard};
 use crate::event::Severity::{self, High, Low, Medium};
@@ -551,6 +551,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                                 end_word!();
                             }
                             if !piece.is_empty() {
+                                if m.bare || m.quoted || m.open != Opens::Nothing {
+                                    mark.begins(if m.open == Opens::Nothing { Opens::Output } else { m.open });
+                                }
                                 quoted.push((word.len(), word.len() + piece.len()));
                                 word.push_str(piece);
                                 mark = Mark { bare: mark.bare | m.bare, quoted: mark.quoted | m.quoted, plain: mark.plain | m.plain, ..mark };
@@ -562,6 +565,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     } else {
                         if gives == Gives::Output && word.ends_with('@') && sh == Sh::Ps {
                             word.pop();
+                        }
+                        if gives == Gives::Output {
+                            mark.begins(Opens::Output);
                         }
                         let alone = word.is_empty() && redirect.is_none() && (seg.words.len(), files) == seg.begun;
                         let text = brackets::source(&c[from.min($end)..$end], gives, &mut out.room);
@@ -607,6 +613,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 if signs {
                     word.pop();
                     mark.bare = word.contains('$');
+                    if !mark.bare {
+                        mark.open = Opens::Nothing;
+                    }
                 }
                 mark.text |= !in_word || word.ends_with('=');
                 in_word = true;
@@ -735,6 +744,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
             // `git rev-parse --git-dir`/hooks/x: a part of the word that can be worked out.
             '`' if sh == Sh::Bash && place_end(&c, i + 1, '`').is_some() => {
                 let end = place_end(&c, i + 1, '`').unwrap_or(i);
+                mark.begins(Opens::Output);
                 let start = word.len();
                 word.extend(&c[i..=end]);
                 quoted.push((start, word.len()));
@@ -903,6 +913,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
             // The same as `$(git rev-parse --git-dir)/hooks/x` (PowerShell: also without the `$`).
             '(' if ((word.ends_with('$') && sh != Sh::Cmd) || (sh == Sh::Ps && !in_word)) && place_end(&c, i + 1, ')').is_some() => {
                 let end = place_end(&c, i + 1, ')').unwrap_or(i);
+                if mark.open == Opens::Variable && word.find('$') == Some(word.len() - 1) {
+                    mark.open = Opens::Output;
+                }
                 if !in_word {
                     word.push('$');
                 }
@@ -946,7 +959,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 if runs {
                     word.pop();
                     in_word = !word.is_empty();
-                    mark = if in_word { Mark { bare: word.contains('$'), ..mark } } else { Mark::default() };
+                    let before = word.contains('$');
+                    mark = if in_word { Mark { bare: before, open: if before { mark.open } else { Opens::Nothing }, ..mark } } else { Mark::default() };
                 }
                 let file = sh == Sh::Bash && !in_word && i > 0 && matches!(c[i - 1], '<' | '>');
                 let sets = filled_by_bracket(&seg.words, &word, sh).is_some();
@@ -1005,6 +1019,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
             }
             _ => {
                 word.push(c[i]);
+                if ch == '$' || (ch == '%' && sh == Sh::Cmd) {
+                    mark.begins(Opens::Variable);
+                }
                 mark.bare |= matches!(ch, '$' | '%' | '!');
                 in_word = true;
             }
@@ -1223,13 +1240,18 @@ fn place_end(c: &[char], from: usize, close: char) -> Option<usize> {
 
 /// `$(git rev-parse --git-dir)` and the like in a word, put in.
 fn with_places(s: &str) -> String {
+    each_place(s, place_of)
+}
+
+/// Every command in a word of which `place` knows what it prints, put in.
+fn each_place(s: &str, place: impl Fn(&str) -> Option<String>) -> String {
     let mut out = s.to_string();
     for (open, close) in [("$(", ')'), ("`", '`')] {
         let mut from = 0;
         while let Some(at) = out[from..].find(open).map(|k| from + k) {
             let start = at + open.len();
             let Some(end) = out[start..].find(close).map(|k| start + k) else { break };
-            from = match place_of(&out[start..end]) {
+            from = match place(&out[start..end]) {
                 Some(place) => {
                     out.replace_range(at..=end, &place);
                     at + place.len()
@@ -3191,6 +3213,69 @@ impl Look<'_> {
             self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", cmd);
         }
         self.pl.back_to_project();
+        let takes = |f: &Found| !f.deletes.is_empty() || f.changes.iter().any(|c| c.delete);
+        if self.vars.cuts.is_none() && self.pl.has_a_blank() && takes(&self.found) {
+            self.taken_apart(cmd, sh);
+        }
+    }
+
+    /// What goes besides, because the path of the project or of the home folder has a blank in it and
+    /// no quotes around it: in `C:\\code\\my shop`, `rm -rf $PWD/old` takes `C:\\code\\my`, and
+    /// `shop/old` in here. For that the line is read once more, with its words taken apart as its
+    /// shell does that. What was found the first time stays as it is.
+    fn taken_apart(&mut self, cmd: &str, sh: Sh) {
+        let read = |cuts: Cuts| {
+            let mut vars = Vars::default();
+            vars.cuts = Some(cuts);
+            let mut look = Look { pl: self.pl, cfg: self.cfg, literal: false, found: Found::default(), listed_deep: false, names: vec![], deep_names: Default::default(), seen: Default::default(), sh: None, not_worked_out: false, listed_part: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars, loops: vec![], careful: self.careful, only_runs: false, contacts: false, somewhere: false };
+            look.command(cmd, sh);
+            let mut plan = look.found.deletes;
+            plan.targets.iter_mut().for_each(|t| (t.path, t.named) = (given_back(&t.path), given_back(&t.named)));
+            plan
+        };
+        let away: HashSet<PathBuf> = self.found.changes.iter().filter(|c| c.delete).map(|c| c.path.clone()).collect();
+        let mut all = read(Cuts::All).targets;
+        all.retain(|t| !self.found.deletes.takes(t) && !(t.moved.is_some() && away.contains(std::path::Path::new(&t.path))));
+        if !all.is_empty() {
+            let meant = read(Cuts::Whole);
+            all.retain(|t| !meant.takes(t));
+        }
+        if !all.is_empty() {
+            let in_zsh = if sh == Sh::Bash { read(Cuts::Printed).targets } else { all.clone() };
+            self.found.deletes.besides(all, &in_zsh);
+        }
+    }
+
+    /// In a second look: a text with the paths of the folders in it. `whole`: it is what a program
+    /// prints that prints whole paths.
+    fn in_full(&self, text: &str, whole: bool) -> String {
+        // `$(git rev-parse --show-toplevel)`: the project, or a folder above it.
+        let text = each_place(text, |command| {
+            let command = given_back(command);
+            match place_of(&command)?.as_str() {
+                "." => Some("$PWD".into()),
+                ".git" if command.contains("--absolute-git-dir") => Some("$PWD/.git".into()),
+                _ => None,
+            }
+        });
+        let cut = self.vars.cuts != Some(Cuts::Whole);
+        if whole { self.pl.whole(&text, cut) } else { self.pl.in_full(&text, cut) }
+    }
+
+    /// The words of a command, once for every way its variables can turn out; in a second look with
+    /// each of them taken apart. (Not for `cd`: with two names it fails, or takes them for one.)
+    fn forms_of(&self, seg: &Seg, sh: Sh) -> Vec<Vec<String>> {
+        let goes = seg.words.iter().any(|w| matches!(w.as_str(), "cd" | "pushd" | "chdir"));
+        let full = |x: &str, open: Opens| if goes { x.to_string() } else { self.in_full(x, open == Opens::Paths) };
+        self.vars.forms_in_full(&seg.words, &seg.marks, sh, |w| self.norm(w).is_some(), full).unwrap_or_else(|| vec![seg.words.clone()])
+    }
+
+    /// Code that the shell of this name reads.
+    fn in_shell(&mut self, shell: &str, read: impl FnOnce(&mut Self)) {
+        let outer = self.vars.cuts;
+        self.vars.cuts = outer.map(|c| if c == Cuts::Whole { c } else { Cuts::of(shell) });
+        read(self);
+        self.vars.cuts = outer;
     }
 
     fn commands(&mut self, cmd: &str, sh: Sh, depth: usize) {
@@ -3286,6 +3371,12 @@ impl Look<'_> {
             }
             self.vars.sure = sure.next(seg, sh);
             let (mut flow, prog) = self.segment(seg, sh, depth, rest, piped_in.then_some(listed.as_slice()), &mut downloads);
+            if self.vars.cuts.is_some() && sh != Sh::Ps {
+                let whole = matches!(prog.as_str(), "realpath" | "readlink");
+                for n in flow.names.iter_mut().chain(&mut flow.lists) {
+                    *n = self.in_full(n, whole);
+                }
+            }
             // `[IO.File]::Delete($f)`: there the variable is an argument, and no command.
             if let [only] = seg.words.as_slice() {
                 if sh == Sh::Ps && seg.arg && only.starts_with('$') && !only.contains('=') {
@@ -3324,6 +3415,13 @@ impl Look<'_> {
                 let listing = seg.listing && (sh != Sh::Ps || seg.marks.first().is_some_and(|m| m.text || m.bare));
                 let words = if listing { seg.words.as_slice() } else { &[] };
                 flow.names.iter().chain(words).for_each(|v| self.vars.set(name, v));
+                if self.vars.cuts.is_some() && sh != Sh::Ps {
+                    // `for f in $(find ...)`, `x=($PWD/*)`: each of the words is one.
+                    let loops = seg.of.is_some_and(|k| brackets::is_loop(&sp.segs[k].words, ""));
+                    let mut words: Vec<String> = flow.names.iter().filter(|_| loops).flat_map(|n| n.split_whitespace().map(str::to_string)).collect();
+                    words.extend(self.forms_of(seg, sh).into_iter().filter(|_| listing).flatten());
+                    words.iter().for_each(|v| self.vars.set(name, v));
+                }
                 self.vars.forget(name);
             }
             // `cat $(find ...)`, `Remove-Item (gci ...)`: with what the bracket prints.
@@ -3376,7 +3474,7 @@ impl Look<'_> {
                 if decoded {
                     self.hit(Category::Disguised, Medium, "run a command that is hidden in encoded text", &cmd);
                 }
-                let read = |look: &mut Self, code: &str| if flow.code.is_some() { look.inline_code(code, flow.code, depth) } else { look.commands(code, inner_sh, depth + 1) };
+                let read = |look: &mut Self, code: &str| if flow.code.is_some() { look.inline_code(code, flow.code, depth) } else { look.in_shell(&prog, |look| look.commands(code, inner_sh, depth + 1)) };
                 if let Some(code) = text.take().and_then(|t| if decoded { decoded_text(&t, false) } else { Some(t) }) {
                     read(self, &code);
                 }
@@ -3411,7 +3509,7 @@ impl Look<'_> {
         for (owner, body) in sp.docs.iter().filter(|(owner, _)| docs.contains_key(owner)) {
             let prog = sp.segs.get(*owner).and_then(|s| s.words.first()).map(|w| program(w)).unwrap_or_default();
             if SHELLS.contains(&prog.as_str()) {
-                self.commands(body, Sh::Bash, depth + 1);
+                self.in_shell(&prog, |look| look.commands(body, Sh::Bash, depth + 1));
             } else if let Some(lang) = Lang::of(&prog) {
                 self.inline_code(body, Some(lang), depth);
             }
@@ -3573,7 +3671,7 @@ impl Look<'_> {
         let sure = std::mem::take(&mut self.vars.sure);
         seg.words.iter().filter(|w| w.contains("${")).for_each(|w| self.vars.set_by_use(w));
         let behind: Vec<Seg> = seg.behind().take_while(|s| self.vars.spend(s.letters())).collect();
-        let of = |s: &Seg| self.vars.forms(&s.words, &s.marks, sh, |w| self.norm(w).is_some()).unwrap_or_else(|| vec![s.words.clone()]);
+        let of = |s: &Seg| self.forms_of(s, sh);
         let mut forms: Vec<(&Seg, Vec<String>)> = std::iter::once(seg).chain(&behind).flat_map(|s| of(s).into_iter().map(move |f| (s, f))).collect();
         if listed.is_some() && !self.names.is_empty() {
             if sh == Sh::Ps {
@@ -3931,7 +4029,10 @@ impl Look<'_> {
             "trap" if args.len() > 1 => self.nested(&args[0], sh, depth + 1),
             "cmd" => {
                 if let Some(k) = l_args.iter().position(|a| matches!(a.as_str(), "/c" | "/k" | "/r")) {
-                    self.commands(&args[k + 1..].join(" "), Sh::Cmd, depth + 1);
+                    // (A word of its own with a blank in it gets there in quotes.)
+                    let apart = self.vars.cuts.is_some() && args.len() > k + 2;
+                    let words: Vec<String> = args[k + 1..].iter().map(|a| if apart && self.in_full(a, false).contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect();
+                    self.commands(&words.join(" "), Sh::Cmd, depth + 1);
                     scan = false;
                 }
             }
@@ -3944,7 +4045,7 @@ impl Look<'_> {
                 let code = l_args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|k| args.get(k + 1));
                 if let Some(code) = code {
                     scan = false;
-                    self.commands(code, Sh::Bash, depth + 1);
+                    self.in_shell(p, |look| look.commands(code, Sh::Bash, depth + 1));
                     self.fetched_code(code, &whole);
                 } else if flow.runs_input.is_some() && fed_by_a_download {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
@@ -4200,6 +4301,9 @@ impl Look<'_> {
                     }
                     used.push(dest);
                     if moving {
+                        if p == "mv" && sh == Sh::Bash && sources.len() > 1 {
+                            self.taken_along(sources, dest);
+                        }
                         for s in sources {
                             self.move_away(s);
                         }
@@ -4538,6 +4642,21 @@ impl Look<'_> {
             self.hit(Category::System, Medium, "move system files", raw);
         } else if pl.cwd.is_some() && !pl.in_project(&p) && !pl.temp(&p) && is_absolute(&p) {
             self.hit(Category::OutsideProject, Medium, "move a file that is outside the project", raw);
+        }
+    }
+
+    /// In a second look: what `mv` takes into the folder `to`. (If that is none, it moves nothing.)
+    fn taken_along(&mut self, sources: &[&str], to: &str) {
+        if self.vars.cuts.is_none() {
+            return;
+        }
+        let folder = self.norm(to).unwrap_or_default();
+        for s in sources {
+            if let Some(p) = self.norm(s) {
+                let from = self.found.deletes.here();
+                self.target(&p, self.pl.named_if_known(s, &p), true, s);
+                self.found.deletes.mark_since(from, |t| t.moved = Some(folder.clone()));
+            }
         }
     }
 

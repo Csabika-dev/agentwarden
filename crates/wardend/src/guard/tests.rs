@@ -2863,6 +2863,42 @@ async fn a_file_whose_copy_fails_is_not_deleted_without_a_question() {
     drop(held);
 }
 
+/// The project lies in `my shop`, and a folder `my` beside that: without quotes the shell takes that
+/// as well. Nobody meant it, so it is a question in every profile, also where a command only deletes
+/// what is built again. As long as nothing lies there, and with quotes, nothing changes.
+#[tokio::test]
+async fn a_folder_beside_the_project_that_a_blank_takes_along_is_asked_about() {
+    for profile in ["casual", "developer", "strict"] {
+        let (app, _) = setup(&format!("g-del-blank-{profile}"));
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile }))).await;
+        let code = home_of(&app.data).unwrap().join("code");
+        let (proj, my) = (code.join("my shop").join("p"), code.join("my"));
+        write(proj.join("old").join("a.txt"), "A");
+        write(proj.join("dist").join("b.js"), "B");
+        let ask = |command: &str| hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": command })));
+        let quiet = ["rm -rf \"$(pwd)/dist\"", "rm -rf \"$PWD\"/dist", "cd $(pwd) && npm test", "ls $(pwd) $HOME/x | head", "find \"$PWD\" -name '*.log' -print0 | xargs -0 rm -f"];
+        for command in quiet.iter().chain(&["rm -rf $(pwd)/dist"]) {
+            assert!(silent(&ask(command).await), "{profile}: {command}");
+        }
+        write(my.join("x.txt"), "mine");
+        for command in quiet {
+            assert!(silent(&ask(command).await), "{profile}: {command}");
+        }
+        let also = format!("This also deletes \"{}\", because the path has a blank and no quotes around it.", super::backup::pretty(&super::backup::real_path(&my)).display());
+        for command in ["rm -rf $(pwd)/dist", "find \"$PWD\" -name '*.log' | xargs rm -rf", "bash -c 'rm -rf $PWD/dist'", "rm -rf $(pwd)/old"] {
+            let r = reason(&ask(command).await);
+            assert!(r.contains(&also), "{profile}: {command}: {r}");
+        }
+        // After a yes both are gone, and Undo brings both back.
+        assert!(newest_check(&app).details["deletes"]["can_undo"] == true, "{:?}", newest_check(&app).details);
+        std::fs::remove_dir_all(&my).unwrap();
+        std::fs::remove_dir_all(proj.join("old")).unwrap();
+        hook(&app, "PostToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf $(pwd)/old" }))).await;
+        restore(&app, &key_of(&app, "s1"), json!({})).await;
+        assert_eq!((std::fs::read_to_string(my.join("x.txt")).ok().as_deref(), std::fs::read_to_string(proj.join("old").join("a.txt")).ok().as_deref()), (Some("mine"), Some("A")), "{profile}");
+    }
+}
+
 /// `rm *.bak` in a project is everyday work and no question in any profile. The files come back all
 /// the same, and one that cannot is said, as for any other delete.
 #[tokio::test]

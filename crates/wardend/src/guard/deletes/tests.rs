@@ -990,6 +990,46 @@ fn a_pattern_takes_what_the_program_that_reads_it_takes() {
     }
 }
 
+/// The project lies in `my shop`, and beside that is a folder `my`: `rm -rf $(pwd)/old` takes it.
+#[test]
+fn a_folder_that_goes_because_of_a_blank_is_asked_about_by_name() {
+    let mut w = World::new("blank");
+    w.project = w.home.join("code/my shop/p");
+    w.put("old/a.txt", 10);
+    w.put("dist/b.js", 10);
+    let ask = |cmd: &str| look(&w.action("Bash", cmd), &GuardConfig::default(), &w.ctx(), &Facts::default(), LIMITS).expect("a delete").scope;
+    // Nothing is beside it: as with quotes.
+    for (cmd, quoted) in [("rm -rf $(pwd)/old", "rm -rf \"$(pwd)/old\""), ("bash -c 'rm -rf $PWD/old'", "bash -c 'rm -rf \"$PWD/old\"'"), ("rm -rf $(pwd)/dist", "rm -rf \"$(pwd)/dist\"")] {
+        let (one, other) = (ask(cmd), ask(quoted));
+        assert_eq!(one, other, "{cmd}");
+        assert!(!one.asks() && one.apart.is_empty(), "{cmd}: {one:?}");
+    }
+    let my = w.home.join("code/my");
+    std::fs::create_dir_all(&my).unwrap();
+    assert!(!ask("rm -rf $(pwd)/old").asks(), "an empty folder is no loss");
+    std::fs::write(my.join("x.txt"), "mine").unwrap();
+    let shown = super::backup::pretty(&super::backup::real_path(&my)).to_string_lossy().into_owned();
+    for cmd in ["rm -rf $(pwd)/old", "bash -c 'rm -rf $PWD/old'", "rm -rf $(pwd)/dist", "d=$(pwd); rm -rf $d/old", "find \"$PWD\" -name '*.txt' | xargs rm -rf"] {
+        let s = ask(cmd);
+        assert!(s.asks() && s.apart == [shown.clone()] && s.can_undo() == !cmd.contains("xargs"), "{cmd}: {s:?}");
+        assert!(s.line().unwrap().starts_with("This also deletes "), "{cmd}: {:?}", s.line());
+    }
+    let s = ask("rm -rf $(pwd)/old");
+    assert!((s.files, s.saved, s.at_most) == (2, 2, true), "{s:?}");
+    let away = |cmd: &str| look(&w.action("Bash", cmd), &GuardConfig::default(), &w.ctx(), &Facts::default(), LIMITS).map(|f| f.scope);
+    assert_eq!(away("mv $(pwd)/old kept"), None, "two names go into no file: it moves nothing");
+    std::fs::create_dir_all(w.project.join("kept")).unwrap();
+    let s = away("mv $(pwd)/old kept").expect("the folder is there");
+    assert!(s.asks() && s.moved == [shown.clone()] && s.files == 0 && s.apart.is_empty(), "{s:?}");
+    // `rm` without `-r` leaves a folder where it is.
+    assert!(!ask("rm $(pwd)/old/a.txt").asks());
+    let s = ask("find $(pwd) -name '*.txt' -delete");
+    assert!(s.apart == [std::path::Path::new(&shown).join("*.txt").to_string_lossy()], "{s:?}");
+    for quiet in ["rm -rf \"$(pwd)/old\"", "rm -rf \"$PWD\"/old", "cd $(pwd); rm -rf old", "zsh -c 'rm -rf $PWD/old'"] {
+        assert!(!ask(quiet).asks(), "{quiet}: {:?}", ask(quiet));
+    }
+}
+
 /// PowerShell's delete reads a path that it gets as a text as a pattern: `a[1].txt` takes a1.txt.
 /// (Tried with Windows PowerShell 5.1.) The files themselves come as they are.
 #[test]

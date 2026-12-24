@@ -22,6 +22,17 @@ fn paths(p: &Plan) -> Vec<(&str, bool)> {
 }
 
 #[test]
+fn the_question_names_what_goes_because_of_a_blank() {
+    let s = Scope { files: 3, bytes: 5, place: "in several places".into(), saved: 3, at_most: true, apart: vec![r"C:\code\my".into()], ..Default::default() };
+    assert_eq!(s.line().unwrap(), r#"This also deletes "C:\code\my", because the path has a blank and no quotes around it. It deletes up to 3 files (5 bytes) in several places. AgentWarden saves them first, so Undo can put them back."#);
+    assert!(s.asks() && s.can_undo() && Scope { copies_off: true, ..s.clone() }.asks());
+    let away = Scope { moved: vec!["/a/my".into()], ..Default::default() };
+    assert_eq!(away.line().unwrap(), r#"This also moves "/a/my" away, because the path has a blank and no quotes around it."#);
+    let many = Scope { apart: ["a", "b", "c", "d", "e"].map(String::from).to_vec(), ..Default::default() };
+    assert!(many.line().unwrap().contains(r#"deletes "a", "b", "c" and 2 more, because"#), "{:?}", many.line());
+}
+
+#[test]
 fn paths_folders_and_wildcards_in_three_shells() {
     let cases: &[(&str, &str, &[(&str, bool)])] = &[
         ("Bash", "rm notes.txt", &[("c:/users/me/code/shop/notes.txt", false)]),
@@ -44,6 +55,125 @@ fn paths_folders_and_wildcards_in_three_shells() {
         let p = of(sh, cmd);
         assert_eq!(paths(&p), want.to_vec(), "{sh}: {cmd}");
         assert!(p.unclear.is_empty() && p.git.is_empty(), "{sh}: {cmd}: {p:?}");
+    }
+}
+
+/// What goes besides in a project under `C:\code\my shop`, for a person called Anna Smith.
+fn besides(shell: &str, command: &str) -> Vec<(String, bool, bool)> {
+    let at = |project: &str| {
+        let a = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(project.into()), tool: shell.into(), kind: ActionKind::Shell { command: command.into() } };
+        plan(&a, &GuardConfig::default(), &Context { home: r"C:\Users\Anna Smith".into(), ..Default::default() })
+    };
+    let (blank, plain) = (at(r"C:\code\my shop"), at(r"C:\code\my-shop"));
+    let named = |p: &Plan| p.targets.iter().filter(|t| !t.apart).map(|t| Target { path: t.path.replace("my shop", "my-shop"), named: t.named.replace("my shop", "my-shop"), ..t.clone() }).collect::<Vec<_>>();
+    assert_eq!(named(&blank), named(&plain), "{shell}: {command}: what it names is read as ever");
+    // (The home folder has a blank for both.)
+    assert!(["HOME", "USERPROFILE", "APPDATA"].iter().any(|v| command.contains(v)) || plain.targets.iter().all(|t| !t.apart), "{shell}: {command}: {plain:?}");
+    blank.targets.iter().filter(|t| t.apart).map(|t| (t.path.clone(), t.but_zsh, t.moved.is_some())).collect()
+}
+
+/// In `C:\code\my shop` a shell makes two names of `$PWD/old`, where no quotes stand around it: the
+/// folder `C:\code\my` goes, which nobody meant.
+#[test]
+fn a_blank_in_the_path_of_a_folder_takes_a_name_without_quotes_apart() {
+    for (shell, command) in [
+        ("Bash", "rm -rf $PWD/old"),
+        ("Bash", "rm -rf ${PWD}/old"),
+        ("Bash", "rm -rf $PWD/dist"),
+        ("Bash", "rm -f $PWD/*.log"),
+        ("Bash", "rm -rf $PWD/\"old\""),
+        ("Bash", "rm -rf $PWD/\"$x\""),
+        ("Bash", "rm -rf $(pwd)/old"),
+        ("Bash", "rm -rf `pwd`/old"),
+        ("Bash", "rm -rf $(git rev-parse --show-toplevel)/old"),
+        ("Bash", "d=$PWD; rm -rf $d/old"),
+        ("Bash", "d=$(pwd); rm -rf $d/old"),
+        ("Bash", "x=old; rm -rf $PWD/$x"),
+        ("Bash", "npm run build && rm -rf $PWD/old"),
+        ("Bash", "if [ -d old ]; then rm -rf $PWD/old; fi"),
+        ("Bash", "sudo rm -rf $PWD/old"),
+        ("Bash", "npx rimraf $PWD/old"),
+        ("Bash", "bash -c \"rm -rf $PWD/old\""),
+        ("Bash", "sh -c 'rm -rf $PWD/old'"),
+        ("Bash", "export P=$PWD; bash -c 'rm -rf $P/old'"),
+        ("Bash", "eval rm -rf \"$PWD/old\""),
+        ("Bash", "for f in $PWD/*.log; do rm -rf $f; done"),
+        ("Bash", "for f in \"$PWD\"/*.log; do rm -rf $f; done"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs rm -rf"),
+        ("Bash", "find \"$PWD\" -name '*.log' | while read -r f; do rm -rf $f; done"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs -I{} sh -c 'rm -rf {}'"),
+        ("Bash", "rm -rf $(find \"$PWD\" -name '*.log')"),
+        ("Bash", "ls -d \"$PWD\"/*.log | xargs rm -rf"),
+        ("cmd", r"rd /s /q %CD%\old"),
+        ("cmd", r"del /s /q %CD%\*.log"),
+        ("PowerShell", r#"cmd /c "rd /s /q $PWD\old""#),
+        ("PowerShell", r"cmd /c 'rd /s /q %CD%\old'"),
+    ] {
+        let all = besides(shell, command);
+        assert!(all.iter().any(|(p, _, moved)| p.starts_with("c:/code/my") && !p.contains("my shop") && !moved), "{shell}: {command}: {all:?}");
+    }
+    for (shell, command) in [("Bash", "rm -rf $HOME/old"), ("Bash", "rm -rf ${HOME}/.cache/x"), ("cmd", r"rd /s /q %USERPROFILE%\old"), ("cmd", r"del /q %LOCALAPPDATA%\x\y.txt")] {
+        assert!(besides(shell, command).iter().any(|(p, ..)| p == "c:/users/anna"), "{shell}: {command}: {:?}", besides(shell, command));
+    }
+    assert_eq!(besides("Bash", "find $PWD -name '*.log' -delete")[0].0, "c:/code/my/*.log");
+    assert_eq!(besides("Bash", "mv $PWD/old /tmp/x")[0], ("c:/code/my".into(), true, true), "it is moved away");
+}
+
+/// zsh takes no variable apart, but it does what a command prints. Which of the two a tool runs is
+/// not in the line.
+#[test]
+fn what_zsh_leaves_alone_is_said_of_it() {
+    for (command, but_zsh) in [("rm -rf $PWD/old", true), ("d=$PWD; rm -rf $d/old", true), ("rm -rf $(pwd)/old", false), ("bash -c 'rm -rf $PWD/old'", false), ("find \"$PWD\" -name '*.log' | xargs rm -rf", false), ("zsh -c 'rm -rf $(pwd)/old'", false)] {
+        let all = besides("Bash", command);
+        assert!(!all.is_empty() && all.iter().all(|(_, but, _)| *but == but_zsh), "{command}: {all:?}");
+    }
+}
+
+/// With quotes around it, in PowerShell and in zsh it stays one name. And what only fails then
+/// (`cd $PWD`) loses nothing.
+#[test]
+fn a_blank_in_a_path_with_quotes_takes_nothing_apart() {
+    for (shell, command) in [
+        ("Bash", "rm -rf \"$PWD/old\""),
+        ("Bash", "rm -rf \"${PWD}\"/old"),
+        ("Bash", "rm -rf \"$PWD\"/$x"),
+        ("Bash", "x=old; rm -rf \"$PWD\"/$x"),
+        ("Bash", "rm -rf \"$PWD/old\" $x"),
+        ("Bash", "rm -rf \"$(pwd)/old\""),
+        ("Bash", "rm -rf \"$(git rev-parse --show-toplevel)/old\""),
+        ("Bash", "d=$PWD; rm -rf \"$d/old\""),
+        ("Bash", "d=\"$(pwd)\"; rm -rf \"$d\"/old"),
+        ("Bash", "sh -c 'rm -rf \"$PWD/old\"'"),
+        ("Bash", "bash -c \"rm -rf \\\"$PWD/old\\\"\""),
+        ("Bash", "rm -rf '$PWD/old'"),
+        ("Bash", "rm -rf ~/old"),
+        ("Bash", "rm -rf old *.log"),
+        ("Bash", "rm -rf my\\ docs \"$HOME/x y\""),
+        ("Bash", "cd $PWD && rm -rf old"),
+        ("Bash", "cd $PWD && npm test"),
+        ("Bash", "ls $HOME/x && rm -rf old"),
+        ("Bash", "cp $PWD/a.txt $HOME/b.txt; echo x > $PWD/c.txt"),
+        ("Bash", "for f in \"$PWD\"/*.log; do rm -rf \"$f\"; done"),
+        ("Bash", "find \"$PWD\" -name '*.log' -delete"),
+        ("Bash", "find \"$PWD\" -name '*.log' -exec rm -rf {} +"),
+        ("Bash", "find \"$PWD\" -name '*.log' -print0 | xargs -0 rm -rf"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs -d '\\n' rm -rf"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs -I{} rm -rf {}"),
+        ("Bash", "find \"$PWD\" -name '*.log' | while read -r f; do rm -rf \"$f\"; done"),
+        ("Bash", "find . -name '*.log' | xargs rm -rf"),
+        ("Bash", "zsh -c 'rm -rf $PWD/old'"),
+        ("Bash", "fish -c 'rm -rf $PWD/old $(pwd)/old'"),
+        ("Bash", r#"cmd //c rd //s //q "$PWD/old""#),
+        ("cmd", r#"rd /s /q "%CD%\old""#),
+        ("cmd", r"del /q %TEMP%\x.txt"),
+        ("PowerShell", r"ri $PWD\old -r"),
+        ("PowerShell", r#"ri "$PWD\old" -r"#),
+        ("PowerShell", r"Remove-Item $env:USERPROFILE\old -Recurse; Remove-Item $HOME\x"),
+        ("PowerShell", r"cmd /c rd /s /q $PWD\old"),
+        ("PowerShell", r#"cmd /c rd /s /q "$PWD\old""#),
+        ("PowerShell", r"Move-Item $PWD\old D:\x"),
+    ] {
+        assert_eq!(besides(shell, command), [], "{shell}: {command}");
     }
 }
 
