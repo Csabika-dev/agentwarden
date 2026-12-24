@@ -56,6 +56,8 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   instead. Other agents built on Node.js may hit this.
 - Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead. PowerShell finds Windows' own
   modules there and those in `Program Files\WindowsPowerShell\Modules`, not those that other programs keep elsewhere.
+- **On Windows Server, Claude Code cannot run commands in a sandbox**: no program in a sandbox may open Windows' `NUL` device there, and
+  Claude Code needs it for every command. Its commands fail, so nothing runs unchecked. Guard mode is not affected.
 - Developed and tried on Windows 11 Home only, not on Windows 10.
 
 ### Linux and macOS
