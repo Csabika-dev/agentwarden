@@ -110,6 +110,13 @@ pub fn wanted(action: &Action, fixed: &Assessment) -> bool {
     matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Delete { .. }) && fixed.rule != Rule::Block && fixed.findings.iter().any(|f| f.category == Category::Delete)
 }
 
+/// Whether a line may delete files that are worth a copy without being a finding (`rm *.bak`): by
+/// its text only, what it really does is read then ([`core::Plan::quiet`]).
+pub fn may_be_quiet(action: &Action, fixed: &Assessment) -> bool {
+    let names = |c: &str| { let c = c.to_ascii_lowercase(); [".bak", ".orig", ".obj", ".lock", ".map"].iter().any(|e| c.contains(e)) };
+    fixed.rule != Rule::Block && matches!(&action.kind, ActionKind::Shell { command } if names(command))
+}
+
 /// Works out what a delete hits and what can be saved first. Blocking file work, bounded by `limits`.
 pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, limits: Limits) -> Option<Found> {
     let plan = core::plan(action, cfg, ctx);

@@ -2830,6 +2830,30 @@ async fn a_file_whose_copy_fails_is_not_deleted_without_a_question() {
     drop(held);
 }
 
+/// `rm *.bak` in a project is everyday work and no question in any profile. The files come back all
+/// the same, and one that cannot is said, as for any other delete.
+#[tokio::test]
+async fn backups_that_a_pattern_deletes_are_saved_without_a_question() {
+    for profile in ["casual", "strict"] {
+        let (app, proj) = setup(&format!("g-del-bak-{profile}"));
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile }))).await;
+        let (bak, log) = (proj.join("notes.bak"), proj.join("server.log"));
+        write(bak.clone(), "old");
+        write(log.clone(), "line");
+        tool_does(&app, "s1", &proj, "Bash", json!({ "command": "rm *.bak" }), || std::fs::remove_file(&bak).unwrap()).await;
+        let d = newest_check(&app).details["deletes"].clone();
+        assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool()), (Some(1), Some(1), Some(true)), "{profile}: {d}");
+        restore(&app, &key_of(&app, "s1"), json!({})).await;
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "old", "{profile}");
+        // A log is written again: no count, no copy.
+        assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm *.log; ls *.bak" }))).await));
+        assert!(newest_check(&app).details["deletes"].is_null());
+        std::fs::File::create(proj.join("disk.bak")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
+        let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm *.bak" }))).await);
+        assert!(r.contains("AgentWarden cannot undo this: 1 file is larger than 20 MB"), "{profile}: {r}");
+    }
+}
+
 #[tokio::test]
 async fn a_delete_whose_targets_are_unclear_says_so_on_the_question() {
     let (app, proj) = setup("g-del-unclear");

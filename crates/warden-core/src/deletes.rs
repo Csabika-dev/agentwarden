@@ -66,6 +66,8 @@ pub struct Plan {
     pub git: Vec<GitDiscard>,
     /// Some of it is named by what came through a pipe.
     pub piped: bool,
+    /// It takes files that are worth a copy, though the delete is no finding (`rm *.bak`).
+    pub quiet: bool,
 }
 
 impl Plan {
