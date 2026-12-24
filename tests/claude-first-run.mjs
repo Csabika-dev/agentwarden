@@ -3,7 +3,7 @@
 // settings: an agent that works, and no alert about it. Against a running TEST daemon (never the
 // user's own on port 7878) with its alert watcher ON, and the stand-in AI. No dependencies.
 //
-// Real Claude Code works three times:
+// Real Claude Code works three times (Linux and macOS: four times):
 //   1. Without a project folder (it is optional): it writes hello.txt, reads it and runs ten
 //      commands, among them one of cmd.exe and one with a pipe (Linux and macOS: of sh). The
 //      stand-in answers at once, so the commands come faster than any real AI would ask for them.
@@ -12,6 +12,8 @@
 //   2. The same in a project folder, with fewer commands.
 //   3. It runs a command that hides what it does in an encoded script (a harmless one). That is
 //      what an attack looks like, so it still has to be an alert that pauses the agent.
+//      (Linux and macOS: once with a script that is over at once, and once with one that stays for
+//      two seconds. Each time the command is one alert, not two.)
 // The test answers every question with yes, as the person would. After 1 and 2 it checks that
 // nothing was refused, that the agent was never paused and nothing was reported, that hello.txt is
 // where the dashboard says, and that Undo takes it away again. After 3 it also checks that the
@@ -180,20 +182,32 @@ async function ordinary(name, project, commands) {
   check(!fs.existsSync(path.join(folder, 'hello.txt')) && !(undone.errors || []).length, 'Undo takes it away again', JSON.stringify(undone).slice(0, 160));
 }
 
-async function hidden() {
-  const sb = await create('a hidden script', '');
-  // (Linux and macOS: it stays for a moment, because AgentWarden looks for new programs at short intervals there.)
-  const script = win ? Buffer.from("Write-Output 'nothing bad'", 'utf16le').toString('base64') : Buffer.from("echo 'nothing bad'; sleep 2\n").toString('base64');
-  const log = await startMock('hidden', [shell(win ? `powershell -NoProfile -EncodedCommand ${script}` : `echo ${script} | base64 -d | sh`, 'Show a message')]);
+/** `stays`: the script runs for two seconds. Linux and macOS look for new programs ten times a second, so there the
+ *  quick one is reported because Claude Code tells of it, and the one that stays is seen as well: still one alert. */
+async function hidden(stays) {
+  const sb = await create(stays ? 'a hidden script that stays' : 'a hidden script', '');
+  const script = win ? Buffer.from("Write-Output 'nothing bad'", 'utf16le').toString('base64') : Buffer.from(`echo 'nothing bad'${stays ? '; sleep 2' : ''}\n`).toString('base64');
+  const log = await startMock(stays ? 'stays' : 'hidden', [shell(win ? `powershell -NoProfile -EncodedCommand ${script}` : `echo ${script} | base64 -d | sh`, 'Show a message')]);
   await api('POST', `/api/sandboxes/${sb.id}/start`, {});
   const { status, pauses } = await follow(sb.id, 1);
-  check(status === 'paused' && pauses === 1, 'a command with a hidden script still pauses the agent', status);
+  // (Linux and macOS: the script is over in a moment. When the agent was, too, there was nothing left to pause.)
+  check(status === 'paused' ? pauses === 1 : !win && status === 'exited', 'a command with a hidden script still pauses the agent', status);
   // The alert follows the pause: the watcher first asks the AI about it.
   let alerts = [];
   for (let i = 0; i < 60 && !alerts.length; i++) { await sleep(500); alerts = await alertsOf(sb.id); }
   check(alerts.length === 1 && alerts[0].details.rule === 'suspicious_command' && ['high', 'critical'].includes(alerts[0].severity), 'and it is reported', alerts.map(a => `${told(a)}; ${a.details.action_taken}`).join(' | '));
   const asked = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
   check(asked.some(a => a.reply === 'review'), 'the alert watcher put its question about it to the stand-in, not to the real provider', `${asked.length} requests`);
+  if (win) return;
+  // The agent was paused before the shell started, and a person takes a while to read the alert.
+  if (stays) await sleep(65000);
+  if (status === 'paused') await api('POST', `/api/sandboxes/${sb.id}/resume`, {});
+  const then = await follow(sb.id);
+  await sleep(3000); // the alert watcher's last alert
+  alerts = await alertsOf(sb.id);
+  const seen = (await api('GET', `/api/events?sandbox=${sb.id}&limit=5000`)).some(e => e.action === 'process.start' && (e.process?.cmdline || '').includes(script));
+  check(then.status === 'exited' && then.pauses === 0 && alerts.length === 1, 'let go on, it comes to its end, and one command stays one alert', `${then.status}; ${alerts.map(told).join(' | ')}; its shell was ${seen ? '' : 'not '}seen`);
+  if (stays) check(seen, 'its shell is in the record as well');
 }
 
 try {
@@ -204,7 +218,8 @@ try {
   check(mode === 'suspend_on_high' && ai === true, 'the alert watcher has its default settings: it pauses an agent, and asks the AI', `${mode}, ai ${ai}`);
   await ordinary('no project folder', '', COMMANDS);
   await ordinary('a project folder', PROJECT, COMMANDS.slice(0, 3));
-  await hidden();
+  await hidden(false);
+  if (!win) await hidden(true);
 } catch (e) {
   console.log(`FAIL  ${e.message}`);
   failures++;
