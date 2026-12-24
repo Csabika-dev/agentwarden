@@ -792,3 +792,16 @@ fn a_letter_with_an_accent_is_one_sign_or_its_bytes() {
         assert_eq!((names(&f), f.scope.can_undo()), (all.map(String::from).to_vec(), true), "{cmd}");
     }
 }
+
+/// `[!a-z]*` leaves out what begins with a small letter, and takes `README.md`.
+#[test]
+fn a_class_leaves_out_letters_as_it_is_written() {
+    let w = World::new("left-out");
+    for rel in ["README.md", "Makefile", "notes.md", "1.txt"] {
+        w.put(rel, 5);
+    }
+    for (cmd, all) in [("rm [!a-z]*", vec!["1.txt", "makefile", "readme.md"]), ("rm [^a-z]*", vec!["1.txt", "makefile", "readme.md"]), ("rm [!A-Z]*", vec!["1.txt", "notes.md"]), ("find . -name '[!a-z]*.md' -delete", vec!["readme.md"])] {
+        let f = w.look("Bash", cmd);
+        assert_eq!((names(&f), f.scope.can_undo()), (all.into_iter().map(String::from).collect::<Vec<_>>(), true), "{cmd}");
+    }
+}

@@ -194,6 +194,20 @@ fn without_named_classes(s: &str) -> String {
     out + rest
 }
 
+/// The pattern with a `?` for every class that names what it does not take (`[!a-z]`).
+pub(crate) fn any_for_left_out(pattern: &str) -> String {
+    let (mut out, mut rest) = (String::new(), pattern);
+    while let Some(at) = rest.find('[') {
+        let Some((len, set)) = class(&rest[at..]) else { break };
+        out.push_str(if set.starts_with(['!', '^']) { &rest[..at] } else { &rest[..at + len] });
+        if set.starts_with(['!', '^']) {
+            out.push('?');
+        }
+        rest = &rest[at + len..];
+    }
+    out + rest
+}
+
 /// The `[..]` a pattern starts with: how long it is, and what is in it.
 fn class(pattern: &str) -> Option<(usize, &str)> {
     let p = pattern.as_bytes();

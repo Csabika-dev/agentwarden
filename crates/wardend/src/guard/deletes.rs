@@ -312,7 +312,7 @@ impl Walk {
             if !self.step() {
                 break;
             }
-            if p.file_name().is_some_and(|n| core::part_matches(part, &n.to_string_lossy())) {
+            if p.file_name().is_some_and(|n| core::part_matches_as(part, named, &n.to_string_lossy())) {
                 out.push((p, k));
             }
         }
@@ -523,6 +523,7 @@ impl Walk {
             }
         }
         let root_named = t.named.rsplit_once('/').map_or("", |(r, _)| r);
+        let written = t.named.rsplit_once('/').map(|(_, n)| n);
         for (dir, kind) in self.resolve_named(root, root_named) {
             if kind != Kind::Folder {
                 continue;
@@ -538,7 +539,7 @@ impl Walk {
                     if !self.step() {
                         return;
                     }
-                    let matches = p.file_name().is_some_and(|n| core::part_matches(name, &n.to_string_lossy()));
+                    let matches = p.file_name().is_some_and(|n| core::part_matches_as(name, written, &n.to_string_lossy()));
                     match k {
                         Kind::Folder if self.rebuilt(&p) => {}
                         Kind::Folder if matches && t.recursive => self.all(&p),

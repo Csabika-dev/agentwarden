@@ -146,6 +146,15 @@ pub fn part_matches(part: &str, name: &str) -> bool {
         || (is_pattern(part) && !name.is_ascii() && crate::guard::paths::glob(&bytes(part), &bytes(&name)))
 }
 
+/// [`part_matches`], for a pattern the command wrote as `written`. A class that leaves out letters
+/// leaves out only the small or only the capital ones: `[!a-z]*` takes `README.md`. `None`: how it
+/// was written is not known, so such a class takes any sign.
+pub fn part_matches_as(part: &str, written: Option<&str>, name: &str) -> bool {
+    use crate::guard::paths::{any_for_left_out, glob};
+    let left_out = part.contains("[!") || part.contains("[^");
+    part_matches(part, name) || (left_out && written.map_or_else(|| part_matches(&any_for_left_out(part), name), |w| glob(w, name)))
+}
+
 /// A name in the form names are compared in. A Mac takes an accented letter written as one
 /// character for the same as a letter with its accent: a tool writes the first, the Finder
 /// the second.

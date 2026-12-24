@@ -295,6 +295,13 @@ fn names_match_parts() {
     assert!(part_matches(&format!("{}*.txt", long.to_lowercase()), &format!("{long} 2.txt")));
     assert!(part_matches("[ab].txt", "[ab].txt"), "a pattern also matches the same name written out");
     assert!(!part_matches("*.log", "a.txt"));
+    // What a class leaves out it leaves out as it is written: only small letters, only capitals.
+    let takes = |written: Option<&str>, part: &str| ["README.md", "notes.md", "1.txt"].into_iter().filter(|n| part_matches_as(part, written, n)).collect::<Vec<_>>();
+    assert_eq!(takes(Some("[!a-z]*"), "[!a-z]*"), ["README.md", "1.txt"]);
+    assert_eq!(takes(Some("[^a-z]*"), "[^a-z]*"), ["README.md", "1.txt"]);
+    assert_eq!(takes(Some("[!A-Z]*"), "[!a-z]*"), ["notes.md", "1.txt"]);
+    assert_eq!(takes(None, "[!a-z]*").len(), 3);
+    assert_eq!(takes(Some("[!a-z]*.md"), "[!a-z]*.md"), ["README.md"]);
     // A letter with an accent is one sign, or as many as it has bytes: which, the shell's language says.
     for part in ["?.txt", "??.txt", "[!a-z].txt", "[!a-z][!a-z].txt", "*??.txt"] {
         assert!(part_matches(part, "\u{d1}.txt"), "{part}");
