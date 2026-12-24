@@ -287,6 +287,21 @@ fn end_after_the_tray() -> bool {
     unsafe { SetProcessShutdownParameters(0x27f, 0) != 0 }
 }
 
+/// Why the activity record cannot be opened, and what to do. One line, and the reason first: the
+/// tray shows the beginning of the last line that this service printed.
+fn cannot_open(record: &std::path::Path, e: &anyhow::Error) -> anyhow::Error {
+    let there = std::fs::metadata(record);
+    let (why, todo) = match &there {
+        Ok(m) if m.is_dir() => ("a folder has its name", "Move that folder away"),
+        Ok(m) if m.permissions().readonly() => ("the file is write-protected", "Remove the write protection"),
+        // ERROR_SHARING_VIOLATION
+        _ if cfg!(windows) && e.downcast_ref::<std::io::Error>().and_then(std::io::Error::raw_os_error) == Some(32) => ("another program is using the file", "Close that program"),
+        Ok(_) => ("your account may not write to the file", "Give it that right"),
+        Err(_) => ("the file cannot be made", "Make sure that your account may write to its folder"),
+    };
+    anyhow::anyhow!("cannot open the activity record: {why}. {todo}, then start AgentWarden again: {} ({e})", record.display())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // [update] `wardend --finish-update <folder>` is not the daemon: it is the short-lived
@@ -319,7 +334,8 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("cannot listen on {addr}: {e} (is another AgentWarden daemon already running?)"))?;
 
     let iso = warden_platform::native();
-    let audit = warden_core::audit::AuditLog::open_held(&data.join("audit").join("audit.jsonl"), iso.os())?;
+    let record = data.join("audit").join("audit.jsonl");
+    let audit = warden_core::audit::AuditLog::open_held(&record, iso.os()).map_err(|e| cannot_open(&record, &e))?;
     audit.set_notifier(Arc::new(state::OsLogNotifier { log: warden_core::auditcheck::log_id(&data) }));
     #[cfg(windows)]
     let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node.exe")).find(|f| f.is_file()))
@@ -474,6 +490,41 @@ mod tests {
         assert_eq!((a.data, a.port, a.agent_dir, a.analyzer, a.open), ("C:\\my data".into(), 7900, "agent".into(), false, true));
         let Ok(Asked::Run(a)) = read(&[]) else { panic!() };
         assert_eq!((a.port, a.analyzer, a.open), (7878, true, false));
+    }
+
+    /// Before, it was "Error: Access is denied. (os error 5)" and nothing else.
+    #[test]
+    fn a_record_that_cannot_be_opened_is_named_with_what_to_do() {
+        let dir = std::env::temp_dir().join(format!("wardend-cannot-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("audit.jsonl");
+        let said = || warden_core::audit::AuditLog::open(&record, "test").err().map(|e| cannot_open(&record, &e).to_string());
+        let begins = |why: &str| {
+            // The administrator may write to a protected file.
+            let Some(s) = said() else { return assert!(cfg!(unix), "{why}") };
+            assert!(s.starts_with(&format!("cannot open the activity record: {why}, then start AgentWarden again: {} (", record.display())) && !s.contains('\n'), "{s}");
+        };
+        std::fs::create_dir(&record).unwrap();
+        begins("a folder has its name. Move that folder away");
+        std::fs::remove_dir(&record).unwrap();
+        assert_eq!(said(), None);
+        let set = |readonly: bool| {
+            let mut p = std::fs::metadata(&record).unwrap().permissions();
+            p.set_readonly(readonly);
+            std::fs::set_permissions(&record, p).unwrap();
+        };
+        set(true);
+        begins("the file is write-protected. Remove the write protection");
+        set(false);
+        #[cfg(windows)]
+        {
+            let alone = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().write(true), 0).open(&record).unwrap();
+            begins("another program is using the file. Close that program");
+            drop(alone);
+        }
+        assert_eq!(said(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

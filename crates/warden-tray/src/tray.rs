@@ -420,7 +420,12 @@ impl Worker {
                     None => {
                         let why = "it stopped unexpectedly several times. Choose Start AgentWarden to try again.".to_string();
                         self.gave_up = Some(why.clone());
-                        self.say("AgentWarden stopped", format!("AgentWarden is off: {why} Details are in {}.", self.cfg.data.join("wardend.log").display()), true);
+                        // What it said itself when it could not start, with what to do about it.
+                        let text = match last.strip_prefix("Error: ") {
+                            Some(said) => format!("AgentWarden is off: {said}"),
+                            None => format!("AgentWarden is off: {why} Details are in {}.", self.cfg.data.join("wardend.log").display()),
+                        };
+                        self.say("AgentWarden stopped", text, true);
                     }
                 }
             }
