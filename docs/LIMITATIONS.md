@@ -58,7 +58,8 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   modules there and those in `Program Files\WindowsPowerShell\Modules`, not those that other programs keep elsewhere.
 - **On Windows Server, Claude Code and the built-in agent cannot run commands in a sandbox**: no program in a sandbox may open Windows'
   `NUL` device there, and both need it for every command. The commands fail, so nothing runs unchecked. Guard mode is not affected.
-- Developed and tried on Windows 11 Home only, not on Windows 10.
+- Not tried on Windows 10. It was developed on one PC with Windows 11 Home. The end-to-end tests also pass on GitHub's Windows 11
+  (Enterprise, on an ARM processor), but nobody has used the download there.
 
 ### Linux and macOS
 

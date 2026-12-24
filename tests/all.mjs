@@ -1,11 +1,12 @@
 // Runs the end-to-end tests against one folder of built programs, several at a time, and prints
 // one table. (The unit tests are `cargo test --workspace`.)
 //
-//   node tests/all.mjs <folder with wardend> [--only word,word] [--skip word,word] [--lanes 3]
-//                      [--port 8300] [--out <folder for the logs>] [--summary <file>] [--list]
+//   node tests/all.mjs <folder with wardend> [--only word,word] [--skip word,word] [--because <why>]
+//                      [--lanes 3] [--port 8300] [--out <folder for the logs>] [--summary <file>] [--list]
 //
 // It runs on Windows, Linux and macOS. What a system cannot run is skipped, and the table says why.
-// --summary appends the same table as Markdown to a file (GitHub's page for a run).
+// --summary appends the same table as Markdown to a file (GitHub's page for a run). --because gives
+// the table a reason for the tests that --skip leaves out.
 //
 // Each test gets a copy of the programs, a data folder, a home folder and ports of its own under
 // the temp folder, so several can run at the same time and none touches the AgentWarden, the AI
@@ -38,7 +39,7 @@ const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[
 const words = k => opt(k, '').split(',').map(w => w.trim()).filter(Boolean);
 const LIST = argv.includes('--list');
 const binArg = argv[0] && !argv[0].startsWith('--') ? path.resolve(argv[0]) : null;
-if (!binArg && !LIST) { console.error('usage: node tests/all.mjs <folder with wardend> [--only word,word] [--skip word,word] [--lanes 3] [--port 8300] [--out <folder>] [--summary <file>] [--list]'); process.exit(2); }
+if (!binArg && !LIST) { console.error('usage: node tests/all.mjs <folder with wardend> [--only word,word] [--skip word,word] [--because <why>] [--lanes 3] [--port 8300] [--out <folder>] [--summary <file>] [--list]'); process.exit(2); }
 const here = path.dirname(fileURLToPath(import.meta.url)), repo = path.dirname(here);
 // Its installer (and npm) put a link in the usual place: AgentWarden's record names the real file.
 const CLAUDE = (f => { try { return win ? f : fs.realpathSync(f); } catch { return f; } })(process.env.CLAUDE_EXE || path.join(os.homedir(), '.local', 'bin', exe('claude')));
@@ -314,7 +315,7 @@ const results = new Map(), running = new Set();
 const count = log => (log.match(/^\s*(ok|PASS)\b/gm) || []).length || Number((log.match(/(\d+) (?:checks )?passed/) || [])[1] || 0);
 // Only a debug build of the hook program contains the names of its test variables.
 const debugBuild = () => { try { return fs.readFileSync(path.join(binArg, exe('warden-guard'))).includes('WARDEN_GUARD_DATA'); } catch { return false; } };
-const why = t => (leftOut(t) ? 'left out with --skip' : t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.windows && !win ? t.windows : t.macos && !mac ? t.macos
+const why = t => (leftOut(t) ? opt('because', 'left out with --skip') : t.file && !fs.existsSync(path.join(here, t.file)) ? `tests/${t.file} is not in this version` : t.windows && !win ? t.windows : t.macos && !mac ? t.macos
   : t.claude && !fs.existsSync(CLAUDE) ? 'Claude Code is not installed'
     : t.real && !process.env[t.real] ? `${t.real} does not say where the program is`
       : t.debug && !debugBuild() ? 'needs a debug build of warden-guard' : t.release && debugBuild() ? 'needs a release build'
