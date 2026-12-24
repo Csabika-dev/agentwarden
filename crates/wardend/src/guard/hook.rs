@@ -291,8 +291,7 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
             if planned.as_ref().is_some_and(|p| p.new_task) {
                 g.session(&key, |s| s.yes.retain(|(source, _)| source != crate::taskplan::SOURCE));
             }
-            // The tool shows the line among its own, so it says whose it is.
-            let line = planned.map(|p| p.line.replacen("For this task:", "AgentWarden's plan for this task:", 1));
+            let line = planned.map(|p| plan_line(app, &g, &tool, &p.line));
             // The local AI (if it is on) works out what this task normally needs. No model is
             // asked for a security test.
             if !g.is_test() {
@@ -638,6 +637,8 @@ fn question(c: &Check, cfg: &GuardConfig, second_opinion: &str) -> (Question, Ve
     if q.trust_shown {
         covers.extend(bigger(&c.mine).into_iter().map(|k| (TRUST.to_string(), k)));
     }
+    // One reason can hold for the whole task while another asks every time.
+    let q = if holds(c, &covers) == "once" { q.once() } else { q };
     (q, covers)
 }
 
@@ -648,10 +649,10 @@ fn rules_decide(c: &Check) -> bool {
 
 /// How long a yes to this question holds: "once", for this "task" or for the "session". What
 /// the fixed rules ask about they ask about every time (all but the project's own `.env`); an
-/// adviser stays quiet afterwards only about what the person was shown, and nothing is kept for
-/// a tool that names no session.
-fn holds(c: &Check) -> &'static str {
-    let shown = |source: &str, key: Option<&str>| c.shown.iter().any(|(s, k)| s == source && key.is_none_or(|key| k == key));
+/// adviser stays quiet afterwards only about what the person was shown (`covers`), and nothing is
+/// kept for a tool that names no session.
+fn holds(c: &Check, covers: &[(String, String)]) -> &'static str {
+    let shown = |source: &str, key: Option<&str>| covers.iter().any(|(s, k)| s == source && key.is_none_or(|key| k == key));
     let asks_again = c.action.session.is_empty()
         || (rules_decide(c) && !shown(envfile::SOURCE, None))
         || c.advice.iter().any(|x| x.floor == Rule::Ask && !shown(x.source, Some(&x.key)))
@@ -692,6 +693,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         _ => String::new(),
     };
     let what = does(&q);
+    let stop = "Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide.";
     let (then, hint) = match by {
         // Nobody's "no": the copies go on being made, so a second try finds them.
         "copy_slow" => (
@@ -703,7 +705,9 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
             "Nothing was changed. Once those are answered you may try the same action once more, but do not try to reach the same result another way. If it is stopped again, tell the user what you wanted to do and why; they decide.",
             format!(" You were not asked, because {open} other questions of this session were already waiting for you."),
         ),
-        _ => ("Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide.", String::new()),
+        // The question stood on the page only, and is gone from it: the person may never have seen it.
+        "no_answer" => (stop, " You were asked on the AgentWarden page and did not answer in time.".to_string()),
+        _ => (stop, String::new()),
     };
     Outcome {
         rule: Rule::Block,
@@ -1012,7 +1016,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 can_remember: false,
                 timeout: c.deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(d.ask_seconds())),
                 resource: q.target.clone(),
-            }, c.shown.clone(), Some(holds(&c)))
+            }, c.shown.clone(), Some(holds(&c, &c.shown)))
             .await;
             if crate::lockdown::is_on(&app) {
                 // Lockdown started while the person was being asked: their yes no longer holds.
@@ -1047,6 +1051,20 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
         }
     };
     answer(d.reply(&event, &payload, &outcome))
+}
+
+/// The plan's line for the tool's own window. It comes once for each task and among the tool's own
+/// lines, so it says whose it is, and from when on it counts: during a pause nothing in it is
+/// asked first, and in lockdown nothing in it is allowed.
+fn plan_line(app: &AppRef, g: &Guard, tool: &str, line: &str) -> String {
+    let now = if crate::lockdown::is_on(app) {
+        "Lockdown is on, so AgentWarden refuses everything except reading until you end it.".to_string()
+    } else if let Some(p) = g.paused(app, Some(tool)) {
+        format!("AgentWarden is paused until {}. Until then it asks nothing and stops nothing.", super::store::clock(&p.until))
+    } else {
+        return line.replacen("For this task:", "AgentWarden's plan for this task:", 1);
+    };
+    format!("{now} {}", line.replacen("For this task:", "After that, for this task:", 1))
 }
 
 /// The hook came back for the answer to its question.
@@ -1325,13 +1343,42 @@ mod tests {
     }
 
     #[test]
+    fn no_reason_promises_more_than_a_yes_does() {
+        let plan = Advice { source: crate::taskplan::SOURCE, floor: Rule::Ask, reason: "Deleting files is not part of what you asked for in this task (fixing code). If you say yes, it is allowed for the rest of this task.".into(), key: "plan:delete".into(), evidence_seq: vec![] };
+        let other = |n: usize| Advice { source: "anomaly", floor: Rule::Ask, reason: format!("Reason {n}"), key: n.to_string(), evidence_seq: vec![] };
+        let view = SessionView { origin: Origin::Guard, key: "k".into(), tool_id: "claude-code".into(), cwd: None, project: None, task: None, tainted: false, lab: false };
+        let alone = |advice: Vec<Advice>| Check { key: "k".into(), view: view.clone(), action: Action { app: "claude-code".into(), session: "s1".into(), kind: ActionKind::Shell { command: "rm x".into() }, ..Default::default() }, seen: Action::default(), fixed: Assessment::default(), mine: Assessment::default(), advice, shown: vec![], why: Stricter::default(), memory_note: String::new(), call: String::new(), deadline: Instant::now(), found: None, env: vec![], allowed_before: false, unread: false };
+        let says = |c: &Check| {
+            let (q, covers) = question(c, &GuardConfig::default(), "");
+            assert!(q.text().contains("not part of what you asked for in this task (fixing code)."), "{}", q.text());
+            (q.text().contains("If you say yes"), holds(c, &covers))
+        };
+        assert_eq!(says(&alone(vec![plan.clone()])), (true, "task"));
+        // The rules ask about it every time, too.
+        let mut rules = alone(vec![plan.clone()]);
+        rules.fixed = Assessment { rule: Rule::Ask, findings: vec![finding(Category::Delete, "x")] };
+        rules.mine = rules.fixed.clone();
+        // The local AI did not expect this step.
+        let mut unexpected = alone(vec![plan.clone()]);
+        unexpected.why.unexpected = true;
+        // A reason that is only counted ("And 2 more reasons.") was not read, so it asks again.
+        let many = alone(std::iter::once(plan.clone()).chain((0..4).map(other)).collect());
+        // A tool that names no session: nothing can be kept for it.
+        let mut nameless = alone(vec![plan]);
+        nameless.action.session = String::new();
+        for (c, which) in [(rules, "rules"), (unexpected, "unexpected"), (many, "many"), (nameless, "nameless")] {
+            assert_eq!(says(&c), (false, "once"), "{which}");
+        }
+    }
+
+    #[test]
     fn a_push_is_named_once() {
         let plan = "Claude Code wants to send this project's code to a server (git push). Sending files or data to a website is not part of what you asked for in this task (fixing code). If you say yes, it is allowed for the rest of this task.";
         let place = "Claude Code wants to send this project's code to github.com/x/y. github.com/x/y was not one of this project's destinations when the session started.";
         let advice = |source: &'static str, reason: &str| Advice { source, floor: Rule::Ask, reason: reason.into(), key: source.into(), evidence_seq: vec![] };
         let check = |advice: Vec<Advice>| {
             let view = SessionView { origin: Origin::Guard, key: "k".into(), tool_id: "claude-code".into(), cwd: None, project: None, task: None, tainted: false, lab: false };
-            let action = Action { app: "claude-code".into(), kind: ActionKind::Shell { command: "git push fork main".into() }, ..Default::default() };
+            let action = Action { app: "claude-code".into(), session: "s1".into(), kind: ActionKind::Shell { command: "git push fork main".into() }, ..Default::default() };
             Check { key: "k".into(), view, action, seen: Action::default(), fixed: Assessment::default(), mine: Assessment::default(), advice, shown: vec![], why: Stricter::default(), memory_note: String::new(), call: String::new(), deadline: Instant::now(), found: None, env: vec![], allowed_before: false, unread: false }
         };
         let not_asked_for = "Sending files or data to a website is not part of what you asked for in this task (fixing code). If you say yes, it is allowed for the rest of this task.";
@@ -1344,6 +1391,10 @@ mod tests {
         let no = blocked(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "you");
         assert_eq!(no.for_user, "AgentWarden blocked this: it would send this project's code to a server (git push) (\"git push fork main\"). Sending files or data to a website is not part of what you asked for in this task (fixing code).");
         assert!(no.for_model.contains("in this task (fixing code). The user was asked and said no. Do not try"), "{}", no.for_model);
+        // Nobody's no: in the tool's window the person reads what became of a question they may not have seen.
+        let late = blocked(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "no_answer");
+        assert_eq!(late.for_user, format!("{} You were asked on the AgentWarden page and did not answer in time.", no.for_user));
+        assert!(late.for_model.contains("in this task (fixing code). The user was asked and did not answer in time. Do not try"), "{}", late.for_model);
     }
 
     #[test]
