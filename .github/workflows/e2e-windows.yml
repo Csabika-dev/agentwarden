@@ -1,0 +1,129 @@
+# The end-to-end tests (tests/all.mjs) on a clean Windows 11, with the real Claude Code, Codex, GitHub
+# Copilot and Gemini CLI. As in e2e.yml only the AI models are stand-ins: no account, no key, no real AI
+# service. GitHub's Windows 11 has an ARM processor and runs AgentWarden's ordinary x64 programs through
+# Windows' emulation, as such a PC runs the download. (On the Windows Server of ci.yml some of these tests
+# cannot pass: no program in a sandbox may open the NUL device there, see docs/LIMITATIONS.md.)
+name: End to end on Windows
+
+on:
+  push:
+    branches: [release-candidate]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push stops the older run: the newest state counts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  programs:
+    name: x64 programs
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      # Only read: ci.yml keeps these files for Windows, and a second copy would push others out of the
+      # 10 GB that GitHub keeps for a repository.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      # A debug build: only that hook program accepts the data folder of a test.
+      - name: Build the programs
+        run: |
+          cargo build --locked -p wardend -p warden-analyzer -p warden-platform -p warden-tray
+          mkdir "$RUNNER_TEMP/programs" && cp target/debug/*.exe "$RUNNER_TEMP/programs/"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: ${{ runner.temp }}/programs
+          retention-days: 1
+
+  e2e:
+    name: Windows 11
+    needs: programs
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    env:
+      CLAUDE_CODE_VERSION: 2.1.337
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: ${{ runner.temp }}/programs
+
+      - name: What this machine has
+        shell: powershell
+        run: |
+          $s = Get-CimInstance Win32_OperatingSystem
+          "$($s.Caption) $($s.Version), $env:PROCESSOR_ARCHITECTURE, $env:NUMBER_OF_PROCESSORS processors"
+          node -p "'Node.js ' + process.version + ' ' + process.arch"
+
+      - name: Packages of the built-in agent
+        run: npm ci --prefix agent --ignore-scripts --no-audit --no-fund
+
+      - name: Claude Code (the real program; its AI is tests/mock-anthropic.mjs)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          claude="$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+          file "$claude"
+          "$claude" --version
+          echo "CLAUDE_EXE=$(cygpath -wa "$claude")" >> "$GITHUB_ENV"
+
+      # Versions and checksums are in tests/ai-tools/package-lock.json.
+      - name: Codex, Copilot and Gemini CLI (the real programs; their AI is a stand-in too)
+        run: |
+          cp -r tests/ai-tools "$RUNNER_TEMP/" && cd "$RUNNER_TEMP/ai-tools"
+          npm ci --ignore-scripts --no-audit --no-fund
+          codex=$(ls node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe)
+          gemini=$(ls node_modules/@google/gemini-cli/bundle/gemini.js)
+          echo "AW_CODEX=$(cygpath -wa "$codex")" >> "$GITHUB_ENV"
+          echo "AW_COPILOT=$(cygpath -wa .)" >> "$GITHUB_ENV"
+          echo "AW_GEMINI=$(cygpath -wa "$gemini")" >> "$GITHUB_ENV"
+
+      # The temp folder by its long name: Claude Code does not edit a file below RUNNER~1 without asking.
+      # setup-unix tries setup.sh, the setup for Linux and macOS. In Git Bash on this machine that takes
+      # longer than the test waits.
+      - name: End-to-end tests
+        run: |
+          export TEMP="$(cygpath -wl "$TEMP")"; export TMP="$TEMP"
+          node tests/all.mjs "$RUNNER_TEMP/programs" --lanes 3 --skip setup-unix --because "it tests the setup for Linux and macOS, and Git Bash is too slow for that here" --out "$RUNNER_TEMP/e2e-logs" --summary "$GITHUB_STEP_SUMMARY"
+
+      # The tests' folders are kept when something failed: their services' logs and records.
+      - name: Collect the logs
+        if: failure()
+        run: |
+          logs="$(cygpath "$RUNNER_TEMP")/e2e-logs"; mkdir -p "$logs"
+          cd "$TEMP" && find aw* \( -name '*.log' -o -name 'audit.jsonl' -o -name '*.ndjson' -o -name 'steps.txt' \) -size -20M -print0 2>/dev/null | tar -czf "$logs/folders.tar.gz" --null -T - || true
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-logs-windows-11
+          path: ${{ runner.temp }}/e2e-logs
+          retention-days: 7

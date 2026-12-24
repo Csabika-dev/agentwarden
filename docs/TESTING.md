@@ -9,6 +9,7 @@ includes one test that skipped itself ([see below](#what-ci-proves-and-what-not)
 
 The newest runs of the unit tests: [Windows and Ubuntu](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml),
 [macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml). Of the end-to-end tests:
+[Windows 11](https://github.com/Csabika-dev/agentwarden/actions/workflows/e2e-windows.yml),
 [Ubuntu](https://github.com/Csabika-dev/agentwarden/actions/workflows/e2e.yml),
 [macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/e2e-macos.yml). Each run ends with a summary of its counts. GitHub
 often has no free Mac. Such a run is marked as failed before its first step has started. It says nothing about the code, and it is
@@ -24,19 +25,25 @@ Mac with an Apple chip and one with an Intel chip). With real sandboxes on Ubunt
 network except AgentWarden's channel. It stops on pause and ends when told to. On Windows they prove that granting and taking back
 real folder permissions works, and that a frozen Job Object stays frozen.
 
-**The [end-to-end tests](#end-to-end-scripts)** run on Ubuntu 24.04 ([e2e.yml](../.github/workflows/e2e.yml)) and on macOS, on a Mac with an
-Apple chip and one with an Intel chip ([e2e-macos.yml](../.github/workflows/e2e-macos.yml)). They start AgentWarden's own programs, the real
-Claude Code in Guard mode and in a sandbox, the built-in agent and the dashboard in Chrome. The AI models are
-[stand-ins](#tested-with-a-stand-in). The page of each run shows a table of all tests. These are skipped there:
+**The [end-to-end tests](#end-to-end-scripts)** run on three systems. They start AgentWarden's own programs, the real Claude Code in Guard mode
+and in a sandbox, the built-in agent and the dashboard in a browser. The AI models are [stand-ins](#tested-with-a-stand-in).
 
-| Test | Why it does not run on Linux and macOS |
-|---|---|
-| `mcp`, `stories` | Connected tools get a sandbox of their own on Windows only |
-| `real-codex`, `real-copilot`, `real-gemini` | The tests with these real programs are written for Windows so far |
-| `setup-decoys` | It tests the setup for Windows |
-| `signout` | It tests what Windows does at a sign-out |
-| `record-load` | It measures a release build, by hand |
-| `mac-key` | On Linux only: it tests how the AI key is kept on a Mac |
+- **Windows 11** ([e2e-windows.yml](../.github/workflows/e2e-windows.yml)), for each release. GitHub's Windows 11 has an ARM processor. Windows
+  runs our x64 programs there in its emulation. The real Codex, GitHub Copilot and Gemini CLI run in Guard mode too.
+- **Ubuntu 24.04** ([e2e.yml](../.github/workflows/e2e.yml)), for each change.
+- **macOS** ([e2e-macos.yml](../.github/workflows/e2e-macos.yml)), for each change, on a Mac with an Apple chip and one with an Intel chip.
+
+The page of each run shows a table of all tests. These are skipped:
+
+| Test | Not on | Why |
+|---|---|---|
+| `mcp`, `stories` | Ubuntu, macOS | Connected tools get a sandbox of their own on Windows only |
+| `real-codex`, `real-copilot`, `real-gemini` | Ubuntu, macOS | The tests with these real programs are written for Windows so far |
+| `setup-decoys` | Ubuntu, macOS | It tests the setup for Windows |
+| `signout` | Ubuntu, macOS | It tests what Windows does at a sign-out |
+| `setup-unix` | Windows | It tests the setup for Linux and macOS |
+| `mac-key` | Ubuntu, Windows | It tests how the AI key is kept on a Mac |
+| `record-load` | All three | It measures a release build, by hand |
 
 **The downloads for Linux and macOS** are made by [packages.yml](../.github/workflows/packages.yml). Each one is installed on the machine that
 made it, with Rust out of reach: it updates an older version, runs an agent in a sandbox that cannot read the person's file, and is
@@ -46,8 +53,9 @@ cannot start the programs, so only the files are checked, and the download's `RE
 
 **All this does not prove:**
 
-- **The Windows sandbox, and Guard mode on Windows, as a whole.** On Windows CI starts no AppContainer and no Claude Code. The
-  [scripts below](#end-to-end-scripts) do; they are run by hand on one Windows 11 PC.
+- **Windows on other PCs.** On GitHub's Windows 11 the tests start a debug build, as an administrator, on an ARM processor. A release build,
+  the finished download, an account without administrator rights and an Intel or AMD processor were tried by hand, on one PC with
+  Windows 11. Windows 10, and what SmartScreen says about the download, were not tried.
 - **Real AI models.** See [below](#tested-with-a-stand-in).
 - **Other computers.** Ubuntu is the only Linux that was tried. GitHub's Macs have a part of macOS's own protection switched off
   (System Integrity Protection). Nobody has used AgentWarden on a Linux computer or a Mac of their own yet.
@@ -117,7 +125,8 @@ tests, `--only guard,mcp` picks some, `--skip docs` leaves some out.
 
 - The tests with the real Claude Code are skipped, and the table says so, when it is not installed.
 - The tests with the real Codex, GitHub Copilot and Gemini CLI run when `AW_CODEX`, `AW_COPILOT` and `AW_GEMINI` give the path of
-  the program. Otherwise they are skipped, and the table says so.
+  the program. Otherwise they are skipped, and the table says so. Their versions are in `tests/ai-tools`, and
+  [e2e-windows.yml](../.github/workflows/e2e-windows.yml) shows how to get them.
 - The large Guard mode test needs a debug build of `warden-guard` (`cargo build`). With a release build it is skipped too.
 - The test of the built-in agent (`built-in-agent`) needs the agent's npm package: run `npm ci` in the folder `agent` once. Without
   it the test is skipped, and the table says so. GitHub's machines install it.
