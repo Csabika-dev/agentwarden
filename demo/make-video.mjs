@@ -48,7 +48,7 @@ const WORDS = [
   ['stop', 'And if something feels wrong, one red button locks everything down. Claude Code tries to write a file, and is refused.', 0.6],
   ['refused', 'For work I don\'t trust, there is the sandbox. I built it before the event. This agent is a script that plays a hijacked AI. Windows itself refuses its writes.', 0.3],
   ['ask', 'An unknown website has to wait for an answer.', 0.3],
-  ['key', 'And when it goes for my SSH key, it is denied, and paused.', 0.6],
+  ['key', 'And when it goes for my SSH key, AgentWarden pauses it.', 0.6],
   ['web', 'You can try the real rules right now, in your browser, with nothing to install. You play the AI. Type any command, and see what AgentWarden says.', 0.6],
   ['end', 'AgentWarden runs on Windows, Linux and macOS. It\'s on GitHub. Try it, before one wrong quote happens to you.', 1.6],
 ];
@@ -301,16 +301,17 @@ async function edit() {
       return n / FPS;
     };
   });
-  const wide = (id, frames, pieces, label) => {
+  /** `near`: [x, y, zoom], a slow move towards this part of the picture. */
+  const wide = (id, frames, pieces, label, near) => {
     const n = frameList(frames, pieces, path.join(TMP, `${id}.txt`));
     ffmpeg(['-f', 'concat', '-safe', '0', '-i', `${id}.txt`, '-loop', '1', '-framerate', String(FPS), '-i', `label-${label}.png`, '-filter_complex',
-      `[0:v]fps=${FPS},scale=${VW}:960:flags=lanczos,setsar=1,pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10[p];[p][1:v]overlay=0:0,${COLOUR}[v]`, '-map', '[v]', '-frames:v', String(n), ...ENC, `${id}.mp4`], id);
+      `[0:v]fps=${FPS},scale=${VW}:960:flags=lanczos,setsar=1${near ? `,scale=${VW * 2}:1920,zoompan=z='1+${near[2] - 1}*pow(sin(min(1,on/${n * 0.7})*PI/2),2)':x='(iw-iw/zoom)*${near[0]}':y='(ih-ih/zoom)*${near[1]}':d=1:s=${VW}x960:fps=${FPS},setsar=1` : ''},pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10[p];[p][1:v]overlay=0:0,${COLOUR}[v]`, '-map', '[v]', '-frames:v', String(n), ...ENC, `${id}.mp4`], id);
     return n / FPS;
   };
   // The sandbox: three moments of its run.
   const at = k => { const x = sandbox.marks.find(q => q.key === k); if (!x) throw new Error(`the sandbox recording has no "${k}"`); return x.t; };
   const moments = { refused: [at('s2') - 1, at('s4') - 0.4, at('s3') + 1.5], ask: [at('ask') - 0.6, at('decided') + 1.4, at('ask') + 1.5], key: [at('pause1') - 0.6, at('resume') - 0.3, at('pause1') + 2.5] };
-  for (const [id, [a, b, holdAt]] of Object.entries(moments)) scenes[id] = () => wide(id, sandbox.frames.main, fit(id, a, b, id === 'ask' ? [[at('ask') + 1.6, at('decided') - 0.4]] : [], holdAt), 'sandbox');
+  for (const [id, [a, b, holdAt]] of Object.entries(moments)) scenes[id] = () => wide(id, sandbox.frames.main, fit(id, a, b, id === 'ask' ? [[at('ask') + 1.6, at('decided') - 0.4]] : [], holdAt), 'sandbox', id === 'refused' && [1, 0.95, 1.22]);
   const w = k => web.marks.find(x => x.type === k).t;
   scenes.web = () => wide('web', web.frames.main, fit('web', w('scene'), w('end'), [], w('hold') + 0.4), 'web');
   for (const id of ['story', 'title', 'end']) scenes[id] = () => card(id, lengthOf(id));

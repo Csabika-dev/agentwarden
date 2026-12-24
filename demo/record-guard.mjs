@@ -556,6 +556,11 @@ async function film() {
   await sleep(3500);
   unzoom();
   await sleep(500);
+  // Seen: the light is green again before the next scene.
+  await click('Mark as seen', { block: 'nearest' });
+  await waitText('Protection is on');
+  await pointTo(1245, 700, 500);
+  await sleep(1200);
 
   // 3. An ordinary delete outside the project: counted, saved, asked; then Undo.
   scene('delete');

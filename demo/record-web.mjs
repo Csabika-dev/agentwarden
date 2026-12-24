@@ -10,7 +10,7 @@ import { launch, sleep, until, POINTER } from './cdp.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const OUT = path.resolve(arg('out', 'demo-out/web'));
 const URL_ = arg('url', 'https://csabika-dev.github.io/agentwarden/');
-const SIZE = { width: 1280, height: 640, scale: 1.5 };
+const SIZE = { width: 1440, height: 720, scale: 4 / 3 };
 fs.mkdirSync(path.join(OUT, 'frames'), { recursive: true });
 
 const page = await launch({ debugPort: Number(arg('debug-port', 9367)), profile: path.join(OUT, `edge-${Date.now()}`), ...SIZE });
@@ -52,6 +52,8 @@ try {
   await sleep(1300);
   await press(`[...document.querySelectorAll('#stories button')].find(b => b.textContent.includes('You be the AI'))`);
   await until(page, `!document.querySelector('#type').hidden`, 'the command line');
+  // The list moved under the pointer: it goes to where the typing happens.
+  await page.js(`(() => { const r = document.querySelector('#command').getBoundingClientRect(); window.__move(r.right - 40, r.top + 14, 500); })()`);
   await sleep(700);
   await type('git status');
   await answered(1);
