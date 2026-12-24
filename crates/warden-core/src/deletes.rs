@@ -154,7 +154,10 @@ pub fn part_matches(part: &str, name: &str) -> bool {
 pub fn part_matches_as(part: &str, written: Option<&str>, name: &str) -> bool {
     use crate::guard::paths::{any_for_left_out, glob};
     let left_out = part.contains("[!") || part.contains("[^");
-    part_matches(part, name) || (left_out && written.map_or_else(|| part_matches(&any_for_left_out(part), name), |w| glob(w, name)))
+    part_matches(part, name)
+        || (left_out && written.map_or_else(|| part_matches(&any_for_left_out(part), name), |w| glob(w, name)))
+        // `rm '[id]'*`, `del [id]*`: the brackets can be part of the name.
+        || (part.contains('[') && part_matches(&part.replace('[', "[[]"), name))
 }
 
 /// A name in the form names are compared in. A Mac takes an accented letter written as one

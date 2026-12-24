@@ -194,18 +194,33 @@ fn without_named_classes(s: &str) -> String {
     out + rest
 }
 
-/// The pattern with a `?` for every class that names what it does not take (`[!a-z]`).
-pub(crate) fn any_for_left_out(pattern: &str) -> String {
+/// The pattern with something else for every class that names what it does not take (`[!a-z]`).
+fn with_left_out(pattern: &str, other: impl Fn(&str) -> String) -> String {
     let (mut out, mut rest) = (String::new(), pattern);
     while let Some(at) = rest.find('[') {
         let Some((len, set)) = class(&rest[at..]) else { break };
-        out.push_str(if set.starts_with(['!', '^']) { &rest[..at] } else { &rest[..at + len] });
-        if set.starts_with(['!', '^']) {
-            out.push('?');
+        let left_out = set.starts_with(['!', '^']);
+        out.push_str(if left_out { &rest[..at] } else { &rest[..at + len] });
+        if left_out {
+            out.push_str(&other(set));
         }
         rest = &rest[at + len..];
     }
     out + rest
+}
+
+/// A `?` for each of them.
+pub(crate) fn any_for_left_out(pattern: &str) -> String {
+    with_left_out(pattern, |_| "?".into())
+}
+
+/// A pattern of PowerShell the way Bash writes it. There is no "not" in PowerShell's brackets:
+/// `[!a-z]` is a `!` and the letters. (`[!-a]` is a range there, and any sign here.)
+pub(crate) fn of_powershell(pattern: &str) -> String {
+    with_left_out(pattern, |set| match set.split_at(1) {
+        (_, rest) if rest.is_empty() || rest.starts_with('-') => "?".into(),
+        (sign, rest) => format!("[{rest}{sign}]"),
+    })
 }
 
 /// The `[..]` a pattern starts with: how long it is, and what is in it.

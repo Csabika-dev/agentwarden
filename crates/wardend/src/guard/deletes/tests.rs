@@ -806,6 +806,43 @@ fn a_class_leaves_out_letters_as_it_is_written() {
     }
 }
 
+/// Each of these was run for real: what is gone afterwards has to be counted and saved before.
+#[test]
+fn what_a_bracket_a_filter_or_a_listing_takes_is_saved() {
+    let w = World::new("brackets");
+    for rel in ["[id].tsx", "i.tsx", "!x.txt", "a.txt", "1.txt", "notes.md", "sub/[id].tsx", "sub/deep/e.tsx"] {
+        w.put(rel, 5);
+    }
+    let all = ["[id].tsx", "[id].tsx", "e.tsx", "i.tsx"];
+    for (tool, cmd, gone) in [
+        ("PowerShell", "Remove-Item [!a-z]*.txt", &["!x.txt", "a.txt"][..]),
+        ("PowerShell", "Remove-Item [^a-z]*.*", &["a.txt", "i.tsx", "notes.md"]),
+        ("PowerShell", "Get-ChildItem -File [!n]*.md | Remove-Item", &["notes.md"]),
+        ("PowerShell", "Get-ChildItem -Filter '[id]*' | Remove-Item", &["[id].tsx"]),
+        ("PowerShell", "ls -Recurse *.tsx | rm", &all),
+        ("PowerShell", "gci -rec -Filter *.tsx | ri", &all),
+        ("PowerShell", "gci -s -Filter *.tsx | ri", &all),
+        ("PowerShell", "gci -Depth 3 -Filter *.tsx | ri", &all),
+        ("cmd", "del [id]*", &["[id].tsx"]),
+        ("cmd", "del /s /q [id]*", &["[id].tsx", "[id].tsx"]),
+        ("Bash", "rm '[id]'*", &["[id].tsx"]),
+        ("Bash", "rm \\[id\\]*", &["[id].tsx"]),
+        ("Bash", "find . -name '\\[id\\]*' -delete", &["[id].tsx", "[id].tsx"]),
+    ] {
+        let f = w.look(tool, cmd);
+        let mut found = names(&f);
+        for name in gone {
+            let at = found.iter().position(|n| n == name);
+            assert!(at.is_some(), "{cmd}: {name} is not among {:?}", names(&f));
+            found.remove(at.unwrap());
+        }
+        assert!(f.scope.can_undo(), "{cmd}: {:?}", f.scope);
+    }
+    for cmd in ["rm ^keep.txt", "rm *~keep.txt", "rm img<1-5>.png"] {
+        assert!(!w.look("Bash", cmd).scope.can_undo(), "{cmd}");
+    }
+}
+
 /// Folders that begin with a dot are left out by `**`, unless the command says otherwise.
 #[test]
 fn two_stars_go_into_dot_folders_where_the_command_says_so() {

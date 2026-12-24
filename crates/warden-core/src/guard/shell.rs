@@ -1339,6 +1339,24 @@ fn copy_takes(p: &str) -> &'static [&'static str] {
     }
 }
 
+/// A pattern only zsh knows: `^keep`, `*~keep`, and `=ls` for where the program `ls` is.
+fn of_zsh(w: &str) -> bool {
+    let program = w.strip_prefix('=').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic()));
+    program
+        || w.split('/').any(|part| {
+            let without = part.split_once('~').is_some_and(|(all, but)| all.contains(['*', '?', '[']) && !but.is_empty());
+            without || part.match_indices('^').any(|(at, _)| !part[..at].ends_with('['))
+        })
+}
+
+/// Whether a line for Bash or zsh holds a pattern that is not worked out here: zsh's `img<1-5>.png`
+/// (read as a file to read from), and a bracket whose first sign is in quotes (`[\!a]`), so that
+/// it is one of the letters.
+fn odd_pattern(cmd: &str, segs: &[Seg]) -> bool {
+    let numbers = |f: &String| f.matches('-').count() == 1 && f.bytes().all(|c| c.is_ascii_digit() || c == b'-');
+    segs.iter().any(|s| s.ins.iter().any(numbers)) || ["[\\!", "[\\^", "['!", "['^", "[\"!", "[\"^"].iter().any(|q| cmd.contains(q))
+}
+
 /// A Bash word with a brace list or range left in it (one too long to expand here).
 fn unexpanded(w: &str) -> bool {
     w.find('{').and_then(|a| w[a..].find('}').map(|b| &w[a + 1..a + b])).is_some_and(|inner| inner.contains(',') || inner.contains(".."))
@@ -1838,11 +1856,19 @@ impl<'a> Line<'a> {
     }
 }
 
+/// PowerShell's `-LiteralPath` in every form it takes.
+fn literal_path(a: &str) -> bool {
+    let name = a.split(':').next().unwrap_or(a);
+    (name.len() > 1 && "-literalpath".starts_with(name)) || matches!(name, "-lp" | "-pspath")
+}
+
 /// The program a command starts: `C:\Tools\Curl.EXE` and `\curl` are `curl`, `python3.12` is
 /// `python3`.
 pub(super) fn program(first: &str) -> String {
     let l = first.to_lowercase().replace('\\', "/");
     let name = file_name(l.trim_matches('"'));
+    // zsh: `=rm` is where the program `rm` is.
+    let name = name.strip_prefix('=').filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic())).unwrap_or(name);
     starters::known_as([".exe", ".cmd", ".bat", ".com"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name)).to_string()
 }
 
@@ -2420,6 +2446,10 @@ pub(crate) struct Look<'a> {
     pub cfg: &'a GuardConfig,
     /// The paths come from a tool as data, not from a shell command.
     pub literal: bool,
+    /// The shell that reads the command that is looked at.
+    pub sh: Option<Sh>,
+    /// The line holds a pattern that is not worked out here ([`odd_pattern`]).
+    pub not_worked_out: bool,
     pub found: Found,
     /// What the command before the pipe lists comes from every folder below.
     pub listed_deep: bool,
@@ -2748,6 +2778,9 @@ impl Look<'_> {
             self.unknown_delete(recursive, raw);
             return self.begins_outside(raw, recursive);
         }
+        if self.sh == Some(Sh::Bash) && !self.literal && (self.not_worked_out || of_zsh(raw)) {
+            self.unknown_delete(recursive, raw);
+        }
         // The other folders the command may be in when it runs (`cd x; rm *`).
         let sign = self.only_signs(raw);
         let elsewhere = if self.literal { vec![] } else { self.pl.elsewhere(sign.as_deref().unwrap_or(raw)) };
@@ -2802,7 +2835,8 @@ impl Look<'_> {
     /// One more file or folder to count and to save. Of more than are looked up nobody knows what
     /// is lost.
     fn target(&mut self, full: &str, named: Option<String>, recursive: bool, raw: &str) {
-        if !self.found.deletes.target(full, named, recursive, raw) {
+        let read = |p: &str| if self.sh == Some(Sh::Ps) && !self.literal { super::paths::of_powershell(p) } else { p.to_string() };
+        if !self.found.deletes.target(&read(full), named.map(|n| read(&n)), recursive, raw) {
             self.hit(Category::Delete, Medium, TOO_MANY, raw);
         }
     }
@@ -3078,6 +3112,7 @@ impl Look<'_> {
         let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
         let mut sp = read_line(&cmd, sh);
+        self.not_worked_out |= sh == Sh::Bash && odd_pattern(&cmd, &sp.segs);
         for (part, sign) in sp.dollars.drain(..) {
             if sign { &mut self.signs } else { &mut self.variables }.insert(part);
         }
@@ -3088,6 +3123,7 @@ impl Look<'_> {
         let runs = depth == 0 && sh == Sh::Bash && !self.careful && lower.contains(".env") && !lower.contains("environ") && !lower.contains("/proc/") && sp.inner.is_empty() && sp.docs.is_empty()
             && names_no_value(&cmd) && sp.segs.iter().all(|s| only_runs(&s.words, 0));
         let outer = std::mem::replace(&mut self.only_runs, runs);
+        let shell = self.sh.replace(sh);
         self.contacts |= ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"].iter().any(|p| lower.contains(p));
         let level = self.vars.enter();
         let mut sure = Certain::default();
@@ -3277,7 +3313,7 @@ impl Look<'_> {
             self.hit(Category::Disguised, Medium, "run a command that is written to be unreadable", &cmd);
         }
         self.vars.leave(level);
-        self.only_runs = outer;
+        (self.only_runs, self.sh) = (outer, shell);
     }
 
     /// PowerShell: a file that is written and named in brackets, as in
@@ -3442,10 +3478,10 @@ impl Look<'_> {
             self.stands_in = words[..at].last().map(|v| v.replace("%%", "%")).filter(|v| v.starts_with('%'));
         }
         let outer = open.map(|m| self.stands_in.replace(m));
-        let piped = self.piped;
+        let (piped, shell) = (self.piped, self.sh.replace(sh));
         self.piped |= listed.is_some();
         let (mut flow, prog) = self.judge_there(seg, words, sh, depth, rest, listed, downloads);
-        self.piped = piped;
+        (self.piped, self.sh) = (piped, shell);
         if let Some(outer) = outer {
             self.stands_in = outer;
         }
@@ -3815,9 +3851,13 @@ impl Look<'_> {
                     self.unknown_delete(recursive, &whole);
                 }
                 let from = self.found.deletes.targets.len();
+                // (`-LiteralPath` is no pattern of any shell.)
+                let shell = self.sh.filter(|_| !(sh == Sh::Ps && l_args.iter().any(|a| literal_path(a))));
+                let outer = std::mem::replace(&mut self.sh, shell);
                 for o in ops.iter().copied().chain(listed.iter().filter(|_| ops.is_empty()).map(String::as_str)) {
                     self.delete_path(o, recursive);
                 }
+                self.sh = outer;
                 // What exactly goes, for the count and the copies (`crate::deletes`).
                 let del = matches!(p, "del" | "erase");
                 let deep = (del && has(&args, &["/s"])) || (ops.is_empty() && self.listed_deep);
@@ -3830,14 +3870,24 @@ impl Look<'_> {
                 used = ops.clone();
             }
             "ls" | "dir" | "gci" | "get-childitem" => {
-                let filters: Vec<&str> = value_of(&args, &["-filter", "-include"]).map(super::single_filters).unwrap_or_default();
-                let filters = if filters.is_empty() { vec!["*"] } else { filters };
+                // A filter is for the file system, and a literal path is no pattern: `[` is only a sign there.
+                let sign = |words: Vec<&str>, only: bool| -> Vec<String> { words.iter().map(|w| if only { w.replace('[', "[[]") } else { w.to_string() }).collect() };
+                let filter = sh == Sh::Ps && has(&args, &["-filter"]);
+                let filters = sign(value_of(&args, &["-filter", "-include"]).map(super::single_filters).unwrap_or_default(), filter);
+                let filters: Vec<&str> = if filters.is_empty() { vec!["*"] } else { filters.iter().map(String::as_str).collect() };
                 let here = ["."];
-                let roots = if ops.is_empty() { &here[..] } else { &ops[..] };
+                let named = sign(ops.clone(), sh == Sh::Ps && l_args.iter().any(|a| literal_path(a)));
+                let named: Vec<&str> = named.iter().map(String::as_str).collect();
+                let roots = if named.is_empty() { &here[..] } else { &named[..] };
                 // `src\*.ts` says itself what it takes.
                 let (picked, folders): (Vec<&str>, Vec<&str>) = roots.iter().copied().partition(|o| file_name(&o.replace('\\', "/")).contains(['*', '?']));
                 flow.lists = picked.iter().map(|o| o.to_string()).chain(in_each(&folders, &filters)).collect();
-                flow.lists_deep = p != "ls" && has(&args, &["-recurse", "-r", "/s"]);
+                // PowerShell takes every short form (`-rec`) and `-s`, and `-Depth 2` goes down as well.
+                let goes_down = |a: &String| {
+                    let (name, value) = a.split_once(':').unwrap_or((a, ""));
+                    value != "$false" && ((name.len() > 1 && "-recurse".starts_with(name)) || name == "-s" || (name.len() > 3 && "-depth".starts_with(name)))
+                };
+                flow.lists_deep = if sh == Sh::Ps { l_args.iter().any(goes_down) } else { p != "ls" && has(&args, &["-recurse", "-r", "/s"]) };
                 flow.names = flow.lists.clone();
             }
             "which" => flow.names = ops.iter().map(|o| format!("/usr/bin/{o}")).collect(),
@@ -3848,7 +3898,9 @@ impl Look<'_> {
                 let roots: Vec<&str> = args.iter().take_while(|a| !a.starts_with('-') && !matches!(a.as_str(), "(" | "!")).map(String::as_str).collect();
                 // Every name it looks for, but not those it leaves out (`! -name x`).
                 let left_out = |k: usize| k > 0 && matches!(l_args[k - 1].as_str(), "!" | "-not");
-                let mut names: Vec<&str> = (1..args.len()).filter(|k| matches!(l_args[k - 1].as_str(), "-name" | "-iname") && !left_out(k - 1)).map(|k| args[k].as_str()).collect();
+                // (`-name '\[id\]*'`: a backslash takes a sign's meaning away.)
+                let looked_for: Vec<String> = (1..args.len()).filter(|k| matches!(l_args[k - 1].as_str(), "-name" | "-iname") && !left_out(k - 1)).map(|k| args[k].replace('\\', "")).collect();
+                let mut names: Vec<&str> = looked_for.iter().map(String::as_str).collect();
                 if names.is_empty() {
                     names.push("*");
                 }
