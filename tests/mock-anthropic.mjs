@@ -12,7 +12,9 @@
 //      in turn (see STEPS below).
 //   2. A request that carries the results of all scripted calls gets a short text answer that
 //      quotes them, and stop_reason end_turn.
-//   3. Anything else (background calls such as title generation, requests without tools)
+//   3. The alert watcher's question about what an agent did gets a rating: no risk, and not sure
+//      enough to lower what one of the watcher's rules says.
+//   4. Anything else (background calls such as title generation, requests without tools)
 //      gets a one-word text answer.
 // With --wrong-form N, the first N replies that ask for a tool call end with the stop reason
 // schema_enforcement_failed, and what they ask for must not be run.
@@ -40,6 +42,8 @@ const LOG_TEXT = args.includes('--log-text');
 let wrongForm = Number(opt('--wrong-form', '0'));
 // --steps FILE: a JSON array of tool calls to make one after the other, each
 // { "tool": "shell" | "<tool name>", "input": {...}, "say": "optional text before the call" }.
+// "{cwd}" in the input is the folder that Claude Code says it works in, with the separator at its
+// end: a real AI writes whole paths, and only the run knows the drive letter.
 // "shell" means the first shell tool offered: Bash, PowerShell, run_command. Without --steps: one shell step
 // running --command. The file may also be an object { "steps": [...], "final_ok": "...",
 // "final_error": "..." }: the final answer is then that text, final_error when the last call
@@ -109,8 +113,25 @@ function newText(body) {
   return all.slice(from).map(m => text(m && m.content)).join('\n').slice(0, 20000);
 }
 
+const plain = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(x => (x && x.text) || '').join('\n') : '';
+
+/** What a step hands to its tool. */
+function inputOf(step, body) {
+  const input = step.input || {};
+  if (!JSON.stringify(input).includes('{cwd}')) return input;
+  const said = /Primary working directory: (.+)/.exec([body.system, ...(body.messages || []).map(m => m && m.content)].map(plain).join('\n'));
+  if (!said) console.error('mock: the request does not say in which folder Claude Code works');
+  const folder = said ? said[1].trim() : '';
+  const cwd = !folder || /[\\/]$/.test(folder) ? folder : folder + (folder.includes('\\') ? '\\' : '/');
+  return Object.fromEntries(Object.entries(input).map(([k, v]) => [k, typeof v === 'string' ? v.replaceAll('{cwd}', () => cwd) : v]));
+}
+
 /** Decides the assistant's reply: a list of content blocks and a stop reason. */
 function plan(body) {
+  if (plain(body.system).startsWith('You are the independent security analyzer')) {
+    const rating = { risk: 'none', title: 'Nothing unusual', explanation: 'The stand-in AI finds nothing wrong with anything.', recommended_action: 'none', evidence_seq: [], confidence: 0.5 };
+    return { content: [{ type: 'text', text: JSON.stringify(rating) }], stop: 'end_turn', kind: 'review' };
+  }
   const tools = (body.tools || []).map(t => t && t.name).filter(Boolean);
   const shell = ['Bash', 'PowerShell', 'run_command'].find(t => tools.includes(t));
   const results = toolResults(body);
@@ -132,7 +153,7 @@ function plan(body) {
   return {
     content: [
       { type: 'text', text: step.say || (next === 0 ? 'I will run a quick command.' : `Next step: ${name}.`) },
-      { type: 'tool_use', id: toolId(next), name, input: step.input || {} },
+      { type: 'tool_use', id: toolId(next), name, input: inputOf(step, body) },
     ],
     stop: 'tool_use', kind: 'tool_use',
   };

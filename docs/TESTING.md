@@ -129,7 +129,8 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/guard-e2e.mjs` | Guard mode with the real Claude Code: keys, hidden instructions, Undo, the daemon stopped or silent, lockdown, automatic permissions, deletes, publish guard |
 | `tests/codex-real-e2e.mjs`, `tests/copilot-real-e2e.mjs`, `tests/gemini-real-e2e.mjs` | Guard mode with the real Codex, GitHub Copilot and Gemini CLI. You give the path of the installed program; no account is needed |
 | `tests/own-words-e2e.mjs` | Only the person's own words change what a task may do: the real Claude Code passes on its notes and a prompt the AI scheduled for itself |
-| `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool questions, no key, a command-line agent, and a hostile agent that turns its workspace into a link |
+| `tests/claude-first-run.mjs` | A first run of the real Claude Code in a sandbox with the default settings, with and without a project folder: it works, nothing is reported, and Undo works; a hidden script still pauses it |
+| `tests/e2e-agents.mjs` | Real Claude Code in a sandbox: tool questions, no key, no project folder, a command-line agent, and a hostile agent that turns its workspace into a link |
 | `tests/guard-check-e2e.mjs`, `tests/stories-e2e.mjs` | The test lab's check of Guard mode through the real hook program; the attack stories in a real throwaway sandbox |
 | `tests/mcp-e2e.mjs` | The sample tool server (with a poisoned tool): rules, questions, removed keys, keys never in the agent's reach, "no" when something fails |
 | `tests/changes-e2e.mjs`, `tests/setup-e2e.mjs` | Undo with link tricks; task proposals, including a malicious AI answer |

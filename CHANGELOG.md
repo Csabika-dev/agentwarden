@@ -125,6 +125,14 @@ What is new in each version, in plain words. The full list of commits is on
   deleted (it said "No files were changed"). A file is one file, whether a tool writes its path with `\` or with `/`.
 - On Linux, a program that failed in a sandbox could be recorded as if it had worked. A program that a shell starts in its
   own place (`exec`) was missing from the record, and nobody looked at its command.
+- Claude Code in a sandbox on Windows is no longer paused at its first command as if it ran a hidden script. The script is
+  Claude Code's own: it reads each command before it runs. The alert watcher now reads the whole script and knows it. Any
+  other hidden script still pauses the agent.
+- Claude Code works in a sandbox without a project folder, too. Before, on Windows, it could not write a file, and its
+  commands ended with "Access is denied".
+- What Claude Code starts by itself with each command no longer counts towards the alert "20 programs started within 10
+  seconds". An ordinary run could reach it.
+- With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
 - An agent that you stop, or that ends, takes its open questions with it. Before, they stayed on the page, and a late
   "Always allow" still put the site on its list.
 - An agent that cannot start says why in plain words ("Windows did not find the program ..."), on its page and in the

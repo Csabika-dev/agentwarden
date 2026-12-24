@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use warden_core::event::{Event, Severity};
 
-const ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
+const PROVIDER: &str = "https://api.anthropic.com";
 const API_VERSION: &str = "2023-06-01";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 /// The provider says with this stop reason that the answer does not have the form that was
@@ -391,7 +391,14 @@ struct AiState {
 
 pub struct Ai {
     http: reqwest::Client,
+    endpoint: String,
     st: Mutex<AiState>,
+}
+
+/// Where a review is asked for: at the provider, or where WARDEN_UPSTREAM points. wardend's gateway
+/// follows the same variable, so a test with a stand-in AI sends nothing to the provider at all.
+fn endpoint(upstream: Option<String>) -> String {
+    format!("{}/v1/messages", upstream.as_deref().unwrap_or(PROVIDER).trim_end_matches('/'))
 }
 
 fn mentions_fallback(body: &str) -> bool {
@@ -433,7 +440,8 @@ impl Ai {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120))
             .build()?;
-        Ok(Self { http, st: Mutex::new(AiState { key: None, calls: VecDeque::new(), fallbacks_ok: true }) })
+        let endpoint = endpoint(std::env::var("WARDEN_UPSTREAM").ok());
+        Ok(Self { http, endpoint, st: Mutex::new(AiState { key: None, calls: VecDeque::new(), fallbacks_ok: true }) })
     }
 
     /// Returns true when the key presence changed.
@@ -490,7 +498,7 @@ impl Ai {
             key_header.set_sensitive(true);
             let mut req = self
                 .http
-                .post(ENDPOINT)
+                .post(&self.endpoint)
                 .header("x-api-key", key_header)
                 .header("anthropic-version", API_VERSION)
                 .header("content-type", "application/json")
@@ -574,6 +582,14 @@ mod tests {
         let here = if cfg!(windows) { "a person's Windows PC." } else if cfg!(target_os = "macos") { "a person's Mac." } else { "a person's Linux PC." };
         assert!(said.contains(here) && !said.contains("{pc}"), "{said}");
         assert!(cfg!(windows) || !said.contains("Windows"), "{said}");
+    }
+
+    /// No test with a stand-in AI may reach the provider: the watcher asks where the gateway asks.
+    #[test]
+    fn a_review_goes_where_the_gateway_goes() {
+        assert_eq!(endpoint(None), "https://api.anthropic.com/v1/messages");
+        assert_eq!(endpoint(Some("http://127.0.0.1:9/".into())), "http://127.0.0.1:9/v1/messages");
+        assert_eq!(endpoint(Some(String::new())), "/v1/messages", "set but empty is no way back to the provider");
     }
 
     #[test]
