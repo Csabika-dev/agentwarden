@@ -94,7 +94,7 @@ async function open(scenario, { width = 1280, dark = false, query = '', hash = '
   await sleep(100);
   asked.clear(); // the page before is gone, and what it still waited for with it
   await send('Page.navigate', { url: `${BASE}/${hash}` });
-  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`);
+  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`, 20000); // on a busy computer
   // Until the page is at rest: every answer is in, and its words have stayed the same for 0.7 seconds.
   // A slow computer needs longer for that, and many checks below look only once.
   for (let i = 0, same = 0, last = null; i < 80 && same < 7; i++) {
