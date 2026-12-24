@@ -29,6 +29,8 @@ AI agents like Claude Code, Codex and Cursor now run commands, edit files and br
 
 The AI tools do ask, but they show you a command. I wanted a question that says what the command would do, a copy of my files before it happens, and one set of rules for every tool. The tools that exist are split up, so ordinary users have to combine several.
 
+**Then it happened to me.** On December 24, in the middle of this hackathon, an AI agent that was testing AgentWarden on my PC ran a command with one wrong quote. It was meant to delete a small test folder. Windows read it as "delete the whole drive". 3,375 files of my video editing work were gone, at least 95 GB, about 300 to 400 hours of work. I had not switched AgentWarden on for myself. Its sandbox is made to keep an agent away from such files; its Guard mode alone would not have helped, because the command was inside a script. The accident also showed me that AgentWarden misread this command. Now it reads it correctly, and always blocks a command that deletes a whole drive. The whole story: https://github.com/Csabika-dev/agentwarden/blob/main/docs/WHY.md
+
 ### Built during the event (December 20 to 27): what it does
 The largest new part is **Guard mode**: it checks the AI tools you already use. Before the event, AgentWarden could only protect an agent that it started itself, in a Windows sandbox.
 
