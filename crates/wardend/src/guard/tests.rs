@@ -1704,6 +1704,31 @@ async fn a_protected_folder_that_is_a_link_is_protected_by_both_names() {
     remove_link(&at);
 }
 
+/// A tool can name a path of thousands of folders, and one check has only a few seconds.
+#[test]
+fn a_path_of_thousands_of_folders_takes_only_a_few_looks() {
+    let dir = super::real_path(&testutil::temp_dir("g-long-path"));
+    let (real, link) = (dir.join("real"), dir.join("link"));
+    write(real.join("a.txt"), "x");
+    link_folder(&link, &real);
+    let t = std::time::Instant::now();
+    for name in [super::backup::real_path as fn(&Path) -> PathBuf, super::backup::pretty] {
+        for (below, shown) in [("a/".repeat(10_000) + "b", 10_001), ("a/".repeat(100), 100), ("x/".repeat(40), 40)] {
+            // Named as it is on disk as far as it is there, and nothing of the rest is lost.
+            let found = name(&link.join(&below));
+            assert_eq!(found.strip_prefix(&real).unwrap().components().count(), shown, "{}", found.display());
+        }
+        // There and back again: Windows takes that out before it looks.
+        assert_eq!(name(&dir.join(format!("{}link/a.txt", "real/../".repeat(100)))), real.join("a.txt"));
+        assert_eq!(name(&dir.join(format!("{}link/new.txt", "real/../".repeat(100)))), real.join("new.txt"));
+        if cfg!(windows) {
+            assert_eq!(name(&dir.join(format!("{}link/a/b.txt", "nowhere/../".repeat(100)))), real.join("a").join("b.txt"));
+        }
+    }
+    assert!(t.elapsed().as_secs() < 3, "{:?}", t.elapsed());
+    remove_link(&link);
+}
+
 /// Logins are known by where they lie, and many people keep these folders elsewhere and link them.
 #[tokio::test]
 async fn a_login_that_only_the_links_name_tells_is_asked_about() {
