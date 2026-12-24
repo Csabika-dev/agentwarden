@@ -542,6 +542,18 @@ pub fn set_config_for_test(app: &AppRef, cfg: warden_core::guard::GuardConfig) {
     store::of(app).set_config(app, cfg).unwrap();
 }
 
+/// A file without which less is asked about than the person chose could not be read: "marks" (the
+/// projects marked as not trusted), "memory" (security memory) or "review" (second opinion). The
+/// light says so. `held`: another program has it open, and it is still read again.
+pub fn lost(app: &AppRef, what: &str, held: bool) {
+    store::of(app).lost(what, held);
+}
+
+/// Such a file could be read after all, or the person chose anew what was in it.
+pub fn regained(app: &AppRef, what: &str) {
+    store::of(app).regained(what);
+}
+
 /// Something in AgentWarden failed (a panic) while an action was checked: that action may
 /// have gone ahead without every check, so it is recorded and shown on the light.
 pub fn failed(app: &AppRef, part: &'static str) {

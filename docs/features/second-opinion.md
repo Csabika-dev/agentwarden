@@ -223,7 +223,8 @@ the review never waits long:
 ### Settings and events
 
 - The choice is stored in `<data>\review\config.json` (`{"mode": "off" | "advise" | "refuse"}`), written with
-  `follow::save`. A damaged file is set aside and means "off".
+  `follow::save`. A damaged file is set aside and means "off". One that another program has open means "off"
+  until it can be read: AgentWarden tries every two seconds. Both turn the light yellow.
 - In memory only: the last 5 actions of at most 200 sessions (120 characters each), and the outcome of the
   last 10 reviews.
 - Events (category `review`), with fixed words only. No text of the action and nothing the model wrote is
