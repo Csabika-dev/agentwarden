@@ -40,6 +40,9 @@ What is new in each version, in plain words. The full list of commits is on
   folder, with a comma where the Windows command prompt takes one for a blank (`type,.env`), or by asking the program that
   keeps the login (`gh auth token`). There were also ways to send a file away and to start a downloaded program. Our test
   holds 228 risky actions that today's documents promise to notice: 0.2.1 missed 83 of them, this version misses none.
+- **A file that one command downloaded could be run by the next without a question.** AgentWarden saw nothing wrong with
+  `curl -o setup.sh https://...`, nor with `bash setup.sh`. Now it remembers which files a session downloaded, and asks
+  before one of them is started. Strict blocks it.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end. So are commands inside a longer text (`<<EOF`), behind a comment, or written with
   the curly quotes and long dashes of a web page.
