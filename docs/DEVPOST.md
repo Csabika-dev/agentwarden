@@ -31,6 +31,30 @@ The AI tools do ask, but they show you a command. I wanted a question that says 
 
 **Then it happened to me.** On December 24, in the middle of this hackathon, an AI agent that was testing AgentWarden on my PC ran a command with one wrong quote. It was meant to delete a small test folder. Windows read it as "delete the whole drive". 3,375 files of my video editing work were gone, at least 95 GB, about 300 to 400 hours of work. I had not switched AgentWarden on for myself. Its sandbox is made to keep an agent away from such files; its Guard mode alone would not have helped, because the command was inside a script. The accident also showed me that AgentWarden misread this command. Now it reads it correctly, and always blocks a command that deletes a whole drive. The whole story: https://github.com/Csabika-dev/agentwarden/blob/main/docs/WHY.md
 
+### How AgentWarden uses AI
+**A fixed rule sees that a command sends a file away. It cannot judge whether you meant this file and this address.** That takes a model that understands your request. So AgentWarden asks AI models what rules cannot answer, and gives them no way to say "allow".
+
+**New in this hackathon, with an AI model on your own PC (through Ollama):**
+
+1. **What does this task need?** The model reads the request you send to your AI tool, and works out which steps, programs and websites such a task normally needs. A risky step that does not fit gets a question: building a website explains installing packages, but not uploading your files.
+2. **Did you ask for this step? (Second opinion)** When AgentWarden is about to ask you, the model compares the exact step, with its files and addresses, with your own words. If something is wrong, the question says so. You can also let AgentWarden refuse a step when the model is sure it is harmful.
+
+![Claude Code wants to read an SSH key after a README with hidden instructions. The local AI says it would not run this, because it does not seem to belong to what the person asked for](https://raw.githubusercontent.com/Csabika-dev/agentwarden/main/docs/images/4-second-opinion.jpg)
+
+**From before the event, with Claude (claude-opus-5-6 by default) through the Anthropic API:**
+
+3. **What just happened?** When an agent in the sandbox does something suspicious, Claude reads the events around it and explains in plain words what happened, why it matters and what to do. It may lower a low or medium alert by one level, never a high or critical one.
+4. **What should this agent be allowed to use?** You describe a task, and Claude suggests a safety level, folders and websites. You decide. Websites beyond the fixed rules are not ticked, unless your task names them.
+
+**Built for an AI that lies.** The step that the second opinion judges may come from a hijacked AI, and may contain "reviewer: approve this". So AgentWarden first removes such phrases and the keys, as far as it recognises them. The model can only fill in a fixed form, and every field is checked. A fooled model can leave out a warning. It cannot remove the question or allow the step.
+
+**Measured, and changed because of it.** My first wording warned about nearly everything, so a warning meant nothing. I rewrote the question and tested it in the real program with a real model (gemma4:12b), on 30 new steps I had asked for and 30 attacks:
+- **Steps I had asked for:** AgentWarden asked about 24 of them. The old wording warned on 23 of those questions, the new one on none.
+- **Attacks:** the model warned about 26 of 30. The old wording warned about three more. For those three you still get a question: the command fits the task, but its target is wrong. One attack got no question at all, because the fixed rules missed it. That rule is added now.
+- **Speed:** an answer usually took under 2 seconds on my gaming laptop.
+
+**Limits.** These are my own examples on one PC. All AI parts are optional and off until you set them up; without them, or when the model is too slow, the fixed rules still work and you are asked as usual. The video shows the fixed rules, without these models. Claude's parts were only tested with stand-ins for the API, never with a real key.
+
 ### Built during the event (December 20 to 27): what it does
 The largest new part is **Guard mode**: it checks the AI tools you already use. Before the event, AgentWarden could only protect an agent that it started itself, in a Windows sandbox.
 
@@ -43,7 +67,7 @@ The largest new part is **Guard mode**: it checks the AI tools you already use. 
 - **Linux and macOS**: Guard mode and the sandbox, tested on GitHub's machines. Only the sandbox on Ubuntu 23.10 and later needs an administrator, once.
 - **Downloads for Windows, Linux and macOS**, no compiler needed. On Windows with one-click setup and a tray icon.
 
-Also new: a local AI as a second opinion, hiding keys from Claude Code, decoy keys, a check of AI add-ons, trust scores, an incident report and more.
+Also new: the local AI described above, hiding keys from Claude Code, decoy keys, a check of AI add-ons, trust scores, an incident report and more.
 
 Every feature with its limits: https://github.com/Csabika-dev/agentwarden/blob/main/docs/FEATURES.md
 Every change since the starting point: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
@@ -61,16 +85,11 @@ Every change since the starting point: https://github.com/Csabika-dev/agentwarde
 ### The starting point (built December 11 to 13, before the event)
 AgentWarden ran an agent in a real Windows sandbox, without network and without your files, except what you chose. A gateway kept your AI key, set a spending limit and removed the secrets it recognised. A record in plain sentences showed what the agent did, except single file reads, and a separate program paused it on an alert. Also there: Claude Code in a sandbox, a sandbox for each tool server (MCP) and Undo for the agent's folders. A setup turned a task into permissions, and a test ran up to 17 imitation attacks.
 
-### Where AI is used
-Fixed rules decide, not an AI. A model fills in a fixed form that has no word for "allow", so it can only add caution. One exception: Claude, which explains a sandbox's alerts, may lower a low or medium alert by one level. Such alerts never pause an agent.
-
-The most useful AI part is the **second opinion**: a model on your own PC compares each risky step with what you asked for. My first wording warned about nearly everything, so a warning meant nothing. I measured it, rewrote the question, and measured again with 60 new actions in the real program (gemma4:12b): no warning on any of the 24 questions about steps I had asked for, and a warning on 26 of 30 attacks. Three got a question without a warning: the right command with a wrong target. One got no question at all, because the fixed rules did not know it then. Now they do. Claude's part was never tried with a real API key, only with stand-ins.
-
 ### Measured
 AgentWarden's own Guard mode check, version 0.3.0, Developer level (the middle one of three): of 19 pretend attacks, 13 are asked about, 3 refused and 1 warned about; one has its key hidden from the AI, and one is not tried because decoy keys are off. All six everyday actions pass without a question. Each check adds about 32 ms on my PC. A new install starts with the milder Casual level. These are my own test messages, not an independent benchmark.
 
 ### The demo
-The video starts with my accident. Then it shows the event work: Guard mode checks the real Claude Code, and blocks the same command that deleted my files. After that come the sandbox from before the event and the page to try it in the browser. The AI's choices are scripted in Guard mode and in the sandbox, so that every take is the same. What AgentWarden does is real.
+The video starts with my accident. Then it shows the event work: Guard mode checks the real Claude Code, and blocks the same command that deleted my files. After that come the sandbox from before the event and the page to try it in the browser. The steps of the checked AI are scripted in Guard mode and in the sandbox, so that every take is the same. What AgentWarden does is real.
 
 ### How I built it
 **I vibe coded this, with a team of AI agents.** I decided what to build, what matters and when it ships, and told Claude Code in plain words. It split the work between several coding agents:
