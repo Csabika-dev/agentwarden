@@ -613,6 +613,21 @@ fn agentwarden_is_off_when_it_says_so_although_its_process_is_still_there() {
     });
 }
 
+/// Two computers can share a home folder, and with it the small file and the key. Whoever listens
+/// on the daemon's port on the second one could get the right proof from the daemon itself, on the
+/// first, so nobody is asked there. (Windows does not say which computer it is.)
+#[cfg(unix)]
+#[test]
+fn a_daemon_on_another_computer_is_not_asked_on_this_one() {
+    let (place, listener) = Place::new("computers");
+    let agentwarden = place.agentwarden();
+    place.leads_to(agentwarden.0.id());
+    place.also_says("boot", json!("another computer's"));
+    assert_eq!(became(&place, &run(&place.program, "PreToolUse", &delete())), Became::Unchecked("off".into()));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "nobody was asked");
+}
+
 /// Where the noted process is surely not AgentWarden's, or nobody can say, a port that nobody
 /// listens on means that it is off, and no step waits for it.
 #[test]
