@@ -147,6 +147,8 @@ What is new in each version, in plain words. The full list of commits is on
   within 10 seconds (before: 20), once in a run and without a pause, and what Claude Code starts by itself does not count.
   "Many files deleted" leaves out the sandbox's own temporary files and folders that a command makes again, such as
   `node_modules` and `target`.
+- On Linux and macOS, a suspicious command of Claude Code in a sandbox could be over before the alert watcher saw it. Now
+  its commands are checked before they run.
 - With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
 - An agent that you stop, or that ends, takes its open questions with it. Before, they stayed on the page, and a late
   "Always allow" still put the site on its list.
@@ -179,7 +181,12 @@ What is new in each version, in plain words. The full list of commits is on
   and says what to do. Before, it was "Access is denied" and nothing else.
 - The record no longer says "You" for what the security test did with its own sandbox.
 - A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
-- In Claude Code, the line about what a task may do now says that it comes from AgentWarden.
+- In Claude Code, the line about what a task may do now says that it comes from AgentWarden. During a pause or a
+  lockdown it says that first: until then, nothing in it is asked, or allowed.
+- A question that you did not see in time says so in the AI tool's window ("You were asked on the AgentWarden page and did
+  not answer in time"). Before, it read as if you had said no.
+- A question says "for the rest of this task" only where a yes really counts that long.
+- A full disk no longer leaves empty files behind in AgentWarden's folder. Old ones are removed at the next start.
 - Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
   a note was changed.
 - Long decimal numbers reach a sandbox's AI exactly as they were written. Before, about one in nine numbers with 16 or 17
