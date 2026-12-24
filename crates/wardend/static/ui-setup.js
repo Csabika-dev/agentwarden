@@ -225,7 +225,7 @@
           ? h('div', { class: 'aw-pick' }, icon('folder'), h('div', { style: 'flex:1;min-width:0' }, h('strong', {}, st.project.name), h('div', { class: 'aw-path' }, st.project.path)),
             h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { st.project = null; drawProject(); } }, 'Change'))
           : chooser = folderChooser({ id: 'awp-proj', title: 'Choose the project folder', onChosen: f => { st.project = f; drawProject(); },
-            hint: 'Optional. The agent will be allowed to work in this folder. System folders, whole drives, sign-in keys and app settings are refused.' }));
+            hint: 'Optional. The agent will be allowed to work in this folder. Without one it works in an empty workspace of its own, and what it makes is on its page under “Files”. System folders, whole drives, sign-in keys and app settings are refused.' }));
         drawProject();
         let busy = false;
         const go = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Suggest permissions');
@@ -297,7 +297,7 @@
             f.why || locked || readOnly ? h('div', { class: 'aw-why', id: locked || readOnly ? cid + '-lock' : null }, f.why || '',
               locked ? `${f.why ? ' ' : ''}${opt().kind === 'claude-code' ? 'Claude Code' : 'A command-line agent'} works in this folder and needs to change files in it. Untick it to keep the agent in its own empty workspace instead.` : '',
               readOnly && !/Read only/.test(f.why || '') ? `${f.why ? ' ' : ''}Shared as “Read only”, because files written in ${f.label} could run outside the sandbox later. To let the agent change files, add a folder inside ${f.label} instead.` : '') : null);
-        }) : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No folders. The agent works only in its own empty workspace.')]));
+        }) : [h('p', { class: 'faint', style: 'font-size:13px' }, 'No folders. The agent works only in its own empty workspace. What it makes is on its page under “Files”.')]));
         drawFolders();
         let addingFolder = false, chooser = null;
         const addFolderBox = h('div');

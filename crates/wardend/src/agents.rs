@@ -889,7 +889,8 @@ fn neutralise_user_settings(app: &AppRef, sb: &Sandbox, config_dir: &Path) {
 
 // ============================================================ project drive
 
-/// Drive letters this daemon mapped to project folders: sandbox id -> ("X:", project).
+/// Drive letters this daemon mapped: sandbox id -> ("X:", folder). The folder is the sandbox's
+/// project, or its own workspace when it has none.
 static DRIVES: std::sync::Mutex<BTreeMap<String, (String, PathBuf)>> = std::sync::Mutex::new(BTreeMap::new());
 /// The letter each sandbox had last (kept after the drive is removed, dropped when
 /// the sandbox is destroyed). A sandbox gets its own letter again, and a letter
@@ -926,6 +927,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// as C:\ and C:\Users, cannot even be examined; Claude Code's file tools refuse
 /// paths whose parent folders they cannot examine, and Windows PowerShell cannot
 /// start programs from such a folder. At a drive root nothing is above the project.
+/// The same is true of the sandbox's own workspace, which is shown when there is no project.
 ///
 /// The letter does not change what the sandbox may open: Windows still checks the
 /// project folder's own permissions. But a drive letter is only a name that can
@@ -935,7 +937,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn map_project_drive(sb_id: &str, project: &Path) -> Result<String> {
     unmap_project_drive(sb_id);
-    let want = strip_unc(std::fs::canonicalize(project).context("examining the project folder")?);
+    let want = strip_unc(std::fs::canonicalize(project).context("examining the folder Claude Code works in")?);
     let order = letter_order(sb_id, &LAST_LETTER.lock().unwrap());
     for letter in order {
         if std::fs::symlink_metadata(format!("{letter}\\")).is_ok() || DRIVES.lock().unwrap().values().any(|(l, _)| *l == letter) {
@@ -951,7 +953,7 @@ fn map_project_drive(sb_id: &str, project: &Path) -> Result<String> {
         }
         subst(&[&letter, "/D"]);
     }
-    bail!("no free drive letter (P: to Z:) to show the project folder on; disconnect a drive letter you do not use and start again")
+    bail!("no free drive letter (P: to Z:) to show Claude Code's folder on; disconnect a drive letter you do not use and start again")
 }
 
 /// Removes the drive letter mapped for this sandbox, if it still leads to the project.
@@ -997,8 +999,8 @@ pub fn unmap_all_drives() {
     }
 }
 
-/// The drive letter showing this sandbox's project right now, with the project
-/// folder (the analyzer treats paths on it as paths in the project).
+/// The drive letter showing this sandbox's project, or without one its workspace, right now,
+/// with that folder (the analyzer treats paths on it as paths in the folder).
 pub fn project_drive(sb_id: &str) -> Option<(String, PathBuf)> {
     DRIVES.lock().unwrap().get(sb_id).cloned()
 }
@@ -1125,12 +1127,15 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
     // Last, after every check that can fail, so a failed start leaves no drive behind
     // (sandbox::start removes it if the launch itself fails).
     // Windows only: on Linux the project is mounted at its own path inside the sandbox.
+    // A project folder is optional: without one Claude Code works in the workspace, and there
+    // it could not write a file or run a command either.
     #[cfg(windows)]
-    if let (Some(project), "claude-code") = (&m.agent.project, kind) {
-        let letter = map_project_drive(&sb.id, project)?;
+    if kind == "claude-code" {
+        let (what, folder) = m.agent.project.as_ref().map_or(("workspace", &m.workspace), |p| ("project", p));
+        let letter = map_project_drive(&sb.id, folder)?;
         *cwd = PathBuf::from(format!("{letter}\\"));
-        app.record(Draft::new("tool", "tool.project_drive", "daemon").sandbox(&sb.id).resource(project.display().to_string())
-            .details(json!({ "drive": letter, "project": project })));
+        app.record(Draft::new("tool", "tool.project_drive", "daemon").sandbox(&sb.id).resource(folder.display().to_string())
+            .details(json!({ "drive": letter, (what): folder })));
     }
     Ok(())
 }
