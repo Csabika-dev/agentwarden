@@ -7,7 +7,8 @@
 //!    thread with a time limit. Its network and AI access are cut by the flag alone
 //!    ([`holds`]), with no setting changed, so nothing has to be put back afterwards. Its
 //!    MCP servers run outside the frozen agent, so they are stopped;
-//! 3. every waiting question is answered "no";
+//! 3. every question that waits in AgentWarden is answered "no". One that an AI tool shows on
+//!    its own screen cannot be closed from here: the page says to answer it there with no;
 //! 4. `lockdown.started` is recorded and the audit log anchored, on a thread of its own, so a
 //!    slow log or Event Log can never delay 1 to 3.
 //!
@@ -362,8 +363,9 @@ pub fn begin(app: &AppRef, by: &str) -> Value {
                 crate::approvals::cancel_for(&app, id, DENIED_WHY);
                 crate::asks::cancel_for(&app, id, DENIED_WHY);
             }
-            crate::guard::lockdown_began(&app, DENIED_WHY);
-            let n: usize = waiting.values().sum();
+            // Those about AI tools outside a sandbox are counted as they are answered: no
+            // sandbox that is cut off takes them away before.
+            let n = waiting.values().sum::<usize>() + crate::guard::lockdown_began(&app, DENIED_WHY);
             run.finish(QUESTIONS.into(), Step { name: "questions", sandbox: None, outcome: None, ok: true, ms: 0, us: 0, note: format!("{n} waiting question{} answered \"no\".", if n == 1 { " was" } else { "s were" }), count: n });
         });
     }
@@ -522,6 +524,7 @@ pub fn end(app: &AppRef, by: &str) -> Value {
     // The file first: if the daemon stops right here, the next start must not bring back a
     // lockdown the person has just ended.
     let file_left = !remove(&path) && crate::follow::save(&path, &LockFile { on: false, ..was.clone() }).is_err();
+    crate::guard::lockdown_ends(app);
     sw.on.store(false, Ordering::SeqCst);
     {
         let mut ctl = locked(&sw.ctl);

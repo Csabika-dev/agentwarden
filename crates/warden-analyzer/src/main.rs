@@ -24,6 +24,7 @@ macro_rules! log {
 
 mod ai;
 mod client;
+mod ownscript;
 mod rules;
 mod sse;
 

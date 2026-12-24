@@ -78,8 +78,10 @@
 
   const stillChecked = t => t.level === 'full' || t.level === 'partial';
   // Projects whose own settings switch the tool's checks off (`unchecked`), as the service found them.
-  // (Such a project can come from anywhere, and so can its name.)
-  const placeOf = p => (name => (name.length > 40 ? `${name.slice(0, 39)}…` : name))(clean(p.name)) || 'your home folder';
+  // (Such a project can come from anywhere, and so can its name: as in the service's sentences, it
+  // stands in quotation marks unless it is one plain word.)
+  const marked = s => (/^[\p{L}\p{N}…!#-&(-_a-~]*$/u.test(s) ? s : `“${s.replace(/["'`´″〃＂\p{Pi}\p{Pf}]/gu, '’')}”`);
+  const placeOf = p => (name => marked(name.length > 40 ? `${name.slice(0, 39)}…` : name))(clean(p.name)) || 'your home folder';
   const uncheckedIn = (t, meant) => (t.unchecked || []).filter(p => meant === undefined || p.on_purpose === meant);
   const some = names => names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} other projects` : joined(names);
   function exceptIn(t) {

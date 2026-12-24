@@ -23,7 +23,10 @@ kept.
 
 - **This was a false alarm**: AgentWarden stops warning about that place, and
   the same finding does not come back for a year (not for this folder, not for
-  another copy of the same file). If something *different* is found there
+  another copy of the same file). An AI tool that reads this very file in Guard
+  mode is not warned either, and the light stays as it is; the activity list
+  says that you called it a false alarm. One changed word in the file, and it is
+  a finding again. If something *different* is found there
   later, it is mentioned again, but nothing asks because of it, and what you
   dismissed stays dismissed: it is no longer listed or shared as a finding.
 - **Forget**: the entry is removed and nothing is kept. If the same thing is

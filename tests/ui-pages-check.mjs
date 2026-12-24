@@ -1011,6 +1011,25 @@ try {
     sandbox = cr.json.id;
     await api('POST', `/api/sandboxes/${sandbox}/start`, {});
     for (let i = 0; i < 200; i++) { if (((await api('GET', '/api/approvals')).json || []).some(a => a.sandbox_id === sandbox)) break; await sleep(300); }
+    // An agent that got nothing done must not look like a success. (Made-up runs: this agent uses no tools.)
+    await until(`AW.S.sandboxes.some(s => s.id === ${JSON.stringify(sandbox)})`, 'the sandbox on the page');
+    const ended = (ok, wrong) => js(`(() => {
+      const S = AW.S, was = { sandboxes: S.sandboxes, selectedId: S.selectedId, view: S.view, tab: S.tab }, seq = 1e9;
+      const start = { seq, ts: new Date().toISOString(), category: 'sandbox', action: 'sandbox.start' };
+      const steps = [...Array(${ok}).fill('ok'), ...Array(${wrong}).fill('error')].map((result, i) => ({ seq: seq + 1 + i, category: 'tool', action: 'tool.result', result }));
+      S.cache.made = { seqs: new Set(), procs: new Map(), files: [], net: [], term: [], api: [], ctl: [start], bySeq: new Map([start, ...steps].map(e => [e.seq, e])), loading: false, termVersion: 0,
+        run: { key: seq + ':0:exited', data: { attempts: 0, attempts_text: '' } } };
+      Object.assign(S, { sandboxes: [{ ...S.sandboxes.find(s => s.id === ${JSON.stringify(sandbox)}), id: 'made', status: 'exited' }], selectedId: 'made', view: 'sandbox', tab: 'overview' });
+      AW.remount();
+      const card = document.querySelector('.sb-now'), said = card.querySelector('.now-light').className.replace('now-light ', '') + ': ' + [...card.querySelectorAll('.now-text > *')].map(e => e.textContent).join(' ');
+      delete S.cache.made; Object.assign(S, was); AW.renderChrome(); AW.remount();
+      return said;
+    })()`);
+    const calm = 'Nothing risky was recorded in this run.';
+    for (const [ok, wrong, tone, text] of [[3, 0, 'ok', calm], [1, 2, 'ok', `${calm} 2 of its 3 steps did not work.`], [0, 3, 'hold', `None of its 3 steps worked. ${calm}`], [0, 1, 'hold', `Its only step did not work. ${calm}`], [299, 2, 'ok', `${calm} 2 of its last 301 steps did not work.`]]) {
+      const said = await ended(ok, wrong);
+      check(said === `${tone}: The agent has finished ${text}`, `a run with ${ok} steps that worked and ${wrong} that did not: ${said}`);
+    }
   }
   // Every kind of question, one below the other: the last line says in one or two words who asks,
   // and a long command is in its box to the end. (Made up: only an agent with an AI asks all of these.)

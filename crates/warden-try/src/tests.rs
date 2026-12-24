@@ -245,9 +245,9 @@ fn the_record_is_a_real_chain() {
         lines.push(line);
     }
     let ok = answer(&json!({ "op": "verify", "lines": lines.join("\n") }));
-    assert_eq!((&ok["ok"], &ok["records"], &ok["head_hash"]), (&json!(true), &json!(2), &prev));
+    assert_eq!((&ok["ok"], &ok["fits"], &ok["records"], &ok["head_hash"]), (&json!(true), &json!(true), &json!(2), &prev));
     let changed = answer(&json!({ "op": "verify", "lines": lines.join("\n").replace("denied", "ok") }));
-    assert_eq!((&changed["ok"], &changed["first_bad_seq"]), (&json!(false), &json!(1)));
+    assert_eq!((&changed["ok"], &changed["fits"], &changed["first_bad_seq"]), (&json!(false), &json!(false), &json!(1)));
     // One "no" from the person costs the session trust.
     let trust = answer(&json!({ "op": "trust", "lines": lines.join("\n"), "now": 1_798_000_000_000i64 }));
     let session = trust["list"].as_array().unwrap().iter().find(|t| t["kind"] == "session").unwrap();

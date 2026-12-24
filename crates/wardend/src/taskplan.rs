@@ -355,7 +355,7 @@ impl Adviser for PlanAdviser {
         for f in &fixed.findings {
             let c = f.category;
             if c == Category::Install {
-                outside.extend(news.as_ref().map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
+                outside.extend(news.as_ref().filter(|n| !n.only_edits()).map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
                 continue;
             }
             if matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c) {
@@ -364,8 +364,9 @@ impl Adviser for PlanAdviser {
             if !core::plannable(c) && fixed.rule != Rule::Allow {
                 continue;
             }
-            // A few single files of the project, every one saved first: undone with a click. As
-            // with an edit, not in a task that only asks something.
+            // A few single files of the project, every one saved first: undone with a click, also
+            // where git only takes back what was changed in them. As with an edit, not in a task
+            // that only asks something.
             if few && plan.writes() && c == Category::Delete && !plan.rules_out(c) && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }
@@ -383,7 +384,7 @@ impl Adviser for PlanAdviser {
         if let Some(f) = &pushed {
             outside.push(f);
         }
-        let edits = !plan.writes() && edits_project(app, a, s);
+        let edits = !plan.writes() && (news.as_ref().is_some_and(|n| n.only_edits()) || edits_project(app, a, s));
         if outside.is_empty() && !edits {
             return None;
         }
