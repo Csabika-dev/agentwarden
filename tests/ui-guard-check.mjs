@@ -139,7 +139,7 @@ if (TOKEN) {
   check(!errors.length, `real service: no script errors ${errors.join(' | ')}`);
   console.log('--- page text ---\n' + t + '\n---');
   await shot('real-1280-light');
-  await send('Browser.close');
+  await Promise.race([send('Browser.close'), sleep(3000)]); // it may be gone before it answers
   setTimeout(() => process.exit(failures ? 1 : 0), 500);
   await sleep(10000);
 }
@@ -968,6 +968,6 @@ await until('document.querySelector("#content").innerText.includes("Folder")', '
 check((await text()).includes('C:\\Users\\you\\') && await js(leakProbe('sam')) === null, 'the mask of the demo video hides the user name in every path');
 
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
-await send('Browser.close');
+await Promise.race([send('Browser.close'), sleep(3000)]); // it may be gone before it answers
 ws.close();
 setTimeout(() => process.exit(failures ? 1 : 0), 500);
