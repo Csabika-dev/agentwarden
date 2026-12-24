@@ -1,0 +1,25 @@
+# Temporary: the tests that were red on polish-all f918434.
+name: Try tests
+on:
+  push:
+    branches: [unix-tests]
+    paths: [.github/workflows/try-tests.yml]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - run: cargo test --locked -p warden-core --lib -- downloads auditcheck
+      - run: cargo test --locked -p warden-try --lib && cargo test --locked -p wardend --bin wardend downloads
