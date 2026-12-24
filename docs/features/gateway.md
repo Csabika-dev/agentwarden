@@ -140,7 +140,8 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
     a type that AgentWarden does not know. If the sandbox has a budget, the gateway asks the provider
     first how many tokens the prompt has. That is free. The provider gets the same prompt that it
     would get next, with the secrets already taken out, but also when the request then does not fit
-    in the budget. The answer plus 5% plus 1,000 takes the place of the estimate.
+    in the budget. The answer plus 5% plus 1,000 takes the place of the estimate. Without a budget it
+    does not ask, and an interrupted request is booked by the length of the file.
   - If there is no answer within 10 seconds (longer for a large file), such a prompt counts as long as
     the model can read: 1 million tokens, or 200,000 for Claude Opus 4.5 and Haiku 4.5. With Claude
     Opus 5.6 that is $4. If it does not fit in what is left of the budget, the request is refused. The
