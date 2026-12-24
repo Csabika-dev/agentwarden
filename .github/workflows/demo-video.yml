@@ -49,7 +49,7 @@ jobs:
       - name: Unpack the programs
         if: matrix.part != 'web'
         run: |
-          cd "$RUNNER_TEMP/download" && ls -la && sha256sum -c ./*.sha256 && unzip -q ./*.zip -d ../unpacked
+          cd "$RUNNER_TEMP/download" && ls -la && sha256sum -c ./*.sha256 && mkdir ../unpacked && /c/Windows/System32/tar.exe -xf ./*.zip -C ../unpacked
           exe=$(find "$RUNNER_TEMP/unpacked" -name wardend.exe | head -1); echo "BIN=$(cygpath -wa "$(dirname "$exe")")" >> "$GITHUB_ENV"; ls "$(dirname "$exe")"
 
       - name: Claude Code (the real program; its AI is tests/mock-anthropic.mjs)
