@@ -94,7 +94,7 @@ async function open(scenario, { width = 1280, dark = false, query = '', hash = '
   await sleep(100);
   asked.clear(); // the page before is gone, and what it still waited for with it
   await send('Page.navigate', { url: `${BASE}/${hash}` });
-  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`);
+  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`, 20000); // on a busy computer
   // Until the page is at rest: every answer is in, and its words have stayed the same for 0.7 seconds.
   // A slow computer needs longer for that, and many checks below look only once.
   for (let i = 0, same = 0, last = null; i < 80 && same < 7; i++) {
@@ -856,6 +856,14 @@ await until('!document.querySelector("[data-slot=gd-todo]").innerText.includes("
 asks = await posts();
 told = await rows();
 check(asks.includes('POST /api/memory/mem2/dismiss') && asks.filter(p => p.endsWith('/trust')).length === 2 && !told.some(r => /\.md/.test(r)), `a false alarm is told to the memory and to the session (${asks.join(', ')} | ${told.join(' | ')})`);
+
+// A project where the tool works without AgentWarden is out of reach too, on purpose or not.
+await open('projects-off');
+t = await stopAll();
+check(t.includes('Stop all agents?') && /Claude Code works without AgentWarden in .+ and \d+ other projects, so lockdown does not stop it there\./.test(t), `STOP ALL says in which projects it does not reach a tool (${t || await toasts()})`);
+await open('project-off');
+await click('What it cannot stop');
+check((await text()).includes('Claude Code works without AgentWarden in shop, so lockdown does not stop it there.'), 'and so does the emergency switch');
 
 // The demo says that it is one: its light, its name in the corner, and STOP ALL. It opens on its agent.
 await open('demo');

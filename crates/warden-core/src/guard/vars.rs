@@ -10,15 +10,17 @@ use std::collections::{HashMap, HashSet};
 
 use super::shell::Sh;
 
-/// Text that may be made of variables for one action, in characters: far more than a command
-/// somebody wrote needs, and little enough to look at all of it at once.
+/// Text that one action may make beyond its own line: what its variables become, and the texts in
+/// it that are read as commands or code of their own. Far more than a command somebody wrote needs,
+/// and little enough to look at all of it at once.
 const MAX_TEXT: usize = 400_000;
-/// A longer value is not followed: it counts as one that is not known.
-const MAX_VALUE: usize = 8_000;
 /// How far the end of `${...}` or `$(...)` is looked for.
 pub(super) const MAX_BRACKET: usize = 600;
-/// Variables set from variables that are set from variables: how deep that is followed.
-const MAX_DEPTH: usize = 5;
+/// Variables set from variables that are set from variables: how deep that is followed. (Deeper
+/// than that is too much.)
+const MAX_DEPTH: usize = 40;
+/// How many of the values that a variable had before it grew are kept.
+const MAX_LEFT_IN: usize = 16;
 
 /// How a word of a command uses `$`, and what else its shell puts a value in for.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
@@ -47,8 +49,15 @@ pub(super) enum Sure {
 #[derive(Default, Debug)]
 struct Var {
     values: Vec<String>,
+    /// What it can have now begins here, and `NAME+=x` makes only that longer. What it had before
+    /// stays possible: the first few of it, and what was put into a list.
+    now: usize,
+    /// How often `NAME+=x` left what it had before in there.
+    left_in: usize,
     /// It can also have a value the line does not say.
     unknown: bool,
+    /// So it is with what it has now, too.
+    open: bool,
     /// How deep in wrapped commands (`bash -c "..."`) it was set: outside it is not.
     level: usize,
 }
@@ -63,6 +72,9 @@ pub(crate) struct Vars {
     missed: RefCell<HashSet<String>>,
     /// The next variables that are set are certain to be.
     pub sure: Sure,
+    /// The command at hand is read once for each value of a variable: what one of them adds is not
+    /// there for the next.
+    pub several: bool,
     /// Names set after `&&`.
     chained: Vec<String>,
     level: usize,
@@ -74,7 +86,15 @@ pub(crate) struct Vars {
 
 impl Default for Vars {
     fn default() -> Self {
-        Vars { by_name: HashMap::new(), left: Cell::new(MAX_TEXT), missed: RefCell::default(), sure: Sure::No, chained: vec![], level: 0, splits: String::new(), linked: false }
+        Vars { by_name: HashMap::new(), left: Cell::new(MAX_TEXT), missed: RefCell::default(), sure: Sure::No, several: false, chained: vec![], level: 0, splits: String::new(), linked: false }
+    }
+}
+
+impl Vars {
+    /// For a reader that has nobody to tell when it stops: twice the room. The rules, which read
+    /// the same texts, stop long before it, and ask.
+    pub fn with_more_room() -> Self {
+        Vars { left: Cell::new(2 * MAX_TEXT), ..Vars::default() }
     }
 }
 
@@ -146,27 +166,49 @@ pub(super) fn assignment(word: &str) -> Option<(&str, bool, &str)> {
     (left.is_empty() || left.starts_with('[')).then_some((name, adds, value))
 }
 
+impl Var {
+    fn is_open(&mut self) {
+        (self.unknown, self.open) = (true, true);
+    }
+}
+
 impl Vars {
+    /// The variable of this name. One the line did not set can hold anything.
+    fn named(&mut self, name: String) -> &mut Var {
+        let level = self.level;
+        self.by_name.entry(name).or_insert(Var { unknown: true, open: true, level, ..Var::default() })
+    }
+
     /// The line gives `name` this value: one more it can have.
     pub fn set(&mut self, name: &str, value: &str) {
         let Some(name) = plain_name(name) else { return };
         if name == "ifs" {
             self.splits.extend(value.chars().filter(|c| !c.is_whitespace()));
         }
-        let level = self.level;
-        let v = self.by_name.entry(name.clone()).or_insert(Var { unknown: true, ..Var::default() });
-        if value.len() > MAX_VALUE {
-            v.unknown = true;
-            return;
-        }
-        if v.values.len() > 64 || !v.values.iter().any(|x| x == value) {
+        let (level, sure) = (self.level, if self.linked { Sure::No } else { self.sure });
+        let v = self.named(name.clone());
+        if v.values.len() - v.now > 64 || !v.values[v.now..].iter().any(|x| x == value) {
             v.values.push(value.to_string());
         }
-        if self.sure != Sure::No && !self.linked {
-            if self.sure == Sure::Chain && v.unknown {
+        if sure != Sure::No {
+            let was_unknown = v.unknown;
+            (v.unknown, v.open, v.level) = (false, false, level);
+            if sure == Sure::Chain && was_unknown {
                 self.chained.push(name);
             }
-            (v.unknown, v.level) = (false, level);
+        }
+    }
+
+    /// [`Vars::set`], or for `$files += 'x'` one more text in a list, which nothing makes longer.
+    pub fn gets(&mut self, name: &str, value: &str, adds: bool) {
+        if !adds {
+            return self.set(name, value);
+        }
+        let Some(name) = plain_name(name) else { return };
+        let v = self.named(name);
+        if v.now > 64 || !v.values[..v.now].iter().any(|x| x == value) {
+            v.values.insert(v.now, value.to_string());
+            v.now += 1;
         }
     }
 
@@ -178,31 +220,44 @@ impl Vars {
     /// `NAME+=more`.
     pub fn append(&mut self, name: &str, more: &str) {
         let Some(key) = plain_name(name) else { return };
-        let size = self.by_name.get(&key).map_or(0, |v| v.values.iter().map(|x| x.len() + more.len()).sum());
+        let size = self.by_name.get(&key).map_or(0, |v| v.values[v.now..].iter().map(|x| x.len() + more.len()).sum());
         let enough = self.spend(size);
-        let v = self.by_name.entry(key).or_insert(Var { unknown: true, ..Var::default() });
-        if !enough || v.values.iter().any(|x| x.len() + more.len() > MAX_VALUE) {
+        let certain = self.sure == Sure::Yes && !self.several && !self.linked;
+        let level = self.level;
+        let v = self.named(key);
+        if !enough {
             v.unknown = true;
             return;
         }
-        let mut longer: Vec<String> = v.values.iter().map(|x| format!("{x}{more}")).collect();
-        if v.unknown {
+        let mut longer: Vec<String> = v.values[v.now..].iter().map(|x| format!("{x}{more}")).collect();
+        if v.open {
             longer.push(more.to_string());
         }
-        // It may not run (`false && K+=x`): what was there stays possible, while there are few.
-        if v.values.len() <= 16 { v.values.extend(longer) } else { v.values = longer }
+        let mut seen: HashSet<String> = HashSet::new();
+        if certain && v.level == level {
+            // Only what it has now can grow again.
+            if v.left_in < MAX_LEFT_IN {
+                (v.now, v.left_in) = (v.values.len(), v.left_in + 1);
+            }
+            v.values.truncate(v.now);
+            v.open = false;
+        } else {
+            // It may not run (`false && K+=x`), or only in a shell of its own.
+            seen.extend(v.values[v.now..].iter().cloned());
+        }
+        v.values.extend(longer.into_iter().filter(|x| seen.insert(x.clone())));
     }
 
     /// `name` gets a value that is only known when the line runs.
     pub fn forget(&mut self, name: &str) {
         if let Some(name) = plain_name(name) {
-            self.by_name.entry(name).or_default().unknown = true;
+            self.named(name).is_open();
         }
     }
 
     /// Any of them may have changed (`source file`).
     pub fn forget_all(&mut self) {
-        self.by_name.values_mut().for_each(|v| v.unknown = true);
+        self.by_name.values_mut().for_each(Var::is_open);
     }
 
     /// A name that stands for another variable (`declare -n a=b`): what is set to one changes both.
@@ -214,7 +269,7 @@ impl Vars {
     /// What comes next runs whether or not what `&&` joined did.
     pub fn run_anyway(&mut self) {
         for name in std::mem::take(&mut self.chained) {
-            self.by_name.entry(name).or_default().unknown = true;
+            self.named(name).is_open();
         }
     }
 
@@ -226,7 +281,7 @@ impl Vars {
 
     pub fn leave(&mut self, level: usize) {
         self.level = level;
-        self.by_name.values_mut().filter(|v| v.level > level).for_each(|v| v.unknown = true);
+        self.by_name.values_mut().filter(|v| v.level > level).for_each(Var::is_open);
     }
 
     /// Reads the line once more, with every value it sets known from the start.
@@ -253,7 +308,13 @@ impl Vars {
         self.by_name.iter().filter(|(n, _)| words.contains(*n)).flat_map(|(_, v)| v.values.iter().cloned()).collect()
     }
 
-    /// Counts text that is made of variables. False: it is more than is looked at.
+    /// Something was not read to its end: that is said, as if it had been too much text.
+    pub fn give_up(&self) {
+        self.left.set(0);
+    }
+
+    /// Counts text that is made of variables, or read as a line of its own. False: it is more than
+    /// is looked at.
     pub fn spend(&self, n: usize) -> bool {
         self.left.set(self.left.get().saturating_sub(n));
         self.left.get() > 0
@@ -323,7 +384,10 @@ impl Vars {
             self.missed.borrow_mut().insert(name);
             return None;
         };
-        if busy.contains(&name) || busy.len() >= MAX_DEPTH || !self.spend(var.values.iter().map(|v| v.len() + 1).sum()) {
+        if busy.len() >= MAX_DEPTH {
+            self.give_up();
+        }
+        if busy.contains(&name) || !self.spend(var.values.iter().map(|v| v.len() + 1).sum()) {
             return None;
         }
         busy.push(name);
@@ -343,7 +407,11 @@ impl Vars {
         let rest = &w[at + 1..];
         let first = rest.chars().next()?;
         if first == '{' {
-            let end = closing(rest)?;
+            let end = closing(rest).or_else(|| {
+                // It may end further behind.
+                if rest.len() > MAX_BRACKET { self.give_up() }
+                None
+            })?;
             let raw = &w[at..at + end + 2];
             return Some((at + end + 2, self.braced(&rest[1..end], raw, sh, busy)?));
         }
@@ -402,7 +470,8 @@ impl Vars {
     /// `%name%` and `!name!`.
     fn between(&self, w: &str, at: usize, mark: u8, sh: Sh, busy: &mut Vec<String>) -> Option<(usize, Vec<String>)> {
         let rest = &w[at + 1..];
-        let len = rest.bytes().take(64).position(|b| b == mark).filter(|n| *n > 0)?;
+        // (Looked for up to the next sign only, so all of them together take one look at the word.)
+        let len = rest.bytes().position(|b| b == mark).filter(|n| *n > 0)?;
         let name = rest[..len].split(':').next()?;
         // Most text between two such signs is no variable: it is not looked for later either.
         plain_name(name).filter(|n| self.by_name.contains_key(n))?;
@@ -441,7 +510,7 @@ impl Vars {
 
     /// `${NAME:=value}` anywhere in a word sets the variable as well.
     pub fn set_by_use(&mut self, word: &str) {
-        for (at, _) in word.match_indices("${").take(32) {
+        for (at, _) in word.match_indices("${") {
             let Some(end) = closing(&word[at + 1..]) else { continue };
             let inner = &word[at + 2..at + 1 + end];
             let (name, op) = inner.split_at(name_len(inner));
@@ -603,6 +672,21 @@ fn changed(v: &str, op: &str) -> String {
 
 // ---------------------------------------------------------------- texts in PowerShell
 
+/// What a character is to the shell. PowerShell takes the quotes and dashes of a typeset text for
+/// its own (`Remove-Item –Recurse “a b”` works), and so do both Windows shells its blanks.
+pub(super) fn sign(c: char, sh: Sh) -> char {
+    match c {
+        '\n' | '\r' => c,
+        _ if sh == Sh::Bash => c,
+        c if c.is_whitespace() => ' ',
+        _ if sh == Sh::Cmd => c,
+        '\u{201c}'..='\u{201e}' => '"',
+        '\u{2018}'..='\u{201b}' => '\'',
+        '\u{2013}'..='\u{2015}' => '-',
+        c => c,
+    }
+}
+
 #[derive(PartialEq, Debug)]
 enum Tok {
     /// In quotes, or a whole expression in brackets.
@@ -610,6 +694,21 @@ enum Tok {
     Word(String),
     Plus,
     Comma,
+}
+
+/// The same expression with plain quotes and dashes where PowerShell takes typeset ones for them:
+/// not inside of a text.
+fn plain_signs(code: &str) -> String {
+    let mut inside = None;
+    code.chars().map(|c| {
+        let plain = sign(c, Sh::Ps);
+        match inside {
+            Some(quote) if quote == plain => inside = None,
+            Some(_) => return c,
+            None => inside = Some(plain).filter(|s| matches!(s, '"' | '\'')),
+        }
+        plain
+    }).collect()
 }
 
 /// The pieces of a PowerShell expression. None: something in it makes it more than a text.
@@ -721,7 +820,7 @@ fn ps_text_at(code: &str, depth: usize) -> Option<String> {
     if depth > 6 || code.len() > MAX_BRACKET {
         return None;
     }
-    let t = ps_tokens(code, depth)?;
+    let t = if code.is_ascii() { ps_tokens(code, depth)? } else { ps_tokens(&plain_signs(code), depth)? };
     let word = |tok: &Tok, is: &str| matches!(tok, Tok::Word(w) if w.eq_ignore_ascii_case(is));
     if t.first().is_some_and(|f| word(f, "join-path")) {
         let mut parts = vec![];
@@ -818,6 +917,8 @@ mod tests {
             (r"'{0}\{1}' -f $a, 'b'", Some(r"$a\b")),
             ("[IO.Path]::Combine($a, 'b', 'c')", Some("$a/b/c")),
             ("'it''s'", Some("it's")),
+            ("Join-Path \u{2013}Path \u{201c}a\u{201d}\u{a0}\u{2018}b\u{2019}", Some("a/b")),
+            ("$x + \"it\u{2019}s \u{2013}\"", Some("$xit\u{2019}s \u{2013}")),
             ("$x", Some("$x")),
             ("Get-Date", None),
             ("Test-Path dist", None),
