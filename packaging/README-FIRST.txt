@@ -1,7 +1,7 @@
 AgentWarden @VERSION@ for Windows (64-bit)
 A security layer between AI agents and your computer.
 https://github.com/Csabika-dev/agentwarden      (built from commit @COMMIT@)
-Tried on Windows 11 Home only. It is made for Windows 10 too, but was not tried there.
+Tried on Windows 11 only. It is made for Windows 10 too, but was not tried there.
 
 INSTALL
 1. Unpack the whole zip first (right-click > Extract All). Setup does not work from
