@@ -23,6 +23,14 @@
 //! disk: records can be lost then although the head file names them, and that
 //! is said, with this explanation too (`crate::auditcheck`).
 //!
+//! While the daemon runs, a log whose file was deleted, moved or replaced would
+//! go on taking records into a file without a name, and all of them would be
+//! gone with the daemon. On Windows the two files are opened so that the system
+//! refuses that ([`AuditLog::open_held`]). Elsewhere one look at the name before
+//! every record notices it: the log is written again from the file that is still
+//! open, another one in its place is kept under another name, and a critical
+//! record says what happened.
+//!
 //! Opening a long log reads only its newest records, when they fit together and
 //! end with the record that the head file names. The rest is then unread
 //! ([`AuditLog::rest_unread`]) until somebody checks it, and nothing calls the
@@ -78,8 +86,9 @@ pub const ANCHOR_EVERY: u64 = 1000;
 pub const ANCHOR_INTERVAL: Duration = Duration::from_secs(600);
 /// Notices kept for a notifier that has not been set yet.
 const OUTBOX_CAP: usize = 1000;
-/// How long to wait before a head file that could not be made is tried again.
-const HEAD_AGAIN: Duration = Duration::from_secs(10);
+/// How long to wait before a file that could not be made is tried again, and before a log that was
+/// taken away is written once more: a program that does so all the time must not keep the PC busy.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// Receives what the audit log cannot keep safe on its own: the events it
 /// records about itself (they do not pass through the daemon's own record
@@ -90,7 +99,8 @@ pub trait AuditNotifier: Send + Sync {
     /// An event in category "audit" that the log recorded about itself:
     /// audit.write_failed (Critical), audit.write_recovered (High),
     /// audit.recovered (High), audit.head_mismatch (Critical/High),
-    /// audit.head_missing (Critical: the head file was deleted).
+    /// audit.head_missing (Critical: the head file was deleted),
+    /// audit.file_replaced (Critical: deleted, moved or replaced while it was open here).
     fn internal_event(&self, ev: &Event);
     /// The log's head (last seq and its hash). `reason` is "start",
     /// "periodic" or whatever was passed to `anchor_now` (e.g. "shutdown").
@@ -113,6 +123,10 @@ pub struct AuditLog {
     /// Held while notices are handed to the notifier, so they arrive in order.
     delivering: Mutex<()>,
     limits: Limits,
+    /// The files are opened so that nobody else can take them away.
+    hold: bool,
+    /// Held while a log that was taken away is written again.
+    bringing: Mutex<()>,
     opened: Instant,
     rest_unread: bool,
     begun_here: bool,
@@ -128,9 +142,112 @@ struct Limits {
     recent: usize,
     reach: u64,
     full_after: Duration,
+    again: Duration,
 }
 
-const LIMITS: Limits = Limits { recent: RECENT_CAP, reach: REACH, full_after: FULL_AFTER };
+const LIMITS: Limits = Limits { recent: RECENT_CAP, reach: REACH, full_after: FULL_AFTER, again: AGAIN };
+
+/// One of the log's files, open for as long as the daemon runs.
+struct Opened {
+    file: File,
+    /// The system lets nobody delete, move or replace it meanwhile.
+    held: bool,
+    /// What tells it from any other file: its device, and its number there. `None`: nothing does.
+    #[cfg(unix)]
+    id: Option<(u64, u64)>,
+}
+
+#[cfg(unix)]
+fn id_of(m: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (m.dev(), m.ino())
+}
+
+impl Opened {
+    fn new(o: &OpenOptions, path: &Path, hold: bool) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        if hold {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Others may read and write it, as backups and virus scanners do (FILE_SHARE_READ,
+            // FILE_SHARE_WRITE), but not delete it, and that covers moving and replacing.
+            let mut o = o.clone();
+            o.share_mode(1 | 2);
+            // Refused (ERROR_SHARING_VIOLATION) while somebody has it open to do just that.
+            for _ in 0..20 {
+                match o.open(path) {
+                    Err(e) if e.raw_os_error() == Some(32) => std::thread::sleep(Duration::from_millis(50)),
+                    r => return r.map(|file| Self { file, held: true }),
+                }
+            }
+        }
+        // A log that somebody could take away is still better than no daemon.
+        let _ = hold;
+        let file = o.open(path)?;
+        // Some network file systems give one file several numbers: then only a missing one counts.
+        #[cfg(unix)]
+        let id = file.metadata().ok().map(|m| id_of(&m)).filter(|id| std::fs::metadata(path).is_ok_and(|m| id_of(&m) == *id));
+        Ok(Self {
+            file,
+            held: false,
+            #[cfg(unix)]
+            id,
+        })
+    }
+
+    /// Whether its name leads to nothing any more, or to another file.
+    fn gone(&self, path: &Path) -> bool {
+        if self.held {
+            return false;
+        }
+        match std::fs::metadata(path) {
+            #[cfg(unix)]
+            Ok(m) => self.id.is_some_and(|id| id != id_of(&m)),
+            #[cfg(not(unix))]
+            Ok(_) => false,
+            Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+        }
+    }
+}
+
+/// Copies a file that has no name any more, as far as it is still there. How long the copy is.
+fn copy_open(mut old: &File, to: &Path) -> std::io::Result<u64> {
+    if let Some(dir) = to.parent() {
+        let mut d = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut d, 0o700);
+        d.recursive(true).create(dir)?;
+    }
+    let _ = std::fs::remove_file(to);
+    step();
+    let mut new = OpenOptions::new().read(true).write(true).create_new(true).open(to)?;
+    old.seek(SeekFrom::Start(0))?;
+    let mut n = std::io::copy(&mut old, &mut new)?;
+    if n > 0 {
+        // What follows must not be added to half a line, in case somebody cut it as well.
+        let mut last = [0];
+        new.seek(SeekFrom::End(-1))?;
+        new.read_exact(&mut last)?;
+        if last != *b"\n" {
+            new.write_all(b"\n")?;
+            n += 1;
+        }
+    }
+    new.set_permissions(old.metadata()?.permissions())?;
+    new.sync_all()?;
+    Ok(n)
+}
+
+/// Another file that lies where one of the log's belongs is not ours to delete: its new name.
+fn set_aside(path: &Path) -> std::io::Result<Option<String>> {
+    if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = format!("{name}.replaced-{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"), crate::short_id());
+    step();
+    std::fs::rename(path, path.with_file_name(&name))?;
+    Ok(Some(name))
+}
 
 /// What the checks of the file have found in this run.
 #[derive(Default)]
@@ -168,8 +285,14 @@ struct Inner {
     outbox: VecDeque<Notice>,
     anchored_seq: u64,
     anchored_at: Instant,
-    file: File,
-    head_file: Option<File>,
+    file: Opened,
+    head_file: Option<Opened>,
+    /// The name of `file` does not lead to it any more. Records wait in `pending` until it has
+    /// been written again.
+    lost: bool,
+    /// When that was last tried, for one of the two files, and how often it was done in this run.
+    brought_back: Option<Instant>,
+    back: u64,
     last_hash: String,
     seq: u64,
     recent: VecDeque<Event>,
@@ -456,14 +579,14 @@ fn step() {}
 #[cfg(test)]
 use tests::step;
 
-/// The name of a head file while it is made.
-fn unfinished(head: &Path) -> PathBuf {
-    head.with_extension("head.new")
+/// The name of a file while it is made.
+fn unfinished(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}.new", path.file_name().unwrap_or_default().to_string_lossy()))
 }
 
 /// Makes a head file. It gets its name only when its content is on the disk, so that there is
 /// never one that says nothing.
-fn new_head_file(p: &Path, line: &str) -> std::io::Result<File> {
+fn new_head_file(p: &Path, line: &str, hold: bool) -> std::io::Result<Opened> {
     let tmp = unfinished(p);
     let made = (|| {
         step();
@@ -474,7 +597,7 @@ fn new_head_file(p: &Path, line: &str) -> std::io::Result<File> {
         drop(f);
         step();
         std::fs::rename(&tmp, p)?;
-        OpenOptions::new().read(true).write(true).open(p)
+        Opened::new(OpenOptions::new().read(true).write(true), p, hold)
     })();
     if made.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -695,13 +818,22 @@ fn read_end(path: &Path, head: (u64, &str), n: usize) -> Option<End> {
 
 impl AuditLog {
     pub fn open(path: &Path, os: &str) -> Result<Arc<Self>> {
-        Self::open_with(path, os, LIMITS)
+        Self::open_with(path, os, LIMITS, false)
     }
 
-    fn open_with(path: &Path, os: &str, limits: Limits) -> Result<Arc<Self>> {
+    /// For the daemon: while the log is open, Windows lets nobody delete, move or replace its
+    /// files. (On other systems this is [`Self::open`], and somebody who does is noticed.)
+    pub fn open_held(path: &Path, os: &str) -> Result<Arc<Self>> {
+        Self::open_with(path, os, LIMITS, true)
+    }
+
+    fn open_with(path: &Path, os: &str, limits: Limits, hold: bool) -> Result<Arc<Self>> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        // Left by a run that was ended while it wrote a log again. It is all there is of the log
+        // when that has no file any more, and nothing otherwise.
+        let _ = if path.exists() { std::fs::remove_file(unfinished(path)) } else { std::fs::rename(unfinished(path), path) };
         let head_path = path.with_extension("head");
         let head_on_disk = read_head_file_at_start(&head_path);
         // A torn tail that cannot be removed now (e.g. disk full) must not stop
@@ -763,12 +895,13 @@ impl AuditLog {
 
         let begun_here = seq == 0 && skipped_lines == 0 && head_event.is_none();
         step();
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        let good_len = file.metadata()?.len();
+        // To be read as well, in case it has to be written again from here.
+        let file = Opened::new(OpenOptions::new().read(true).create(true).append(true), path, hold)?;
+        let good_len = file.file.metadata()?.len();
         // Opened as it is. A missing one is made when there is something to say.
-        let head_file = OpenOptions::new().read(true).write(true).open(&head_path).ok();
+        let head_file = Opened::new(OpenOptions::new().read(true).write(true), &head_path, hold).ok();
         let _ = std::fs::remove_file(unfinished(&head_path));
-        let head_uneven = head_file.as_ref().is_some_and(|f| f.metadata().map_or(true, |m| m.len() != head_line(0, GENESIS).len() as u64));
+        let head_uneven = head_file.as_ref().is_some_and(|f| f.file.metadata().map_or(true, |m| m.len() != head_line(0, GENESIS).len() as u64));
         let (tx, _) = broadcast::channel(4096);
         let mut checks = Checks::default();
         if all_read == Some(good_len) {
@@ -792,6 +925,9 @@ impl AuditLog {
                 anchored_at: Instant::now(),
                 file,
                 head_file,
+                lost: false,
+                brought_back: None,
+                back: 0,
                 last_hash,
                 seq,
                 recent,
@@ -808,6 +944,8 @@ impl AuditLog {
             notifier: Mutex::new(None),
             delivering: Mutex::new(()),
             limits,
+            hold,
+            bringing: Mutex::new(()),
             opened: Instant::now(),
             rest_unread,
             begun_here,
@@ -827,11 +965,12 @@ impl AuditLog {
                 log.record_internal(&mut g, Draft::new("audit", "audit.recovered", "daemon").severity(Severity::High).result("error").details(details));
             }
             // It may name the record before the last one, when the last run was ended between two writes.
-            log.write_head(&mut g);
+            if let Some(d) = log.write_head(&mut g) {
+                log.record_internal(&mut g, d);
+            }
             if found {
                 // Rare, and worth waiting for: a power cut must not take this away again.
-                let _ = g.file.sync_data();
-                let _ = g.head_file.as_ref().map(File::sync_data);
+                Self::sync(&g);
             }
             if let Some(e) = repair_error {
                 // Held in memory; its write retries the repair and reports
@@ -855,6 +994,9 @@ impl AuditLog {
     /// Hands the current head to the notifier (e.g. reason "shutdown").
     pub fn anchor_now(&self, reason: &str) {
         let closing = reason == crate::auditcheck::SHUTDOWN;
+        if closing && self.inner.lock().unwrap().lost {
+            self.bring_back(true);
+        }
         {
             let mut g = self.inner.lock().unwrap();
             g.closing |= closing;
@@ -863,10 +1005,13 @@ impl AuditLog {
         self.deliver();
         if closing {
             // The PC may be switched off next.
-            let g = self.inner.lock().unwrap();
-            let _ = g.file.sync_data();
-            let _ = g.head_file.as_ref().map(File::sync_data);
+            Self::sync(&self.inner.lock().unwrap());
         }
+    }
+
+    fn sync(g: &Inner) {
+        let _ = g.file.file.sync_data();
+        let _ = g.head_file.as_ref().map(|f| f.file.sync_data());
     }
 
     /// What opening the log found is explained, when it is one of these findings (their keys): the
@@ -946,12 +1091,113 @@ impl AuditLog {
     }
 
     pub fn record(&self, d: Draft) -> Event {
-        let ev = {
+        let (ev, lost) = {
             let mut g = self.inner.lock().unwrap();
-            self.record_locked(&mut g, d)
+            let ev = self.record_locked(&mut g, d);
+            (ev, g.lost)
         };
+        if lost {
+            self.bring_back(false);
+        }
         self.deliver();
         ev
+    }
+
+    /// Whether the two files are still where they belong, and what to do when not. Every record
+    /// asks that too; this is for times without one, and for whoever is going to read the files.
+    /// Answers how often one had to be written again in this run.
+    pub fn look(&self) -> u64 {
+        let lost = {
+            let mut g = self.inner.lock().unwrap();
+            g.lost |= g.file.gone(&self.path);
+            if !g.lost && g.head_file.as_ref().is_some_and(|f| f.gone(&self.head_path)) {
+                if let Some(d) = self.write_head(&mut g) {
+                    self.record_internal(&mut g, d);
+                }
+            }
+            g.lost
+        };
+        if lost {
+            self.bring_back(false);
+        }
+        self.deliver();
+        self.inner.lock().unwrap().back
+    }
+
+    /// Whether somebody emptied the log's file or cut it: it is shorter than what was written
+    /// into it. That is gone, so there is nothing to write again. Cheap, unlike a check.
+    pub fn cut_short(&self) -> bool {
+        let g = self.inner.lock().unwrap();
+        !g.lost && g.degraded.is_none() && std::fs::metadata(&self.path).is_ok_and(|m| m.len() < g.good_len)
+    }
+
+    /// The log's file was deleted, moved or replaced while it was open here. Whoever has it open
+    /// still has all of it, so it is copied into a new one, and what was recorded meanwhile is
+    /// added. The copy is made without the lock: a long log takes a moment, and no record waits
+    /// for that. `last`: there is no later time to do it.
+    fn bring_back(&self, last: bool) {
+        // One at a time. Whoever comes meanwhile finds its record written by the one at work.
+        let _one = match self.bringing.try_lock() {
+            Ok(one) => one,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) if last => lock(&self.bringing),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let old = {
+            let g = self.inner.lock().unwrap();
+            if !g.lost || !(last || g.brought_back.is_none_or(|t| t.elapsed() >= self.limits.again)) {
+                return;
+            }
+            g.file.file.try_clone()
+        };
+        let new = unfinished(&self.path);
+        let copied = old.and_then(|old| copy_open(&old, &new));
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.brought_back = Some(Instant::now());
+            let back = copied.and_then(|len| {
+                let kept = set_aside(&self.path)?;
+                step();
+                std::fs::rename(&new, &self.path)?;
+                Ok((len, kept, Opened::new(OpenOptions::new().read(true).append(true), &self.path, self.hold)?))
+            });
+            match back {
+                Ok((len, kept, file)) => {
+                    let complete = len >= g.good_len;
+                    (g.file, g.good_len, g.lost) = (file, len, false);
+                    let mut files = vec![&self.path];
+                    let mut kept: Vec<String> = kept.into_iter().collect();
+                    if g.head_file.as_ref().is_some_and(|f| f.gone(&self.head_path)) {
+                        files.push(&self.head_path);
+                        kept.extend(set_aside(&self.head_path).ok().flatten());
+                        (g.head_file, g.head_failed) = (None, None);
+                    }
+                    let d = Self::taken_away(&mut g, &files, &kept, complete);
+                    self.record_internal(&mut g, d);
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&new);
+                    let first = (g.seq + 1).saturating_sub(g.pending.len() as u64);
+                    if let Some(d) = Self::failed(&mut g, first, format!("the log's file was deleted or replaced while it was open here, and could not be written again: {e}")) {
+                        self.record_internal(&mut g, d);
+                    }
+                }
+            }
+        }
+        // What a check has seen meanwhile was another file, or none.
+        lock(&self.checks).seen = Seen::Nothing;
+    }
+
+    /// The record about files that somebody took away while they were open here, and that are
+    /// there again. `kept`: the names of others that lay in their place.
+    fn taken_away(g: &mut Inner, files: &[&PathBuf], kept: &[String], complete: bool) -> Draft {
+        g.back += 1;
+        let names: Vec<_> = files.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect();
+        Draft::new("audit", "audit.file_replaced", "daemon").severity(Severity::Critical).result("error").details(json!({
+            "files": names, "kept": kept, "complete": complete,
+            "key": format!("file:{}:{}", g.seq, g.last_hash), "log_seq": g.seq, "log_head_hash": g.last_hash,
+            "note": "deleted, moved or replaced while AgentWarden had it open; written again from the open file"
+        }))
     }
 
     /// Records an event the log raises about itself and queues it for the
@@ -996,8 +1242,8 @@ impl AuditLog {
         while g.recent.len() > keep {
             g.recent.pop_front();
         }
-        let follow_ups = self.persist(g, line, ev.seq);
-        self.write_head(g);
+        let mut follow_ups = self.persist(g, line, ev.seq);
+        follow_ups.extend(self.write_head(g));
         // Broadcast under the lock so subscribers always see strictly increasing seq.
         // broadcast::Sender::send never blocks.
         let _ = self.tx.send(ev.clone());
@@ -1021,6 +1267,12 @@ impl AuditLog {
         } else {
             g.pending.push_back(line);
         }
+        g.lost |= g.file.gone(&self.path);
+        if g.lost {
+            // In a file without a name it would be gone with the daemon. `bring_back` follows as
+            // soon as the lock is free.
+            return vec![];
+        }
         let mut out = Vec::new();
         let mut err: Option<String> = None;
         if g.tail_dirty {
@@ -1028,7 +1280,7 @@ impl AuditLog {
             match repair_tail(&self.path) {
                 Ok(rep) => {
                     g.tail_dirty = false;
-                    match g.file.metadata() {
+                    match g.file.file.metadata() {
                         Ok(m) => g.good_len = m.len(),
                         Err(e) => err = Some(e.to_string()),
                     }
@@ -1042,7 +1294,7 @@ impl AuditLog {
         if err.is_none() {
             while let Some(l) = g.pending.front() {
                 step();
-                match g.file.write_all(l) {
+                match g.file.file.write_all(l) {
                     Ok(()) => {
                         g.good_len += l.len() as u64;
                         g.pending.pop_front();
@@ -1061,16 +1313,7 @@ impl AuditLog {
                     let _ = f.set_len(g.good_len);
                 }
             }
-            if let Some(d) = g.degraded.as_mut() {
-                d.error = msg;
-                return out;
-            }
-            eprintln!("AUDIT LOG WRITE FAILED at seq {seq}: {msg}; records are held in memory until the disk accepts writes");
-            g.degraded = Some(Degraded { since: crate::now_rfc3339(), first_seq: seq, error: msg.clone() });
-            out.push(Draft::new("audit", "audit.write_failed", "daemon").severity(Severity::Critical).result("error").details(json!({
-                "error": msg, "first_unwritten_seq": seq,
-                "note": "audit records are held in memory and written in order once the disk accepts writes again; if the daemon stops before then they are lost and the next start reports the gap"
-            })));
+            out.extend(Self::failed(g, seq, msg));
             return out;
         }
         if let Some(d) = g.degraded.take() {
@@ -1089,22 +1332,51 @@ impl AuditLog {
         out
     }
 
-    fn write_head(&self, g: &mut Inner) {
+    /// Records do not reach the disk, from number `first` on. What to record about it: once.
+    fn failed(g: &mut Inner, first: u64, msg: String) -> Option<Draft> {
+        if let Some(d) = g.degraded.as_mut() {
+            d.error = msg;
+            return None;
+        }
+        eprintln!("AUDIT LOG WRITE FAILED at seq {first}: {msg}; records are held in memory until the disk accepts writes");
+        g.degraded = Some(Degraded { since: crate::now_rfc3339(), first_seq: first, error: msg.clone() });
+        Some(Draft::new("audit", "audit.write_failed", "daemon").severity(Severity::Critical).result("error").details(json!({
+            "error": msg, "first_unwritten_seq": first,
+            "note": "audit records are held in memory and written in order once the disk accepts writes again; if the daemon stops before then they are lost and the next start reports the gap"
+        })))
+    }
+
+    /// Writes down where the log ends. Answers what to record when that file had been taken away.
+    fn write_head(&self, g: &mut Inner) -> Option<Draft> {
+        if g.lost {
+            return None; // first the log, or it would name records that the disk does not have
+        }
+        let mut said = None;
+        if g.head_file.as_ref().is_some_and(|f| f.gone(&self.head_path)) {
+            let kept: Vec<String> = set_aside(&self.head_path).ok().flatten().into_iter().collect();
+            (g.head_file, g.head_failed) = (None, None);
+            // It is made again at once, but a record about it each time would be too many.
+            if g.brought_back.is_none_or(|t| t.elapsed() >= self.limits.again) {
+                said = Some(Self::taken_away(g, &[&self.head_path], &kept, true));
+                g.brought_back = Some(Instant::now());
+            }
+        }
         let line = head_line(g.seq, &g.last_hash);
-        if let Some(f) = g.head_file.as_mut() {
+        if let Some(f) = g.head_file.as_mut().map(|f| &mut f.file) {
             step();
             let written = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(line.as_bytes()));
             if written.is_ok() && g.head_uneven {
                 step();
                 g.head_uneven = f.set_len(line.len() as u64).is_err();
             }
-        } else if g.head_failed.is_none_or(|t| t.elapsed() >= HEAD_AGAIN) {
+        } else if g.head_failed.is_none_or(|t| t.elapsed() >= self.limits.again) {
             // Not at every record: where it cannot be made, trying takes its time.
-            match new_head_file(&self.head_path, &line) {
+            match new_head_file(&self.head_path, &line, self.hold) {
                 Ok(f) => (g.head_file, g.head_failed) = (Some(f), None),
                 Err(_) => g.head_failed = Some(Instant::now()),
             }
         }
+        said
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -1289,6 +1561,7 @@ impl AuditLog {
     /// Reads and checks the whole file, for a person who asks for it, an export or a report.
     /// Several may ask at once: a reading that began after they asked answers them all.
     pub fn check_full(&self) -> Check {
+        self.look();
         let asked = Instant::now();
         let _turn = lock(&self.turn);
         if let Some(f) = lock(&self.checks).full.as_ref().filter(|f| f.began >= asked) {
@@ -1300,6 +1573,7 @@ impl AuditLog {
     /// [`Self::check_full`] for somebody who looks at every record on the way: also what it
     /// compared with, and what the reading found. `each` must not ask for a check itself.
     pub fn check_full_with(&self, each: impl FnMut(&ScanLine)) -> (Check, Snapshot, std::io::Result<ScanReport>) {
+        self.look();
         let _turn = lock(&self.turn);
         self.read_all(each)
     }
@@ -1307,6 +1581,7 @@ impl AuditLog {
     /// The check to repeat while somebody watches: reads what was added since the last one, and
     /// the whole file when that has not been done for a while or when anything is not as it was.
     pub fn check(&self) -> Check {
+        self.look();
         let _turn = lock(&self.turn);
         self.read_new().unwrap_or_else(|| self.read_all(|_| {}).0)
     }
@@ -1836,6 +2111,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// The same while a log is written again that somebody took away.
+    #[test]
+    fn killed_while_the_log_is_written_again_the_next_start_has_it_or_says_so() {
+        for n in 0.. {
+            let (dir, p) = tmp();
+            let log = AuditLog::open(&p, "test").unwrap();
+            for _ in 0..10 {
+                log.record(Draft::new("process", "process.start", "test"));
+            }
+            std::fs::remove_file(&p).unwrap();
+            STEPS.with(|s| s.set(n));
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(log.record(Draft::new("process", "process.start", "test"))))).is_err();
+            STEPS.with(|s| s.set(usize::MAX));
+            drop(log);
+            let log = AuditLog::open(&p, "test").unwrap();
+            let (said, r) = (found(&p), log.verify());
+            if n == 0 {
+                // It had not begun yet: they are gone, and the next start knows that.
+                assert!(killed && said.len() == 1 && said[0].starts_with("head:10:"), "{said:?}");
+            } else {
+                assert!(said.is_empty() && r.ok && r.records >= if killed { 10 } else { 12 }, "killed before change {n}: {said:?} {r:?}");
+            }
+            drop(log);
+            let _ = std::fs::remove_dir_all(dir);
+            if !killed {
+                assert!(n >= 5, "{n} changes");
+                return;
+            }
+        }
+    }
+
     /// The process that the next test kills.
     #[test]
     #[ignore = "started by the test below"]
@@ -1985,7 +2291,7 @@ pub(crate) mod tests {
         // Swap in a read-only handle so writes fail.
         let saved = {
             let mut g = log.inner.lock().unwrap();
-            std::mem::replace(&mut g.file, File::open(&p).unwrap())
+            std::mem::replace(&mut g.file, Opened::new(OpenOptions::new().read(true), &p, false).unwrap())
         };
         log.record(Draft::new("process", "process.start", "test").resource("hidden"));
         log.record(Draft::new("process", "process.start", "test"));
