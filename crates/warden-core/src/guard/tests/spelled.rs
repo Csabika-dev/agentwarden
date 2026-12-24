@@ -57,6 +57,37 @@ fn cmd_needs_no_blank_between_a_command_and_its_options() {
     }
 }
 
+/// The sign that lets a command go on in the next line, with the line end of Windows behind it.
+#[test]
+fn a_command_goes_on_behind_every_kind_of_line_end() {
+    for end in ["\n", "\r\n"] {
+        ask(&[
+            ("PowerShell", &format!("Get-Content `{end}  $HOME\\.ssh\\id_rsa"), Category::Secrets),
+            ("PowerShell", &format!("Get-Content -Raw `{end}  -Path `{end}  .env"), Category::Secrets),
+            ("PowerShell", &format!("Remove-Item `{end}  -Recurse `{end}  $HOME\\Documents"), Category::Delete),
+            ("cmd", &format!("type ^{end}  %USERPROFILE%\\.ssh\\id_rsa"), Category::Secrets),
+            ("cmd", &format!("type ^{end}  a.txt;.env"), Category::Secrets),
+            // Without the sign the next line is a command of its own.
+            ("PowerShell", &format!("npm test{end}Get-Content .env"), Category::Secrets),
+            ("cmd", &format!("npm test{end}type .env"), Category::Secrets),
+        ]);
+        quiet(&[
+            ("PowerShell", &format!("npm run build `{end}  -- --mode=production")),
+            ("PowerShell", &format!("Get-ChildItem src `{end}  -Recurse{end}npm test")),
+            ("cmd", &format!("npm run build ^{end}  -- --mode=production")),
+        ]);
+    }
+}
+
+/// Git Bash drops the `\r`. On Linux and macOS it belongs to the backslash, and the line ends there.
+#[test]
+fn a_backslash_before_a_windows_line_end_is_read_as_the_bash_of_this_system_does() {
+    let asks = |cmd: &str| finds(HOME, PROJECT, "Bash", cmd).rule >= Rule::Ask;
+    assert!(asks("cat \\\n  ~/.ssh/id_rsa") && !asks("echo a \\\ncat ~/.ssh/id_rsa"));
+    assert_eq!(asks("cat \\\r\n  ~/.ssh/id_rsa"), cfg!(windows));
+    assert_eq!(asks("echo a \\\r\ncat ~/.ssh/id_rsa"), !cfg!(windows));
+}
+
 /// A path with "/" in front looks like options of cmd. (On Linux and macOS every full path does.)
 #[test]
 fn a_path_is_not_taken_for_options() {

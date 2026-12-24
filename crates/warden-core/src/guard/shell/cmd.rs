@@ -158,7 +158,7 @@ pub(super) fn blanks(cmd: &str) -> Vec<char> {
                 if at == At::Path {
                     at = At::Other;
                 }
-                i += 1;
+                i += 1 + usize::from(c[i + 1..].starts_with(&['\r', '\n']));
             }
             // The list of a loop may have several lines.
             '\n' | '\r' if at == At::List => {}
@@ -292,6 +292,7 @@ mod tests {
             ("for %i in (a;b\nmd c,d) do set K=%i& type;%K%", "for %i in (a b\nmd c d) do set K=%i& type %K%"),
             ("caf\u{e9},a", "caf\u{e9},a"),
             ("type,caf\u{e9};a", "type caf\u{e9} a"),
+            ("type ^\r\na;b", "type ^\r\na b"),
             ("type,", "type "),
             ("^", "^"),
             ("", ""),
