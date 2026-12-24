@@ -14,6 +14,8 @@ import { spawn } from 'node:child_process';
 
 const HOST = String.raw`
 $ErrorActionPreference = 'Stop'
+# (By its path: with many modules on the PC and a new home folder, PowerShell needs half a minute to find Add-Type.)
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
 Add-Type -TypeDefinition @'
 using System; using System.IO; using System.Runtime.InteropServices; using System.Text; using System.Threading;
 using Microsoft.Win32.SafeHandles;

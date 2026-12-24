@@ -60,9 +60,12 @@ const NAMED: usize = 2;
 const NAME: usize = 60;
 
 fn part(id: &str, what: &str) -> String {
+    format!("{id}#{}", print(what))
+}
+
+fn print(what: &str) -> String {
     use sha2::Digest;
-    let print: String = sha2::Sha256::digest(what.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("{id}#{print}")
+    sha2::Sha256::digest(what.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 fn runs_later(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
@@ -119,7 +122,7 @@ fn starts_download(ask: &Ask, a: &Action, fixed: &Assessment, sent: &mut Sent) -
     let mut number = sent.downloads;
     let (mut started, full) = core::remember(&mut sent.downloaded, &seen, |path| {
         number += 1;
-        part(&number.to_string(), path)
+        format!("{}#{number:012}", print(path))
     });
     sent.downloads = number;
     let floor = core::rule_of(&ask.config, Category::RunDownload, Severity::High);
