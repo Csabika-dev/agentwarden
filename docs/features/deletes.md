@@ -135,6 +135,17 @@ can put them back." **Changes** lists every file, and those that cannot come bac
 - **Only what the command's text names.** A script (`./clean.sh`, `npm run clean`), a program that deletes
   files itself, or a path held in a variable that is only known when the command runs is not seen. The
   last case is said on the question; the others are not.
+- **Names that another program hands over** (`git ls-files | xargs rm`, `printf ... | xargs rm`,
+  `find ... -exec sh -c 'rm "$1"' _ {} \;`) are not known, and nothing of them is saved. The record says so
+  (`can_undo` is false), but in *casual* such a delete inside the project goes ahead without a question.
+- **Moving files with `xargs -I{} mv {} folder/` or in a loop** is not counted. Where a file of that name is
+  in the folder already, it is overwritten without a copy. (`mv a.txt folder/` and `find ... -exec mv` are covered.)
+- **Patterns are read the way Bash reads them.** In PowerShell `[!a-z]*` and `[^a-z]*` stand for those letters, not
+  for all others: the wrong files are saved, and the record still says that Undo is possible. zsh's rarer patterns
+  (`img<1-5>.png`, `^keep`, `*~keep`) are taken for names of files that are not there. The same wrong promise is made
+  for a bracket that is part of a name, with a star behind it (`rm '[id]'*`, `del [id]*`).
+- **`Get-ChildItem -Recurse *.log | Remove-Item`** is read whole. With `ls -Recurse`, `gci -rec`, `gci -s` or
+  `gci -Depth 2` only the files in the top folder are saved, and the record still says that Undo is possible.
 - **The count is from the moment before the command runs.** Files that appear between the count and the
   command are not saved.
 - **At most 1 second and 20,000 files and folders per command** are looked at, and **at most 2,000 files**
