@@ -20,7 +20,8 @@ AI tool runs one of them, AgentWarden asks you once:
   set by the session). A `--dry-run` stays quiet unless a `--no-dry-run` comes after it.
 - **Git aliases**: an alias in the project's `.git/config`, set by the session (`git config alias.fp …`) or
   in the command (`git -c alias.fp=… fp`) is read where it is used, so `git fp` asks like the `git push
-  --force` it runs.
+  --force` it runs. One that AgentWarden cannot read to its end (it is very long, or leads through more than
+  five others) asks for that alone.
 - **Making something public**: `gh repo create --public`, `gh repo edit --visibility public`,
   `gh gist create` (a public gist, or a secret one that anyone with its link can open), and the same
   through the API (`gh api -X PATCH repos/you/shop -f visibility=public`).
@@ -156,6 +157,8 @@ which decide which sites they can reach at all.
   written in the compose file, which AgentWarden does not read.
 - The list of commands is fixed. A deploy tool that is not on it (a cloud provider's own command line, for
   example) is not recognised.
+- Of one command line it compares the first 500 steps that change something outside this PC. A line with more
+  of them asks, and says that there are more than AgentWarden can check.
 - The first command of a session may come before AgentWarden has read the settings (that takes
   milliseconds): a push then waits up to 1.5 seconds for the read, and asks if it is still not done.
 
