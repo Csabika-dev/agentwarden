@@ -1,0 +1,48 @@
+# Temporary: Guard mode with the real Codex, Copilot and Gemini programs on a clean Windows 11 (their AI is a stand-in).
+name: Try tools
+on:
+  push:
+    branches: [unix-tests]
+    paths: [.github/workflows/try-tools.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tools:
+    name: three tools on windows-11-arm
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 98c94b5dba59f38e95f2232df9efa944a58f9172
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The programs of another run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 51511748097 --repo "$GITHUB_REPOSITORY" -n w11-bin -D "$RUNNER_TEMP/in"
+      - name: The three tools, at the versions in docs/TESTING.md
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund "@openai/codex@0.180.0"
+          npm install --prefix "$RUNNER_TEMP/copilot" --ignore-scripts --no-audit --no-fund "@github/copilot@1.0.129"
+          npm install --prefix "$RUNNER_TEMP/gemini" --ignore-scripts --no-audit --no-fund "@google/gemini-cli@0.74.1"
+          find "$RUNNER_TEMP/codex" "$RUNNER_TEMP/copilot" -name '*.exe' | head; ls "$RUNNER_TEMP/gemini/node_modules/@google/gemini-cli/bundle/gemini.js"
+      - name: Guard mode with each of them
+        run: |
+          export TEMP="$(cygpath -w -l "$TEMP")"; export TMP="$TEMP"
+          export AW_CODEX="$(cygpath -w "$(find "$RUNNER_TEMP/codex" -name codex.exe | head -1)")"
+          export AW_COPILOT="$(cygpath -w "$RUNNER_TEMP/copilot")"
+          export AW_GEMINI="$(cygpath -w "$RUNNER_TEMP/gemini/node_modules/@google/gemini-cli/bundle/gemini.js")"
+          node tests/all.mjs "$RUNNER_TEMP/in/bin" --only real-codex,real-copilot,real-gemini --lanes 1 --out "$RUNNER_TEMP/logs" || true
+          grep -h -E 'FAIL' "$RUNNER_TEMP"/logs/*.log | cut -c1-330 | sed 's/^/TOOLS /' | head -40
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tools-logs
+          path: ${{ runner.temp }}/logs/*.log
+          retention-days: 1
