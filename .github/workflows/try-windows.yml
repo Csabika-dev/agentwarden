@@ -1,4 +1,4 @@
-# Temporary: what the alert watcher says on Windows about ordinary commands of Claude Code. (Third try.)
+# Temporary: what the alert watcher says on Windows about ordinary commands of Claude Code. (With an ordinary user's rights.)
 name: Try windows
 on:
   push:
@@ -35,16 +35,26 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.337"
           ls -la "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin"
           echo "CLAUDE_EXE=$(cygpath -w "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe")" >> "$GITHUB_ENV"
-      - name: Several commands at once
+      - name: Without the administrator's rights
+        shell: powershell
         run: |
-          cp tests/try-many.mjs tests/claude-first-run.mjs
-          mkdir -p "$RUNNER_TEMP/logs/many"
-          MANY_ONLY="Windows" MANY_OUT="$RUNNER_TEMP/logs/many/audit.jsonl" node tests/all.mjs target/debug --only claude-first-run --out "$RUNNER_TEMP/logs/many" || true
-          grep -E "MEASURED|FAILED IN" -A3 "$RUNNER_TEMP/logs/many/claude-first-run.log" || tail -40 "$RUNNER_TEMP/logs/many/claude-first-run.log"
-          git checkout -q tests/claude-first-run.mjs
-          node tests/all.mjs target/debug --only claude-no-folder,claude-allowed,claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/as-it-is" || true
-          grep -h -i -E 'FAIL|EPERM|dubious|checks passed' "$RUNNER_TEMP"/logs/as-it-is/*.log | cut -c1-300 | head -30
-          git -C "$RUNNER_TEMP" --version; powershell.exe -NoProfile -Command '(Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA; whoami /groups | Select-String "Mandatory|Administrators"'
+          $out = "$env:RUNNER_TEMP\logs\basic"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $bat = "$env:RUNNER_TEMP\basic.cmd"
+          @"
+          @echo off
+          cd /d $env:GITHUB_WORKSPACE
+          set "CLAUDE_EXE=$env:CLAUDE_EXE"
+          set "PATH=$env:PATH"
+          whoami /groups > "$out\groups.txt"
+          node tests\all.mjs target\debug --only claude-no-folder,claude-allowed,claude-first-run --lanes 1 --out "$out" > "$out\all.txt" 2>&1
+          echo done > "$out\done.txt"
+          "@ | Set-Content -Encoding ascii $bat
+          runas /machine:amd64 /trustlevel:0x20000 "cmd /c $bat"
+          for ($i = 0; $i -lt 90 -and -not (Test-Path "$out\done.txt"); $i++) { Start-Sleep 4 }
+          if (Test-Path "$out\all.txt") { Get-Content "$out\all.txt" -Tail 45 }
+          if (Test-Path "$out\groups.txt") { Select-String -Path "$out\groups.txt" -Pattern 'Mandatory|Administrators' | ForEach-Object { $_.Line } }
+          whoami /groups | Select-String 'Mandatory|Administrators' | ForEach-Object { 'the machine itself: ' + $_.Line }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
