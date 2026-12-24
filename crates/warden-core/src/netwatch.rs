@@ -15,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::guard::Rule;
+use crate::guard::{quoted, Rule};
 use crate::known_sites::{service_at, KNOWN_SITES};
 use crate::policy;
 
@@ -631,7 +631,7 @@ pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Co
     let (flag, t, j) = flagged.into_iter().next()?;
     let host = shown(&t.host, 80);
     let ip = j.ip.map(|ip| ip.to_string());
-    let place = ip.clone().unwrap_or_else(|| format!("\"{host}\""));
+    let place = ip.clone().unwrap_or_else(|| quoted(&host, 80));
     let this = match mention {
         Mention::Contact => "This would contact",
         Mention::Named => "This names",
@@ -645,7 +645,7 @@ pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Co
         Flag::OwnPort => format!("{this} AgentWarden's own port {} on this computer.", own_port.unwrap_or_default()),
     };
     if !matches!(flag, Flag::OddAddress | Flag::OwnPort) && ip.as_deref().is_some_and(|ip| !host.eq_ignore_ascii_case(ip) && host.trim_matches(['[', ']']) != ip) {
-        reason.push_str(&format!(" It was written as \"{host}\"."));
+        reason.push_str(&format!(" It was written as {}.", quoted(&host, 80)));
     }
     match keys.len() {
         1 => {}

@@ -21,15 +21,13 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, clip, compact, file, folder, kind_of, listing, object, reason, refused, search, silent, text};
+use super::payload::{action, all_text, answer, compact, deny, file, folder, kind_of, listing, object, reason, refused, search, silent, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
 pub struct Grok;
 
 const ID: &str = "grok";
-/// Grok cuts a refusal's reason off after this many characters.
-const MAX_REASON: usize = 256;
 
 impl Tool for Grok {
     fn id(&self) -> &'static str {
@@ -153,9 +151,9 @@ impl Dialect for GrokDialect {
         false
     }
 
-    fn reply(&self, event: &str, _payload: &Value, outcome: &Outcome) -> HookReply {
+    fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         match event {
-            "PreToolUse" if refused(outcome) => answer(json!({ "decision": "deny", "reason": clip(&reason(outcome), MAX_REASON) })),
+            "PreToolUse" if refused(outcome) => deny(ID, event, payload, &reason(outcome), ""),
             // "allow" here means "go on": Grok still asks the person where it would anyway.
             "PreToolUse" => answer(json!({ "decision": "allow" })),
             "PostToolUse" => match (refused(outcome), &outcome.warning) {

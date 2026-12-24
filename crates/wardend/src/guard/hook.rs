@@ -685,7 +685,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
     // adviser, a tainted session), without what a yes would have allowed.
     let adviser_blocks = c.advice.iter().any(|x| x.floor == Rule::Block);
     let why = match q.reasons.first() {
-        Some(r) if adviser_blocks || !(rules_decide(c) || c.mine.rule == Rule::Block) => format!(" {}", r.split("If you say yes,").next().unwrap_or_default().trim_end()),
+        Some(r) if adviser_blocks || !(rules_decide(c) || c.mine.rule == Rule::Block) => format!(" {}", words::before_yes(r)),
         _ => String::new(),
     };
     let what = does(&q);
@@ -1113,12 +1113,12 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             let searched = kind_name(&action) == "search";
             let from = match &action.kind {
                 _ if searched => "these search results".to_string(),
-                ActionKind::Read { .. } => format!("the file \"{target}\""),
-                ActionKind::Web { .. } => format!("the web page {target}"),
+                ActionKind::Read { .. } => format!("the file {}", core::quoted(&target, usize::MAX)),
+                ActionKind::Web { .. } => format!("the web page {}", core::named(&target, usize::MAX)),
                 ActionKind::Shell { .. } => "the output of that command".to_string(),
-                ActionKind::Mcp { .. } => format!("the answer of the connected tool \"{target}\""),
+                ActionKind::Mcp { .. } => format!("the answer of the connected tool {}", core::quoted(&target, usize::MAX)),
                 ActionKind::Search { .. } => "these search results".to_string(),
-                _ => format!("the result of \"{}\"", clip(&action.tool, 60)),
+                _ => format!("the result of {}", core::quoted(&action.tool, 60)),
             };
             let mut signs: Vec<String> = scan.kinds().into_iter().map(sign).collect();
             signs.dedup();
@@ -1291,13 +1291,13 @@ mod tests {
         };
         let not_asked_for = "Sending files or data to a website is not part of what you asked for in this task (fixing code). If you say yes, it is allowed for the rest of this task.";
         let (q, _) = question(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "");
-        assert_eq!((q.text(), q.reasons), (format!("Claude Code wants to send this project's code to a server (git push): git push fork main. {not_asked_for}"), vec![not_asked_for.to_string()]));
+        assert_eq!((q.text(), q.reasons), (format!("Claude Code wants to send this project's code to a server (git push): \"git push fork main\". {not_asked_for}"), vec![not_asked_for.to_string()]));
         let (q, covers) = question(&check(vec![advice("publish", place), advice("plan", plan)]), &GuardConfig::default(), "");
-        assert_eq!(q.text(), format!("Claude Code wants to send this project's code to github.com/x/y: git push fork main. github.com/x/y was not one of this project's destinations when the session started. {not_asked_for}"));
+        assert_eq!(q.text(), format!("Claude Code wants to send this project's code to github.com/x/y: \"git push fork main\". github.com/x/y was not one of this project's destinations when the session started. {not_asked_for}"));
         assert_eq!(covers.len(), 2, "both were read");
         // A no: why it was stopped, not what a yes would have allowed.
         let no = blocked(&check(vec![advice("plan", plan)]), &GuardConfig::default(), "you");
-        assert_eq!(no.for_user, "AgentWarden blocked this: it would send this project's code to a server (git push) (git push fork main). Sending files or data to a website is not part of what you asked for in this task (fixing code).");
+        assert_eq!(no.for_user, "AgentWarden blocked this: it would send this project's code to a server (git push) (\"git push fork main\"). Sending files or data to a website is not part of what you asked for in this task (fixing code).");
         assert!(no.for_model.contains("in this task (fixing code). The user was asked and said no. Do not try"), "{}", no.for_model);
     }
 

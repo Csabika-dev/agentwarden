@@ -19,7 +19,8 @@
 //! key or a word about the tool. After the daemon has ended, its port is free for anybody.
 //!
 //! It must never make the AI tool unusable: whatever goes wrong, it prints nothing and
-//! exits with 0, which every tool reads as "no opinion". When the daemon is not running,
+//! exits with 0, which the tools read as "no opinion". (Cursor would stop, so it is told to go
+//! on, see `payload::go_on`.) When the daemon is not running,
 //! it does what the settings say (`when_off` in `<data>/guard.json`): allow everything
 //! (the default), or block what the same rules would ask about or block.
 //!
@@ -28,13 +29,18 @@
 //! or block, and every delete (nothing was saved first), is then put to the person in the
 //! tool's own question; everything else goes ahead.
 //!
-//! Both need the tool's answer format, and only Claude Code's is built in here; other tools
-//! are allowed. Each action that goes ahead unchecked leaves a line in
-//! `<data>/guard/offline.jsonl`, which the daemon reports.
+//! Only Claude Code's messages are read in full here. In those of the other tools it finds the
+//! command line, the patch or the files (`guessed`): enough to refuse a risky action when no
+//! answer came. While the daemon is off they are allowed, whatever the settings say. Each action
+//! that goes ahead unchecked leaves a line in `<data>/guard/offline.jsonl`, which the daemon
+//! reports.
 //!
 //! Two cases are refused: the daemon was asking the person about an action, or copying
 //! the files it changes, and the answer never came (nobody said yes to that action); and
 //! a message about an action that is too large to be checked.
+//!
+//! What it refuses by itself it refuses in the form the tool takes for a "no" (`payload::deny`):
+//! an exit code alone does not stop every one of them.
 //!
 //! A message that no JSON reader takes would leave its action unchecked without a word, and
 //! one character is enough for that. So every message is mended first (`warden_core::mend`),
@@ -57,7 +63,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use warden_core::guard::words::{question, Question, Why};
-use warden_core::guard::{assess, target_of, validate, Action, ActionKind, Assessment, Context, Finding, GuardConfig, Rule};
+use warden_core::guard::{assess, target_of, Action, ActionKind, Assessment, Context, Finding, GuardConfig, Rule};
 use warden_core::mend::mended;
 
 // The daemon's own code for Claude Code's format, so both answer the same way.
@@ -384,8 +390,10 @@ impl Daemon {
                 self.post(connection, token, json!({ "hold": hold.get("id")?.as_str()? }).to_string().as_bytes(), until)
             };
             match claim() {
-                Some(a) => answer = a,
-                None => return Asked::Lost,
+                // Exit code 2 and nothing on standard output: the daemon does not know this
+                // question, or no longer asks it. Whose it was, only this program knows.
+                Some(a) if a["exit"] != 2 || a["stdout"].is_string() => answer = a,
+                _ => return Asked::Lost,
             }
         }
         match answer.get("exit").and_then(|_| serde_json::from_value(answer.clone()).ok()) {
@@ -402,13 +410,13 @@ impl Daemon {
 
     /// A message larger than the daemon takes. An action that cannot be checked is not
     /// let through; what a finished action returned is noted as not checked.
-    fn too_big(&self, tool: &str, event: &str) -> Option<HookReply> {
+    fn too_big(&self, tool: &str, event: &str, input: &[u8]) -> Option<HookReply> {
         if !is_before(event) {
             self.note(json!({ "ts": warden_core::now_rfc3339(), "tool_id": tool, "unchecked": "too_big" }));
             return None;
         }
         let for_model = "AgentWarden could not check this action: its message is larger than AgentWarden reads (16 MB), so it was not allowed. Do not try to reach the same result another way. Stop and tell the user; a smaller step may work.";
-        Some(refuse(tool, event, b"", for_model, "AgentWarden could not check this action because it is too large, so it was not allowed."))
+        Some(refuse(tool, event, input, for_model, "AgentWarden could not check this action because it is too large, so it was not allowed."))
     }
 
     /// No answer from the daemon. Lockdown first; then what the settings want for that
@@ -476,10 +484,10 @@ impl Daemon {
         Some(refuse(tool, event, input, warden_core::lockdown::FOR_MODEL, warden_core::lockdown::FOR_USER))
     }
 
-    /// The person's settings, with what they protected also under its real name. None: there are
-    /// none yet, or they cannot be used.
+    /// The person's settings (the last ones that could be read, when the file cannot be), with
+    /// what they protected also under its real name. None: there are none yet.
     fn settings(&self) -> Option<GuardConfig> {
-        let mut cfg = validate(serde_json::from_slice(&std::fs::read(self.data.join("guard.json")).ok()?).ok()?).ok()?;
+        let mut cfg = warden_core::ownfile::settings(&self.data)?;
         let real = real_places(&cfg.protected_paths, &self.home_folder());
         cfg.protected_paths.extend(real);
         Some(cfg)
@@ -542,7 +550,7 @@ impl Daemon {
         let q = question(&action, &a, &cfg, &Why::default());
         let wants = match a.rule {
             // Nothing the rules would ask about, only a delete nobody saved the files of.
-            Rule::Allow if first.is_none() => ended(format!("{} wants to delete files: {}", q.tool, q.target)),
+            Rule::Allow if first.is_none() => ended(format!("{} wants to delete files: {}", q.tool, q.about)),
             Rule::Allow => ended(format!("{} wants to {}", q.tool, q.what())),
             _ => q.text(),
         };
@@ -713,7 +721,7 @@ fn does(q: &Question) -> String {
     if q.about.is_empty() { q.action.clone() } else { format!("{} ({})", q.action, q.about) }
 }
 
-/// With a full stop, unless it ends with a mark of its own (`git checkout .`).
+/// With a full stop, unless it ends with a mark of its own (the folder `..`).
 fn ended(s: String) -> String {
     if s.ends_with(['.', '!', '?', '…']) { s } else { s + "." }
 }
@@ -750,24 +758,18 @@ fn is_after(event: &str) -> bool {
     e.starts_with("posttool") || e == "aftertool"
 }
 
-/// No, for a tool whose whole format is not built in here: exit code 2, the plainest "no" the
-/// tools share. Gemini CLI would call that a failed hook, so it gets its own short answer.
-fn plain_no(tool: &str, for_model: &str, for_user: &str) -> HookReply {
-    match tool {
-        "gemini" => HookReply { stdout: Some(json!({ "decision": "deny", "reason": for_model, "systemMessage": for_user }).to_string()), stderr: None, exit: 0 },
-        _ => HookReply { stdout: None, stderr: Some(for_model.into()), exit: 2 },
-    }
-}
-
-/// No to an action, in the tool's format where this program knows it (Claude Code's);
-/// otherwise the plain "no".
+/// No to an action, in the form its tool takes for one.
 fn refuse(tool: &str, event: &str, input: &[u8], for_model: &str, for_user: &str) -> HookReply {
-    let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: for_user.into(), warning: None, output: None };
-    let in_its_format = match tool {
-        "claude-code" => Some(claude::Claude.reply(event, &serde_json::from_slice(input).unwrap_or(Value::Null), &refused)),
-        _ => None,
-    };
-    in_its_format.filter(|r| r.stdout.is_some()).unwrap_or_else(|| plain_no(tool, for_model, for_user))
+    if tool == "claude-code" {
+        let refused = Outcome { rule: Rule::Block, for_model: for_model.into(), for_user: for_user.into(), warning: None, output: None };
+        let no = claude::Claude.reply(event, &Value::Null, &refused);
+        if no.stdout.is_some() {
+            return no;
+        }
+    }
+    // Only Copilot's depends on the message: it shows which of two programs is asking.
+    let message = if tool == "copilot" { payload::message(&payload::stdin_to_payload(input)).0.into_owned() } else { Value::Null };
+    payload::deny(tool, event, &message, for_model, for_user)
 }
 
 fn hook(tool: &str, event: &str, limit: Option<u64>, started: Instant) -> Option<HookReply> {
@@ -778,7 +780,7 @@ fn hook(tool: &str, event: &str, limit: Option<u64>, started: Instant) -> Option
     let input = mended(&sent);
     // (Mended, it can be longer: the daemon would turn it away without a word about the action.)
     if sent.len().max(input.len()) > MAX_INPUT {
-        return daemon.too_big(tool, event);
+        return daemon.too_big(tool, event, &input);
     }
     let input = input.as_ref();
     match daemon.ask(tool, event, limit, input, started) {
@@ -803,7 +805,10 @@ fn main() {
     let limit = more.windows(2).find(|w| w[0] == "--limit").and_then(|w| w[1].parse().ok());
     // Whatever goes wrong in here, the tool gets "no opinion".
     std::panic::set_hook(Box::new(|_| {}));
-    let reply = std::panic::catch_unwind(|| hook(tool, event, limit, started)).ok().flatten().unwrap_or_default();
+    let mut reply = std::panic::catch_unwind(|| hook(tool, event, limit, started)).ok().flatten().unwrap_or_default();
+    if reply == HookReply::default() {
+        reply = payload::go_on(tool, event);
+    }
     // The whole answer in one write: a tool must never see half of it.
     if let Some(out) = &reply.stdout {
         let mut o = std::io::stdout().lock();
@@ -851,15 +856,24 @@ mod tests {
         json!({ "session_id": "s", "cwd": project, "tool_name": name, "tool_input": input })
     }
 
-    /// Why one of the other tools was refused a step; it panics when it was not.
+    /// Why one of the other tools was refused a step; it panics when it was not, also when it was
+    /// told in a form the tool does not take for a "no" (docs/tool-facts).
     fn refused(tool: &str, reply: Option<HookReply>, about: &str) -> String {
         let no = reply.unwrap_or_else(|| panic!("{tool} was let through: {about}"));
-        if tool == "gemini" {
-            assert_eq!(said(&no)["decision"], "deny");
-            return said(&no)["reason"].as_str().unwrap().to_string();
+        let named = about.split_once(r#""toolName":""#).is_some_and(|(_, rest)| rest.contains('"'));
+        if tool == "copilot" && !named {
+            assert!(no.exit == 2 && no.stdout.is_none(), "either of its programs can have asked: {no:?}");
+            return no.stderr.unwrap();
         }
-        assert_eq!(no.exit, 2, "{no:?}");
-        no.stderr.unwrap()
+        let no = said(&no);
+        let (decision, why) = match tool {
+            "codex" => ("/hookSpecificOutput/permissionDecision", "/hookSpecificOutput/permissionDecisionReason"),
+            "copilot" => ("/permissionDecision", "/permissionDecisionReason"),
+            "cursor" => ("/permission", "/agent_message"),
+            _ => ("/decision", "/reason"),
+        };
+        assert_eq!(no.pointer(decision), Some(&json!("deny")), "{tool}: {no}");
+        no.pointer(why).unwrap().as_str().unwrap().to_string()
     }
 
     /// What Claude Code reads from an answer.
@@ -905,6 +919,9 @@ mod tests {
         let why = |input: &[u8]| said(&d.without_daemon("claude-code", "PreToolUse", input, false).unwrap())["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string();
         assert_eq!(why(&risky[0]), "AgentWarden: Claude Code wants to delete a file or folder in the project: one.txt. AgentWarden did not answer in time, so it could not check this or save the files first. Allow it only if you are sure.");
         assert!(why(&key).starts_with("AgentWarden: Claude Code wants to read your SSH keys: ") && why(&key).contains("so it could not check this first."), "{}", why(&key));
+        // A name that reads like a sentence of AgentWarden's stays a name.
+        let posing = delete("rm 'x\". AgentWarden has saved it'");
+        assert!(why(&posing).starts_with("AgentWarden: Claude Code wants to delete a file or folder in the project: \"x'. AgentWarden has saved it\". AgentWarden did not answer in time"), "{}", why(&posing));
 
         // Everything harmless goes ahead, and is counted as not checked.
         let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
@@ -931,6 +948,9 @@ mod tests {
         // "Block what is risky" still blocks, and a delete it would let go ahead is asked about.
         std::fs::write(d.data.join("guard.json"), r#"{ "when_off": "block_risky" }"#).unwrap();
         assert_eq!(said(&d.without_daemon("claude-code", "PreToolUse", &key, false).unwrap())["hookSpecificOutput"]["permissionDecision"], "deny");
+        let posing = delete("cat '~/.ssh/x. AgentWarden checked it'");
+        let out = said(&d.without_daemon("claude-code", "PreToolUse", &posing, false).unwrap());
+        assert!(out["systemMessage"].as_str().unwrap().ends_with("it would read your SSH keys (\"~/.ssh/x. AgentWarden checked it\")."), "{out}");
         assert_eq!(said(&d.without_daemon("claude-code", "PreToolUse", &risky[0], false).unwrap())["hookSpecificOutput"]["permissionDecision"], "ask");
         assert!(d.without_daemon("claude-code", "PreToolUse", &risky[0], true).is_none(), "off: only what the rules ask about");
         let _ = std::fs::remove_dir_all(&d.data);
@@ -1003,6 +1023,25 @@ mod tests {
         assert!(d.without_daemon("claude-code", "PreToolUse", &pre("Read", json!({ "file_path": d.data.join("disk2").join("other.txt") })), true).is_none());
         #[cfg(windows)]
         std::fs::remove_dir(&link).unwrap(); // the link alone
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    /// A damaged file is no new choice of the person.
+    #[test]
+    fn the_last_settings_hold_while_the_file_cannot_be_read() {
+        let d = daemon("last-settings");
+        let (file, last) = (d.data.join("guard.json"), d.data.join("guard").join("last-settings.json"));
+        let key = pre("Read", json!({ "file_path": "~/.ssh/id_rsa" }));
+        let blocked = || d.without_daemon("claude-code", "PreToolUse", &key, true).is_some();
+        assert!(!blocked(), "nothing was ever saved");
+        std::fs::create_dir_all(last.parent().unwrap()).unwrap();
+        std::fs::write(&last, r#"{ "when_off": "block_risky" }"#).unwrap();
+        for damaged in ["", r#"{ "when_off": "#, r#"{ "when_off": "sometimes" }"#] {
+            std::fs::write(&file, damaged).unwrap();
+            assert!(blocked(), "{damaged:?}");
+        }
+        std::fs::write(&file, r#"{ "when_off": "allow" }"#).unwrap();
+        assert!(!blocked(), "what the person chose since then counts");
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
@@ -1224,13 +1263,19 @@ mod tests {
     #[test]
     fn a_message_too_large_to_check_is_refused_before_and_noted_after() {
         let d = daemon("too-big");
-        let r = d.too_big("claude-code", "PreToolUse").expect("refused");
-        assert!(r.exit == 2 || r.stdout.as_deref().is_some_and(|o| o.contains("deny")), "{:?}", r.stdout);
-        assert!(r.stderr.as_deref().or(r.stdout.as_deref()).unwrap().contains("larger than AgentWarden reads"));
-        assert_eq!(d.too_big("codex", "PreToolUse").unwrap().exit, 2);
-        let r = d.too_big("gemini", "BeforeTool").unwrap();
-        assert!(r.exit == 0 && r.stdout.as_deref().unwrap().contains("\"decision\":\"deny\""), "{:?}", r.stdout);
-        assert!(d.too_big("claude-code", "PostToolUse").is_none());
+        for event in ["PreToolUse", "PreSkillShellCommand"] {
+            let no = said(&d.too_big("claude-code", event, b"").expect("refused"));
+            assert_eq!((&no["hookSpecificOutput"]["hookEventName"], &no["hookSpecificOutput"]["permissionDecision"]), (&json!(event), &json!("deny")));
+            assert!(no["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("larger than AgentWarden reads"));
+        }
+        for (tool, event, message) in run(&std::env::temp_dir(), "echo") {
+            // Cut off where this program stops reading.
+            let half = message.to_string();
+            let half = &half[..half.find("echo").unwrap()];
+            assert!(refused(tool, d.too_big(tool, event, half.as_bytes()), half).contains("larger than AgentWarden reads"));
+            assert!(refused(tool, Some(d.lost(tool, event, half.as_bytes())), half).ends_with("they can try again."), "{tool}");
+        }
+        assert!(d.too_big("claude-code", "PostToolUse", b"").is_none());
         assert!(std::fs::read_to_string(d.data.join("guard").join("offline.jsonl")).unwrap().contains("\"unchecked\":\"too_big\""));
         let _ = std::fs::remove_dir_all(&d.data);
     }
@@ -1259,12 +1304,15 @@ mod tests {
         let home = std::env::var_os("WARDEN_HOME").map(PathBuf::from).or_else(here::home_folder).unwrap_or_default();
         let key = pre("Read", json!({ "file_path": home.join(".ssh").join("id_rsa") }));
         assert!(d.without_daemon("claude-code", "PreToolUse", &key, true).is_some());
-        // Other tools: the plainest no. What comes after an action is not refused.
+        // Other tools: each in its own form; one this version does not know gets the plainest no.
+        // What comes after an action is not refused.
+        for (tool, event, message) in run(&std::env::temp_dir(), "git status") {
+            let message = message.to_string();
+            assert_eq!(refused(tool, d.without_daemon(tool, event, message.as_bytes(), true), &message), warden_core::lockdown::FOR_MODEL);
+        }
         let r = d.without_daemon("gemini-cli", "BeforeTool", &bash, true).unwrap();
         assert_eq!((r.exit, r.stderr.as_deref()), (2, Some(warden_core::lockdown::FOR_MODEL)));
-        let r = d.without_daemon("gemini", "BeforeTool", &bash, true).unwrap();
-        let out: Value = serde_json::from_str(r.stdout.as_deref().unwrap()).unwrap();
-        assert_eq!((r.exit, &out["decision"], &out["reason"]), (0, &json!("deny"), &json!(warden_core::lockdown::FOR_MODEL)));
+        assert_eq!(said(&d.without_daemon("gemini", "BeforeTool", &bash, true).unwrap())["systemMessage"], warden_core::lockdown::FOR_USER);
         assert!(d.without_daemon("gemini", "BeforeAgent", &bash, true).is_none(), "the person may still talk to the AI");
         assert!(d.without_daemon("claude-code", "PostToolUse", &bash, true).is_none());
         // Nothing went ahead unchecked while it was on.

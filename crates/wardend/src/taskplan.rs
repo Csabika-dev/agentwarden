@@ -299,10 +299,6 @@ pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Fin
 
 struct PlanAdviser;
 
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
-}
-
 /// A reason of this adviser without the sentence that only names a push ("Claude Code wants
 /// to …", for the question's title), for when the publish rules name it better.
 pub fn without_name<'a>(reason: &'a str, tool: &str) -> &'a str {
@@ -408,8 +404,7 @@ impl Adviser for PlanAdviser {
             // The fixed rules have nothing to say, so the question has to say what this is.
             match outside.first() {
                 Some(f) if pushed.as_ref().is_some_and(|p| std::ptr::eq(p, *f)) => reason.push_str(&format!("{} wants to {}. ", warden_core::guard::tool_name(&a.app), f.what)),
-                Some(f) if !f.target.is_empty() => reason.push_str(&format!("This would {} ({}). ", short(&f.what, 120), short(&f.target, 80))),
-                Some(f) => reason.push_str(&format!("This would {}. ", short(&f.what, 120))),
+                Some(f) => reason.push_str(&warden_core::guard::words::this_would(&f.what, &f.target)),
                 None => {}
             }
         }
