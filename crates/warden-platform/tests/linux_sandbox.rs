@@ -32,6 +32,9 @@ echo "procs=$(ls /proc | grep -c '^[0-9]')" >> "$R"
 echo "pid1=$(tr '\0' ' ' < /proc/1/cmdline)" >> "$R"
 if [ -e "/proc/$HOSTPID" ]; then echo "host_pid_visible=1" >> "$R"; else echo "host_pid_visible=0" >> "$R"; fi
 unshare -U true 2>/dev/null; echo "unshare=$?" >> "$R"
+awk '$2 ~ "^/(usr|etc|opt)/" { n++; if ($4 !~ /^ro(,|$)/) w++ } END { print "inside=" n+0; print "insidewritable=" w+0 }' /proc/self/mounts >> "$R"
+[ -d "/usr/local/aw mounted" ] && { cat "/usr/local/aw mounted/note.txt" >/dev/null 2>&1; echo "innerread=$?" >> "$R"; echo x 2>/dev/null > "/usr/local/aw mounted/x"; echo "innerwrite=$?" >> "$R"; }
+command -v python3 >/dev/null && { python3 -c 'import socket; socket.socket(40, socket.SOCK_STREAM)' 2>&1 | grep -c "Errno 97" | sed 's/^/vsock97=/' >> "$R"; python3 -c 'import socket; [socket.socket(f, socket.SOCK_STREAM) for f in (1, 2, 10)]' 2>/dev/null; echo "usualsockets=$?" >> "$R"; }
 echo "uid=$(id -u)" >> "$R"
 : > "$WS/phase1"
 while [ ! -e "$WS/go2" ]; do sleep 0.05; done
@@ -152,6 +155,15 @@ fn run(iso: LinuxIsolator, name: &str) {
     assert!(r["pid1"].contains("warden-sandbox-init"), "PID 1 is the sandbox's init: {}", r["pid1"]);
     assert_eq!(r["host_pid_visible"], "0", "this test process is not visible");
     assert_ne!(r["unshare"], "0", "seccomp refuses new namespaces");
+    assert_eq!(r["insidewritable"], "0", "disks inside the system's folders are read-only ({} of them)", r["inside"]);
+    if let Some(read) = r.get("innerread") {
+        assert_eq!(read, "0", "a disk inside /usr is shown");
+        assert_ne!(r["innerwrite"], "0", "and cannot be written, though everybody may write there outside");
+    }
+    if let Some(vsock) = r.get("vsock97") {
+        assert_eq!(vsock, "1", "no way to the computer a virtual machine runs on");
+        assert_eq!(r["usualsockets"], "0", "ordinary sockets work");
+    }
     // SAFETY: plain query.
     assert_eq!(r["uid"], unsafe { libc_getuid() }.to_string(), "the agent runs as the user's own uid");
 

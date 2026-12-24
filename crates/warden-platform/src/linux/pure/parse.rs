@@ -92,6 +92,33 @@ pub fn ns_inode(link: &str) -> Option<u64> {
     link.split_once(":[")?.1.strip_suffix(']')?.parse().ok()
 }
 
+/// Where something is mounted below `dir`, by /proc/<pid>/mountinfo: each place once, the outer ones
+/// first. A blank, a tab, a line end and a backslash stand there as `\040`, `\011`, `\012`, `\134`.
+pub fn mounts_below(mountinfo: &[u8], dir: &[u8]) -> Vec<Vec<u8>> {
+    let digit = |b: Option<&u8>| b.filter(|b| (b'0'..=b'7').contains(b)).map(|b| u32::from(b - b'0'));
+    let plain = |field: &[u8]| {
+        let (mut out, mut k) = (Vec::with_capacity(field.len()), 0);
+        while k < field.len() {
+            match (field[k], digit(field.get(k + 1)), digit(field.get(k + 2)), digit(field.get(k + 3))) {
+                (b'\\', Some(a), Some(b), Some(c)) => {
+                    out.push((a * 64 + b * 8 + c) as u8);
+                    k += 4;
+                }
+                (c, ..) => {
+                    out.push(c);
+                    k += 1;
+                }
+            }
+        }
+        out
+    };
+    let below = |p: &Vec<u8>| p.strip_prefix(dir).is_some_and(|rest| rest.len() > 1 && (rest[0] == b'/' || dir == b"/"));
+    let mut found: Vec<Vec<u8>> = mountinfo.split(|b| *b == b'\n').filter_map(|l| l.split(|b| *b == b' ').nth(4)).map(plain).filter(below).collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// The socket inode in an fd link ("socket:[12345]").
 pub fn socket_inode(link: &str) -> Option<u64> {
     link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
@@ -194,6 +221,22 @@ mod tests {
         assert_eq!(ns_inode("pid:[4026531836]"), Some(4026531836));
         assert_eq!(socket_inode("socket:[123]"), Some(123));
         assert_eq!(socket_inode("pipe:[123]"), None);
+    }
+
+    #[test]
+    fn what_is_mounted_below_a_folder() {
+        let info = b"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+            30 22 0:30 / /usr/lib/modules/6.18 ro shared:9 - overlay none rw\n\
+            31 22 8:2 / /usr/src rw - ext4 /dev/sdb rw\n\
+            32 31 8:3 / /usr/src/a\\040b\\134c rw - ext4 /dev/sdc rw\n\
+            33 31 8:3 / /usr/src rw - ext4 /dev/sdc rw\n\
+            34 22 8:4 / /usr2 rw - ext4 /dev/sdd rw\n";
+        let below = |d: &str| mounts_below(info, d.as_bytes()).into_iter().map(|p| String::from_utf8(p).unwrap()).collect::<Vec<_>>();
+        assert_eq!(below("/usr"), ["/usr/lib/modules/6.18", "/usr/src", "/usr/src/a b\\c"]);
+        assert_eq!(below("/usr/src"), ["/usr/src/a b\\c"]);
+        assert_eq!(below("/usr2"), Vec::<String>::new());
+        assert_eq!(below("/").len(), 4);
+        assert_eq!(mounts_below(b"\n1 2\n\xff \xff \xff \xff /usr/\xff\\04\n", b"/usr"), [b"/usr/\xff\\04".to_vec()]);
     }
 
     #[test]
