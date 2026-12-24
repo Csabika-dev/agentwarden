@@ -199,9 +199,18 @@ The list is worked out fresh each time it is requested. A tool counts as protect
 Otherwise the row says "Needs your attention" with the reason and the next step. Three kinds are told
 apart: something that worked and stopped (recorded once as `integration.broken`, not once per look at the
 list), a step only you can take (Codex's approval), and a check that still runs but is out of date (written
-for another profile, pointing at another copy of AgentWarden, or new entries that wait for Codex's approval
-while the one that checks each step is approved). In the last case `level` stays what it was, because the
-tool is still checked.
+for another profile, or new entries that wait for Codex's approval while the one that checks each step is
+approved). In the last case `level` stays what it was, because the tool is still checked: it counts as
+protected, lockdown reaches it, and the Protection page offers *Protect again* instead of a warning that
+nothing is checked. That is how it is after you change to Strict or back.
+
+An entry that starts another copy of AgentWarden (a second installation, or a folder you unpacked) is not
+this copy's check. If that copy is running, it decides and asks; if it is not, nobody does. The row says
+which of the two it is, `level` is `none`, and *Protect* points the tool at this copy.
+
+AgentWarden's own demo (`Demo.ps1`) runs beside the AgentWarden you use, with data of its own. It leaves
+your AI tools alone: the list says so for every tool, every request that would change one is refused with
+409, and it does not write the file that tells the hook program where to ask.
 
 AgentWarden remembers which tools you protected (`<data>/integrations/protected.txt`). If the entries of
 such a tool are gone without "Remove protection" (the tool rewrote its settings, an old copy of the file
@@ -235,7 +244,7 @@ Codex can then not edit those settings files for you either; you change them you
 
 | Request | Answer |
 |---|---|
-| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `too_old` (why Protect would refuse the version that is installed, or null), `update`, `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint` |
+| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `too_old` (why Protect would refuse the version that is installed, or null), `update`, `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint`, `why` (what the state means in one sentence where the status alone would mislead, or null) |
 | `POST /api/integrations/{id}/preview` `{skill, remove}` | `{files: [{path, exists, before, after}]}`; secrets hidden; nothing is written |
 | `POST /api/integrations/{id}/protect` `{skill}` | the tool's entry |
 | `POST /api/integrations/{id}/unprotect` `{skill}` | the tool's entry |
@@ -247,7 +256,8 @@ reach for that tool. `skill` defaults to `true`. Only the dashboard user may cha
 
 For other parts of the daemon: `integrations::dialect(id)`, `integrations::hold_seconds(id)` (how long
 Guard mode may hold a tool's hook while it asks you), `integrations::managed_paths()` (the files and
-folders above, for self-protection) and `integrations::list(app)`.
+folders above, for self-protection), `integrations::list(app)` and `integrations::checked_and_waiting(&list)`
+(the tools that are checked right now, and those that need something from you; a tool can be both).
 
 ### Events
 
@@ -295,6 +305,10 @@ AgentWarden now checks what it does before it happens. Some gaps remain; the Pro
   tool on the page. Hook-based protection is weaker than a sandbox.
 - **If the check fails, most tools go on.** A missing program, a crash or a time-out lets the step through,
   except in the Strict profile, and Gemini CLI and Antigravity have no "stop instead" setting at all.
+- **While AgentWarden is not running, every tool goes on unchecked.** Only for Claude Code can you choose to have
+  risky steps blocked then. Claude Code and Gemini CLI tell you so when a session starts, and Codex in the terminal
+  when you send the first request (`codex exec` does not). In Copilot, Cursor, Antigravity and Grok Build nothing
+  tells you.
 - **Four tools were tried with the real program, in one version each**: Claude Code 2.1.337, Codex 0.180.0,
   Copilot CLI 1.0.129 and Gemini CLI 0.74.1, in a terminal on Windows and with a script in the place of the AI. On
   Linux and macOS only Claude Code was.

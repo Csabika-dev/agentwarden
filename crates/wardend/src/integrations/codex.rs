@@ -325,7 +325,7 @@ impl Tool for Codex {
             } else {
                 "A project that you trust in Codex can switch the check off with its own .codex/config.toml. AgentWarden looks for that in the project's main folder only."
             },
-            "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds.",
+            "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. In the terminal Codex tells you so when you send the first request of a session (codex exec does not).",
             "If you do not answer a question within about 30 seconds, Codex may go on with something else, or stop. The step itself never runs without your answer.",
             "If the check itself fails or takes too long, Codex goes on without it (the Strict profile makes it stop instead, from Codex 0.174.0).",
             "If another hook of yours rewrites a command, the rewritten command runs without AgentWarden seeing it.",

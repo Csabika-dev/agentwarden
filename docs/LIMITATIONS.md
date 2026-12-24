@@ -76,8 +76,9 @@ most for your safety:
   fingerprints are dropped.
 - Keys and passwords in an unusual form stay in the record as they were typed.
 - The record is never shortened, and most entries have no limit: every line that a program in a sandbox prints, every file it changes,
-  every connection it tries and every tool call it reports is one. A program that does this without a pause makes the record grow by
-  several megabytes a second. Only requests to the AI that cost nothing are summed up ([gateway.md](features/gateway.md)).
+  every connection that the rules allow and every tool call it reports is one. A program that does this without a pause makes the record
+  grow by several megabytes a second. Only refused connections and requests to the AI that cost nothing are summed up
+  ([gateway.md](features/gateway.md)).
 
 ## The AI parts
 
@@ -88,6 +89,9 @@ most for your safety:
 
 - The Windows programs are not code-signed, so Windows will probably warn before they start, and Smart App Control can block them.
 - Automatic updates wait for a publisher key. Until then you update by hand.
+- While AgentWarden is off, a program that takes its port, even one of another user, can catch the dashboard's old key and make an open
+  dashboard or the tray icon show something false. The key opens nothing once AgentWarden runs again; only an automatic update will
+  keep it ([guard.md](features/guard.md#how-it-works)).
 - The Linux and macOS programs are not signed either. macOS may refuse to start programs from a file that a browser saved;
   [INSTALL.md](INSTALL.md#linux-and-macos) says what to do.
 - No human security expert has reviewed the code ([reviews so far](SECURITY-REVIEW.md)).

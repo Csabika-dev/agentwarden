@@ -74,12 +74,14 @@
     not_supported: ['Not supported yet', 'st-unsupported'],
   };
 
+  const stillChecked = t => t.level === 'full' || t.level === 'partial';
   // What stands under the name: only what the badge does not say. A gap is always said here.
   function underName(t) {
     if (t.status === 'not_supported') return t.why || 'AgentWarden cannot check what this tool does.'; // `why`: Guard mode does not work on this system
     if (t.status === 'needs_attention') {
+      if (t.why) return t.why;
       // The service says what is in effect: a check that still runs keeps its level.
-      return t.level === 'full' || t.level === 'partial'
+      return stillChecked(t)
         ? 'AgentWarden still checks this tool, but its settings are out of date.'
         : 'Protection was set up, but it is not working right now.';
     }
@@ -247,10 +249,12 @@
   // happens, with every line that will be written one click away; nothing is changed until the
   // person confirms.
   function changeDialog(tools, remove) {
-    const update = !remove && tools.every(newer), from = document.activeElement && document.activeElement.closest('[data-tool]');
+    // `again`: the check works and has to be written again, for another level for example. Like an update, that
+    // only takes the place of AgentWarden's own lines.
+    const update = !remove && tools.every(newer), again = !remove && !update && tools.every(t => t.status === 'needs_attention' && stillChecked(t)), from = document.activeElement && document.activeElement.closest('[data-tool]');
     return openDialog(close => {
-      // Updating the check leaves the safety skill as the person chose it.
-      let skill = !update || tools.some(t => t.skill), busy = false, seq = 0;
+      // Neither of them changes what the person chose about the safety skill.
+      let skill = !(update || again) || tools.some(t => t.skill), busy = false, seq = 0;
       let previews = null; // per tool: { files } or { error }
       const seen = new Map(); // the files the person opened or closed, kept when the list is drawn again
       const list = h('div', { class: 'stack' });
@@ -260,13 +264,13 @@
 
       // Every line that will be written, one file at a time. Open from the start only when lines
       // go away that were there before AgentWarden (a newer check takes the place of its own).
-      const everyLine = (f, i) => h('details', { open: seen.has(f.path) ? seen.get(f.path) : !remove && !update && takesAway(f), ontoggle: ev => seen.set(f.path, ev.target.open) },
+      const everyLine = (f, i) => h('details', { open: seen.has(f.path) ? seen.get(f.path) : !remove && !update && !again && takesAway(f), ontoggle: ev => seen.set(f.path, ev.target.open) },
         h('summary', { title: f.path }, `${i ? '' : 'Show every line: '}${fileName(f.path)}${unix(f.after) === null ? ' (the file is deleted)' : unix(f.before) === null ? ' (new file)' : ''}`), fileView(f));
 
       function render() {
         const ok = ready();
         go.disabled = busy || !previews || !ok.length;
-        go.replaceChildren(remove ? 'Remove protection' : update ? 'Update the check' : ok.length > 1 ? `Protect ${ok.length} tools` : `Protect ${said(ok[0] || tools[0])}`);
+        go.replaceChildren(remove ? 'Remove protection' : update ? 'Update the check' : again ? 'Protect again' : ok.length > 1 ? `Protect ${ok.length} tools` : `Protect ${said(ok[0] || tools[0])}`);
         if (!previews) { list.replaceChildren(h('p', { class: 'muted' }, 'Working out what will be written…')); return; }
         list.replaceChildren(...tools.map((t, i) => {
           const p = previews[i];
@@ -314,25 +318,26 @@
         if (from && from.isConnected) from.focus({ preventScroll: true });
         else if (AW.focusAfter) AW.focusAfter(`[data-tool="${CSS.escape(tools[0].id)}"]`, '#gd-h');
         if (remove) toast('ok', `Protection removed from ${names}`, 'AgentWarden no longer checks what it does.' + (skill && last && last.skill ? ' The safety skill stays for now, because another protected tool reads the same folder.' : ''));
-        else nextSteps(ok.map(t => t.id).filter(id => !failed.has(id)), update);
+        else nextSteps(ok.map(t => t.id).filter(id => !failed.has(id)), update || again);
         if (failed.size) toast('error', 'Some tools were not protected', [...failed.values()].join(' '), `${failed.size < ok.length ? 'The other tools were protected. ' : ''}Open "Details and limits" of a tool to see what is wrong.`);
       }
 
       render(); preview();
       const many = tools.length > 1, each = tools.every(t => t.best_level === 'full') ? 'each step' : 'most steps';
       return h('form', { class: 'dlg-body awi-dlg', onsubmit: ev => { ev.preventDefault(); submit(); } },
-        h('h2', { id: 'dlgTitle' }, remove ? `Remove protection from ${names}` : update ? `Update the check for ${names}` : many ? `Protect ${tools.length} AI tools` : `Protect ${names}`),
+        h('h2', { id: 'dlgTitle' }, remove ? `Remove protection from ${names}` : update ? `Update the check for ${names}` : again ? `Protect ${names} again` : many ? `Protect ${tools.length} AI tools` : `Protect ${names}`),
         h('ul', { class: 'awi-plain' }, (remove ? [
           `This takes out exactly what AgentWarden added to the settings of ${names}.`,
           'Everything else in the files stays as it is.',
           `AgentWarden then no longer checks what ${many ? 'they do' : `${names} does`}.`,
         ] : [
           update ? `AgentWarden replaces its own lines in the settings of ${names} with newer ones.`
+            : again ? `AgentWarden writes its own lines in the settings of ${names} again${tools.every(t => /\blevel\b/.test(t.why || '')) ? ', so that they fit the level you chose' : ''}.`
             : many ? `AgentWarden adds its check to the settings of ${names}. They then ask AgentWarden before ${each}.` : `AgentWarden adds its check to ${names}'s settings. ${names} then asks AgentWarden before ${each}.`,
           `Your other settings stay as they are, and a copy of ${many ? 'each file' : 'the file'} is kept.`,
           '“Remove protection” takes exactly these lines out again.',
         ]).map(x => h('li', {}, x))),
-        update ? null : h('label', { class: 'check' },
+        update || again ? null : h('label', { class: 'check' },
           h('input', { type: 'checkbox', checked: true, onchange: ev => { skill = ev.target.checked; preview(); } }),
           h('span', {}, remove ? 'Also remove the safety skill' : 'Also add the safety skill (advice for the AI on working safely on your PC)')),
         list,

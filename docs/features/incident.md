@@ -35,7 +35,8 @@ about it. It can cover a sandbox or a Guard mode session. It has these sections:
 - **What AgentWarden knows and cannot know**. A Guard report says that only what the tool
   reported is known, and lists the times protection was paused.
 - **Technical record**: the events (program output is left out and counted), each with its
-  place in the activity record, and whether that record was unchanged when the report was made.
+  place in the activity record, and what AgentWarden knew about that record when the report was
+  made, in the same words as everywhere (see [The record checks itself](record-check.md)).
 
 ## How to use it
 

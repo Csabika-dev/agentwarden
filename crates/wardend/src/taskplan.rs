@@ -142,6 +142,9 @@ fn record(app: &AppRef, e: &Entry) {
     if !p.proposed.is_empty() {
         details["proposed"] = json!(p.proposed);
     }
+    if !p.ruled_out.is_empty() {
+        details["ruled_out"] = json!(p.ruled_out);
+    }
     app.record(Draft::new("guard", "guard.plan", "daemon").details(details));
 }
 
@@ -494,7 +497,7 @@ mod tests {
         assert!(PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).is_none());
 
         let line = prompt(&app, "k1", "claude-code", "Fix the failing test").unwrap().line;
-        assert!(line.starts_with("For this task: edit files in this project.") && line.contains("deleting"), "{line}");
+        assert!(line.starts_with("For this task: edit files in this project.") && line.contains("bigger deletes"), "{line}");
         let a = PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).unwrap();
         assert_eq!((a.floor, a.key.as_str()), (Rule::Ask, "plan:delete"));
         assert!(a.reason.starts_with("This would delete a file or folder in the project (x). Deleting files is not part of what you asked for in this task (working on existing code)."), "{}", a.reason);

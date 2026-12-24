@@ -47,7 +47,8 @@
 //! and one that still cannot be read counts as risky, here and in the daemon.
 //!
 //! When a Claude Code session starts and the daemon is not running, the person is told so
-//! once, in Claude Code. The session is never held up.
+//! once, in Claude Code. Codex and Gemini CLI show it too (`tells_the_person`). The session is
+//! never held up.
 //!
 //! Lockdown (the person's emergency stop, `<data>/lockdown.json`) holds without the
 //! daemon too: then everything but reading is refused, whatever `when_off` says.
@@ -423,8 +424,8 @@ impl Daemon {
     /// (`ask_instead`); and a line when an action goes ahead unchecked, or when nobody looked
     /// at what a finished one gave back.
     fn without_daemon(&self, tool: &str, event: &str, input: &[u8], off: bool) -> Option<HookReply> {
-        if off && tool == "claude-code" && event == "SessionStart" {
-            return self.off_at_the_start(input);
+        if off && event == "SessionStart" && tells_the_person(tool) {
+            return self.off_at_the_start(tool, input);
         }
         let before = is_before(event);
         if before && warden_core::lockdown::is_on(&self.data) {
@@ -450,15 +451,18 @@ impl Daemon {
     /// A session begins and nothing is going to be checked: the person should know now, not
     /// after AgentWarden runs again. Only said, never held up. None: this session (its text
     /// was only shortened) has heard it.
-    fn off_at_the_start(&self, input: &[u8]) -> Option<HookReply> {
+    fn off_at_the_start(&self, tool: &str, input: &[u8]) -> Option<HookReply> {
         let source = serde_json::from_slice::<Value>(input).ok().and_then(|v| v.get("source")?.as_str().map(str::to_string));
         if source.as_deref() == Some("compact") {
             return None;
         }
         let start = how_to_start();
+        // Without the daemon only Claude Code's steps are judged one by one.
+        let judged = tool == "claude-code";
         let said = if warden_core::lockdown::is_on(&self.data) {
-            format!("AgentWarden is not running, but Lockdown is on: everything except reading is refused. To end it, start AgentWarden and press \"End lockdown\". {start}")
-        } else if self.settings().is_some_and(|c| c.when_off == "block_risky") {
+            let refused = if judged { "everything except reading" } else { "every step" };
+            format!("AgentWarden is not running, but Lockdown is on: {refused} is refused. To end it, start AgentWarden and press \"End lockdown\". {start}")
+        } else if judged && self.settings().is_some_and(|c| c.when_off == "block_risky") {
             format!("AgentWarden is not running. Risky actions are blocked until you start it, and nothing is saved. {start}")
         } else {
             format!("AgentWarden is not running, so nothing is checked or saved. {start}")
@@ -720,6 +724,12 @@ fn does(q: &Question) -> String {
 /// With a full stop, unless it ends with a mark of its own (the folder `..`).
 fn ended(s: String) -> String {
     if s.ends_with(['.', '!', '?', '…']) { s } else { s + "." }
+}
+
+/// The tools that show the person a message as a session starts, all three in the same form (seen
+/// with the real programs). The others have none, or nobody has seen it.
+fn tells_the_person(tool: &str) -> bool {
+    matches!(tool, "claude-code" | "codex" | "gemini")
 }
 
 /// How a person starts AgentWarden on this system.
@@ -1215,24 +1225,37 @@ mod tests {
     fn a_session_that_starts_without_agentwarden_is_told_so() {
         let d = daemon("start");
         let start = |source: &str| json!({ "session_id": "s1", "cwd": std::env::temp_dir(), "source": source }).to_string().into_bytes();
-        let told = |source: &str| said(&d.without_daemon("claude-code", "SessionStart", &start(source), true).expect("told"));
+        let told_in = |tool: &str, source: &str| said(&d.without_daemon(tool, "SessionStart", &start(source), true).expect("told"));
+        let told = |source: &str| told_in("claude-code", source);
         let text = told("startup");
+        // Codex takes no field that it does not know.
         assert_eq!(text.as_object().unwrap().len(), 1, "one message to the person, nothing for the model: {text}");
         assert!(text["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running, so nothing is checked or saved. Start it"), "{text}");
         if cfg!(windows) {
             assert_eq!(text["systemMessage"], "AgentWarden is not running, so nothing is checked or saved. Start it: Start menu > AgentWarden.");
         }
         assert_eq!(told("resume"), text);
-        // The same session goes on after its text was shortened: it has heard it.
-        assert!(d.without_daemon("claude-code", "SessionStart", &start("compact"), true).is_none());
-        // It is running, only slow; or a tool whose format is not known here.
-        assert!(d.without_daemon("claude-code", "SessionStart", &start("startup"), false).is_none());
-        assert!(d.without_daemon("codex", "SessionStart", &start("startup"), true).is_none());
-        // What is true with the person's other choices.
+        for tool in ["claude-code", "codex", "gemini"] {
+            assert_eq!(told_in(tool, "startup"), text, "{tool}");
+            // The same session goes on after its text was shortened: it has heard it.
+            assert!(d.without_daemon(tool, "SessionStart", &start("compact"), true).is_none(), "{tool}");
+            // It is running, only slow.
+            assert!(d.without_daemon(tool, "SessionStart", &start("startup"), false).is_none(), "{tool}");
+        }
+        // Tools that would show it to nobody, or give it to the model.
+        for (tool, event) in [("copilot", "sessionStart"), ("antigravity", "SessionStart"), ("cursor", "sessionStart"), ("grok", "SessionStart")] {
+            assert!(d.without_daemon(tool, event, &start("startup"), true).is_none(), "{tool}");
+        }
+        // What is true with the person's other choices. Blocking what is risky works in Claude Code
+        // only, and in a lockdown the other tools may not even read.
         std::fs::write(d.data.join("guard.json"), r#"{ "when_off": "block_risky" }"#).unwrap();
         assert!(told("startup")["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running. Risky actions are blocked until you start it, and nothing is saved."));
+        assert_eq!([told_in("codex", "startup"), told_in("gemini", "startup")], [text.clone(), text.clone()]);
         std::fs::write(warden_core::lockdown::path(&d.data), r#"{"v":1,"on":true}"#).unwrap();
         assert!(told("startup")["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running, but Lockdown is on: everything except reading is refused."));
+        for tool in ["codex", "gemini"] {
+            assert!(told_in(tool, "startup")["systemMessage"].as_str().unwrap().starts_with("AgentWarden is not running, but Lockdown is on: every step is refused. To end it, start AgentWarden"), "{tool}");
+        }
         assert!(kept(&d).is_empty(), "a session that starts is no action that went unchecked");
         let _ = std::fs::remove_dir_all(&d.data);
     }

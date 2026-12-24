@@ -388,9 +388,14 @@ impl Watch {
             return;
         }
         let Some(sandbox) = ev.sandbox_id.as_deref().filter(|id| !crate::testlab::is_lab(id)) else { return };
+        // One record can stand for many refusals. If they went to different addresses, it names
+        // the last one, and the others are counted without a name.
+        let times = ev.details.get("repeated").and_then(Value::as_u64).unwrap_or(1).max(1);
+        let unnamed = if ev.details.get("other_addresses") == Some(&Value::Bool(true)) { times - 1 } else { 0 };
+        let why = || ev.details.get("reason").and_then(Value::as_str).unwrap_or("refused by the sandbox's network rules").to_string();
         let what = match (ev.action.as_str(), ev.result.as_str()) {
             ("network.connect" | "network.http", "ok") => What::Connected,
-            ("network.blocked", _) => What::Refused(ev.details.get("reason").and_then(Value::as_str).unwrap_or("refused by the sandbox's network rules").to_string()),
+            ("network.blocked", _) => What::Refused(why(), times - unnamed),
             _ => return,
         };
         let (host, port) = match &ev.network {
@@ -407,7 +412,11 @@ impl Watch {
         }
         // A name with unusual characters is counted without the name, so that nothing the
         // proxy carried or refused is missing from the sandbox's numbers.
-        g.book.note(AgentKind::Sandbox, sandbox, Sight { seen: Seen::Proxy, host: core::clean_host(&host), ip: None, port, program: None, flag: None, what }, &ev.ts);
+        let sight = |host, port, what| Sight { seen: Seen::Proxy, host, ip: None, port, program: None, flag: None, what };
+        g.book.note(AgentKind::Sandbox, sandbox, sight(core::clean_host(&host), port, what), &ev.ts);
+        if unnamed > 0 {
+            g.book.note(AgentKind::Sandbox, sandbox, sight(None, None, What::Refused(why(), unnamed)), &ev.ts);
+        }
         g.book.seq = ev.seq;
         g.dirty = true;
     }
@@ -886,6 +895,28 @@ mod tests {
         crate::testlab::mark_lab_for_test("sbnetlab01");
         watch.sandbox_event(&app.record(Draft::new("network", "network.connect", "proxy").sandbox("sbnetlab01").resource("example.com:443").network(net("example.com", 443))));
         assert_eq!(sandboxes(&watch), 2);
+        let _ = std::fs::remove_dir_all(&app.data);
+    }
+
+    /// Of refusals that come in a crowd the proxy records their number.
+    #[test]
+    fn a_record_that_stands_for_many_refusals_counts_as_many() {
+        let app = crate::api::test_app_for("netwatch-many");
+        let watch = Watch::load(&app);
+        for (host, details) in [
+            ("a.example", json!({ "reason": "x" })),
+            ("a.example", json!({ "reason": "x", "repeated": 40 })),
+            ("b.example", json!({ "reason": "x", "repeated": 100, "other_addresses": true })),
+        ] {
+            watch.sandbox_event(&app.record(Draft::new("network", "network.blocked", "proxy").sandbox("sbnet00001").resource(format!("{host}:443")).result("blocked").details(details)));
+        }
+        let v = watch.agents(&app);
+        let sb = agent(&v, "sandbox", "sbnet00001");
+        assert_eq!(sb["totals"]["refused"], 141);
+        // The record names only the last one of different addresses: that is no reason to say that
+        // all of them went there.
+        let of = |host: Value| sb["hosts"].as_array().unwrap().iter().find(|h| h["host"] == host).unwrap()["refused"].as_u64();
+        assert_eq!((of(json!("a.example")), of(json!("b.example")), of(Value::Null)), (Some(41), Some(1), Some(99)));
         let _ = std::fs::remove_dir_all(&app.data);
     }
 
