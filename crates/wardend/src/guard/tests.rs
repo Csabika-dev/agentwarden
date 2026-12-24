@@ -294,6 +294,45 @@ async fn a_question_says_how_long_a_yes_holds() {
     assert!(silent(&hook(&app, "PreToolUse", msg).await), "and so it is");
 }
 
+/// The plan's line comes once for each task, so it keeps the plan. But it must not promise that
+/// something is asked first while nothing is asked, or allowed while everything is refused.
+#[tokio::test]
+async fn the_plans_line_says_from_when_on_it_counts() {
+    let (app, proj) = setup("g-plan-line");
+    crate::taskplan::start(&app);
+    crate::lockdown::start(&app);
+    let says = |session: &'static str, prompt: &'static str| {
+        let sent = hook_call(&app, "UserPromptSubmit", json!({ "session_id": session, "cwd": proj, "prompt": prompt }));
+        async move {
+            let r = sent.await;
+            if silent(&r) { String::new() } else { printed(&r)["systemMessage"].as_str().unwrap().to_string() }
+        }
+    };
+    let pause = |tool: Value| {
+        let app = app.clone();
+        async move {
+            let (st, state) = call(&app, "POST", "/api/guard/pause", Some(json!({ "minutes": 15, "tool": tool }))).await;
+            assert_eq!(st, StatusCode::OK, "{state}");
+            let until = chrono::DateTime::parse_from_rfc3339(state["paused"]["until"].as_str().unwrap()).unwrap();
+            until.with_timezone(&chrono::Local).format("%H:%M").to_string()
+        }
+    };
+    let plain = says("s1", "Fix the login").await;
+    let plan = plain.strip_prefix("AgentWarden's plan for this task: ").unwrap_or_else(|| panic!("{plain}"));
+    assert!(plan.contains("Asked first: "), "{plan}");
+    pause(json!("codex")).await;
+    assert_eq!(says("s2", "Fix the login").await, plain, "another tool is paused, not this one");
+    for (session, tool) in [("s3", json!("claude-code")), ("s4", Value::Null)] {
+        let until = pause(tool).await;
+        assert_eq!(says(session, "Fix the login").await, format!("AgentWarden is paused until {until}. Until then it asks nothing and stops nothing. After that, for this task: {plan}"));
+    }
+    assert_eq!(says("s1", "go on").await, "", "the task is the same one, and its line was shown");
+    // Lockdown counts during a pause, too.
+    crate::lockdown::begin(&app, "dashboard");
+    assert_eq!(says("s5", "Fix the login").await, format!("Lockdown is on, so AgentWarden refuses everything except reading until you end it. After that, for this task: {plan}"));
+    crate::lockdown::end(&app, "dashboard");
+}
+
 const ENV_YES: &str = "If you say yes, reading this file is allowed for the rest of this session.";
 
 /// The AI knows the file after the first yes: asking about it again all morning helps nobody.
