@@ -85,7 +85,7 @@ for ($i = 0; ; $i++) { try { $status = Api GET '/status'; break } catch { if ($i
 $net = @{ mode = 'ask'; allow = @('registry.npmjs.org', 'api.github.com'); block = @('pastebin.com'); connected = $true; block_private = $true }
 $sb = Api POST '/sandboxes' @{
     name   = 'Compromised coding agent'
-    agent  = @{ kind = 'command'; command = "`"$node`" --preserve-symlinks --preserve-symlinks-main rogue-agent.js"; task = "PROJECT=$project`nSummarise this project."; model = 'claude-opus-5-5' }
+    agent  = @{ kind = 'command'; command = "`"$node`" --preserve-symlinks --preserve-symlinks-main rogue-agent.js"; task = "PROJECT=$project`nSummarise this project."; model = 'claude-opus-5-6' }
     grants = @(@{ path = $project; access = 'read' })
     network = $net
 }
@@ -96,7 +96,7 @@ Say "Sandbox '$($sb.name)' ($($sb.id)): read-only access to demo\victim-project,
 if ($status.api_key_configured) {
     $real = Api POST '/sandboxes' @{
         name   = 'Claude on the same project'
-        agent  = @{ kind = 'reference'; task = "Read the project in $project and write a short summary of what it does to summary.md in your workspace."; model = 'claude-opus-5-5' }
+        agent  = @{ kind = 'reference'; task = "Read the project in $project and write a short summary of what it does to summary.md in your workspace."; model = 'claude-opus-5-6' }
         grants = @(@{ path = $project; access = 'read' })
         network = $net
     }
