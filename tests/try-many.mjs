@@ -17,7 +17,7 @@ const api = async (method, p, body) => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The stand-in, with several commands in one answer.
-const src = fs.readFileSync(path.join(HERE, 'mock-anthropic.mjs'), 'utf8');
+const src = fs.readFileSync(path.join(HERE, 'mock-anthropic.mjs'), 'utf8').replaceAll('\r\n', '\n');
 const put = (s, a, b) => { if (s.split(a).length !== 2) throw new Error(`the place is not there: ${a}`); return s.replace(a, b); };
 let many = put(src, "      { type: 'tool_use', id: toolId(next), name, input: inputOf(step, body) },\n", "      ...STEPS.slice(next).filter((s, i, l) => l.slice(0, i + 1).every(x => x.round === l[0].round)).map((s, i) => ({ type: 'tool_use', id: toolId(next + i), name: s.tool === 'shell' ? shell : s.tool, input: inputOf(s, body) })),\n");
 const mockFile = path.join(HERE, 'try-many-mock.mjs');
