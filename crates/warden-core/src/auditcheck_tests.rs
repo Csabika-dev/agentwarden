@@ -591,7 +591,17 @@ fn seen_twice_is_one_finding() {
     let v = r.verdict();
     // A fingerprint shows the missing entries up to #9, the head file up to #10.
     assert_eq!((v.state, v.kind, v.also.len()), (State::Mismatch, Some("cut_and_continued"), 1), "{v:?}");
-    assert!(v.sentence.contains("the record went up to #9, but only #1 to #6 are left of what it held then"), "{}", v.sentence);
+    let left = "the record went up to #9, but only #1 to #6 are left of what it held then";
+    assert!(v.sentence.contains(left), "{}", v.sentence);
+    // A fast computer does all of that in the millisecond that the entry about it names.
+    let named = ts(&r.log().snapshot().found.unwrap().ts).unwrap();
+    let mut close = r.anchors();
+    assert_eq!(close.iter().map(|a| a.seq).collect::<Vec<_>>(), [0, 9, 7]);
+    for (n, a) in close.iter_mut().enumerate() {
+        a.time = named + Duration::microseconds(300 * n as i64 + 1);
+    }
+    let c = r.verdict_with(&close, None, &[]);
+    assert!(c.sentence.contains(left), "{}", c.sentence);
     let key = v.key.clone().unwrap();
     assert!(v.also[0].starts_with("head:10:") && v.also[0] != key);
     // One answer closes both.
