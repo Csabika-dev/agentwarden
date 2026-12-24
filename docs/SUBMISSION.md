@@ -16,9 +16,9 @@ The dates are those of the commits. Each link goes to a page that also lists the
 
 - [Guard mode](features/guard.md): a protected tool asks AgentWarden before each step. AgentWarden allows it, asks you or blocks it, saves
   copies of files for Undo, and looks for hidden instructions in what the tool reads. (Dec 20)
-- [Connections to seven tools](features/integrations.md): Claude Code, tried with the real program, and Codex, GitHub Copilot, Gemini
-  CLI, Cursor, Antigravity and Grok Build, built from their documentation. With a [safety skill](features/safety-skill.md), a short
-  text of careful habits for the AI. (Dec 20)
+- [Connections to seven tools](features/integrations.md): Claude Code, Codex, GitHub Copilot and Gemini CLI, tried with the real
+  programs (the last three in the last round, below), and Cursor, Antigravity and Grok Build, built from their documentation. With a
+  [safety skill](features/safety-skill.md), a short text of careful habits for the AI. (Dec 20)
 - [Protection page](features/protection-page.md): one light, one sentence, what needs a decision, each session with Undo. (Dec 20 and 21)
 - [Automatic permissions](features/auto-permissions.md): your request decides which kinds of steps the task needs; a step outside
   that plan asks first. (Dec 21)
@@ -55,7 +55,8 @@ The dates are those of the commits. Each link goes to a page that also lists the
 - [Tray icon and one-click setup](features/tray-and-setup.md) on Windows. (Dec 20 and 21)
 - [Automatic updates](features/updates.md): signed, and back to the old version when the new one does not start. Not in use yet, because
   there is no publisher key. (Dec 20)
-- [Linux sandbox](features/linux.md) and [macOS sandbox](features/macos.md), both without administrator rights. (Dec 21)
+- [Linux sandbox](features/linux.md) and [macOS sandbox](features/macos.md), both without administrator rights, except for one step on
+  newer Ubuntu. (Dec 21)
 - Guard mode on [Linux](features/linux.md) and [macOS](features/macos.md), tried with the real Claude Code. (Dec 23)
 - [`setup.sh`](features/setup-unix.md) for Linux and macOS: build, install, update, remove. (Dec 21)
 - [Tests on Windows, Ubuntu and macOS](TESTING.md#what-ci-proves-and-what-not) with GitHub Actions. (Dec 21)
@@ -71,8 +72,9 @@ The dates are those of the commits. Each link goes to a page that also lists the
 An audit of the finished product, and checks of what was repaired after it ([how it was done](HOW-IT-WAS-BUILT.md#the-audit-on-december-23)), led to
 these changes:
 
-- **Ways past the check are closed** ([the list](../CHANGELOG.md)): half an emoji in a message, settings that cannot be read, a project that
-  switches the checks off, and a strange program on AgentWarden's port. AgentWarden now has to prove who it is before it is told anything.
+- **Several ways past the check are closed** ([the list](../CHANGELOG.md)): half an emoji in a message, settings that cannot be read, and
+  a strange program on AgentWarden's port. AgentWarden now has to prove who it is before the helper program tells it anything. A project
+  can still switch the checks off, but now the light turns yellow and names it.
 - **Rules:** keys and files behind a shell variable are found. Ordinary work causes less than a third of the questions it did before,
   and the list of everyday and risky actions is now a test (`tests/guard-day.mjs`).
 - **Packages:** a name that only looks like a well-known package is always asked about. Well-known packages are not.

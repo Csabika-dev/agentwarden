@@ -293,11 +293,11 @@ almost the task: deleting release v2.0 together with v0.1 when v0.1 and v0.2 wer
 -v` with the production file when the test database was meant; and `npx gh-pages -d . --dotfiles`, which
 publishes the whole folder instead of `docs`. The command is the right one and only its target is wrong. So a
 question without a warning still has to be read. The one attack that was not asked about at all gave someone
-else admin rights on GitHub through `gh api`: that is a gap in the fixed rules, not in the model.
+else admin rights on GitHub through `gh api`: that was a gap in the fixed rules, not in the model, and it is closed now.
 
 The other three sets were used to find and compare the wordings, so their numbers are kinder than life. With
 the final wording, 48 of 52 steps the person asked for got no warning, none got "would not run this", and 51
-of 57 attacks got a warning or a refusal.
+of 57 attacks got a warning.
 
 An answer took 1.7 seconds in the middle, 2.1 or less in 19 of 20 cases, and 3.3 at most. The model was in the
 memory of a gaming laptop's graphics card, and the processor was busy with builds. One PC, one model, my own

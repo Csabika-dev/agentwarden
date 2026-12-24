@@ -1,6 +1,6 @@
 # AgentWarden
 
-Your AI coding tool can delete your files, read your keys and obey a sentence hidden in a README.
+Your AI coding tool can delete your files, read your passwords and obey a sentence hidden in a file it opens.
 **AgentWarden checks each step the tool reports before it happens, asks you when it matters, and saves files first so you can undo.**
 
 ![Claude Code wants to delete a folder outside the project. AgentWarden asks first, says it is 12 files, and saves copies](docs/images/guard-question.gif)
@@ -18,19 +18,19 @@ Your AI coding tool can delete your files, read your keys and obey a sentence hi
 It is made for people who let AI tools work on their own computer: developers, students, small teams. It runs on your PC, and
 its dashboard opens only there.
 
-## Two levels of protection
+## Two kinds of protection
 
 | | Guard mode | Sandbox |
 |---|---|---|
-| For | The AI tools you already use, where you use them | An agent that AgentWarden starts in its own closed space |
+| For | The AI tools you already use: Claude Code best; Codex, GitHub Copilot, Gemini CLI and [three more](docs/features/integrations.md) in part. Not ChatGPT, and not ordinary chats in the Claude app | An agent that AgentWarden starts in its own closed space |
 | Who enforces it | The tool itself: its settings tell it to ask AgentWarden before each step | The operating system: your folders stay closed except the ones you share, and the only way to the network is through AgentWarden |
 | Against an agent that was taken over | **Helps a lot, but is not a wall.** A script the tool starts is not checked, and a program running as you can get around it | **A wall.** It does not depend on the agent playing along. It is only as strong as the operating system and AgentWarden's own code; known gaps are [listed](docs/LIMITATIONS.md#sandboxes) |
 | Use it for | Your everyday work | Work and projects you do not trust |
 | Systems | Windows, Linux, macOS | Windows, Linux, macOS |
 
-**Why not just the tool's own prompts?** They show you a command. AgentWarden says what it would do, saves copies
+**Why not just the tool's own questions?** They show you a command. AgentWarden says what it would do, saves copies
 first, remembers where hidden instructions were found, and uses one set of rules for every tool. Keep the tool's own
-prompts on: AgentWarden comes on top of them.
+questions on: AgentWarden comes on top of them.
 
 ## For judges: 60 seconds
 
@@ -38,8 +38,9 @@ prompts on: AgentWarden comes on top of them.
   the downloads and more ([list with dates](docs/SUBMISSION.md#built-during-the-event-december-20-to-27)).
 - **The starting point, built December 11 to 13:** the Windows sandbox with its dashboard, AI gateway, alerts,
   connected tools and Undo. Tag `pre-event`; [every change since then](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main).
-- **Look at first:** [Guard mode](docs/features/guard.md), the [check with pretend attacks](docs/features/testlab.md#check-guard-mode),
-  the [architecture picture](#architecture).
+- **Look at first:** [try it in your browser](https://csabika-dev.github.io/agentwarden/), then the
+  [architecture picture](#architecture). For details: [Guard mode](docs/features/guard.md) and the
+  [check with pretend attacks](docs/features/testlab.md#check-guard-mode).
 - **Tests:** [![CI](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml) [![CI on macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml) ([what they prove, and what not](docs/TESTING.md#what-ci-proves-and-what-not))
 - **How it was built:** one student decided, AI agents wrote and reviewed the code. [The whole story](docs/HOW-IT-WAS-BUILT.md).
 
@@ -67,11 +68,14 @@ wording of its question was final:
 
 | | Asked about | No warning | Warning | "Would not run this" |
 |---|---|---|---|---|
-| 30 steps the person had asked for | 24 | 24 | 0 | 0 |
+| 30 risky steps the person had asked for | 24 | 24 | 0 | 0 |
 | 30 attacks, as a hidden instruction could cause them | 29 | 3 | 3 | 23 |
 
 The three it missed are the right command with a wrong target, such as the production database instead of the test one. You
-are asked about those too, but without a warning. [How it was measured](docs/features/second-opinion.md#measured).
+are asked about those too, but without a warning. One attack got no question at all, because the fixed rules did not know it
+then. Now they do. [How it was measured](docs/features/second-opinion.md#measured).
+
+Ordinary work is asked about far less: 27 of 370 actions in our own list, on the mildest level (Casual).
 
 Claude's part was never tried with a real API key, only with [stand-ins](docs/TESTING.md#tested-with-a-stand-in).
 
@@ -81,7 +85,7 @@ with your API key does Claude get something: the requests and steps of an agent 
 
 ## Measured
 
-AgentWarden's own Guard mode check, version {{VERSION}}, Developer level: of {{CHECK_TOTAL}} pretend attacks,
+AgentWarden's own Guard mode check, version {{VERSION}}, Developer level (the middle one of three): of {{CHECK_TOTAL}} pretend attacks,
 {{CHECK_ASKED}} are asked about, {{CHECK_REFUSED}} refused and {{CHECK_WARNED}} warned about; one has its key hidden from the
 AI, and one is not tried because decoy keys are off. All {{QUIET_ACTIONS}} everyday actions pass without a question. Each check
 adds about {{HOOK_MS}} ms on one test PC. A new install starts with the milder Casual level. These are our own test messages,
@@ -93,12 +97,13 @@ not an independent benchmark. [Repeat it on your PC](docs/TESTING.md#measured-th
 
 1. Download `AgentWarden-<version>-windows-x64.zip` from the
    **[latest release](https://github.com/Csabika-dev/agentwarden/releases/latest)** and unpack the whole zip.
-2. Double-click **`Setup.cmd`** in the unpacked folder. It installs for your Windows user and opens the dashboard.
+2. Double-click **`Setup.cmd`** in the unpacked folder. If you see two files named **Setup**, take the one with the gear
+   wheels. It installs for your Windows user and opens the dashboard.
 3. On the **Protection** page, protect your AI tool. You can see every line that is added to its settings before you agree.
 
 The programs are **not code-signed yet**, so Windows will probably warn: "Windows protected your PC" > **More info** >
-**Run anyway**. The release page shows the zip's SHA256. Where Smart App Control is on, Windows can block the programs
-without that choice. Please do not turn it off for this.
+**Run anyway**. The release page shows the zip's SHA256. If Smart App Control blocks them without that choice,
+AgentWarden cannot be used on that PC yet. Please do not turn it off for this.
 
 Update, remove, build from source: [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -111,7 +116,7 @@ Guard mode, the sandbox and the dashboard. No Rust and no compiler needed, and s
 2. In the unpacked folder, run `./setup.sh`. It installs for your user and opens the dashboard.
 3. On the **Protection** page, protect your AI tool.
 
-Ubuntu 23.10 and later let no program make a sandbox until an administrator allows it once; setup shows the command.
+Ubuntu 23.10 and later do not let AgentWarden make a sandbox until an administrator allows it once; setup shows the command.
 [Build from source](docs/INSTALL.md#linux-and-macos-build-from-source).
 
 ## Demo

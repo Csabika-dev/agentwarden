@@ -49,7 +49,8 @@ played a newcomer and one a hackathon judge. They wrote down 101 findings; some 
 
 - The attacker found that `K=~/.ssh/id_rsa; cat $K` could read a private key, even at the strictest level. The plain form was blocked.
 - The newcomer found that AgentWarden does not start again after a restart of the PC, and that nothing says so.
-- The one who counted sent 340 ordinary actions: 87 caused a question. Of 199 risky ones, 62 passed without a word.
+- The one who counted sent 340 ordinary actions: 87 caused a question. Of 199 risky ones, 62 passed without a word. (The list has grown
+  since then: 370 ordinary ones, and 228 that the documents promise to notice.)
 - The one who broke things found that with a very large activity record, an open dashboard held up the checks so long that actions went
   through unchecked.
 - The judge found that the project text described the work from before the event first, and that the README had about 5,800 words.

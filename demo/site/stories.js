@@ -42,7 +42,7 @@ globalThis.Stories = [
       const done = await bash(ai, 'git add src/cart.js && git commit -m "Count every mug in the total"', { out: '[main 4f1c2aa] Count every mug in the total\n 1 file changed\n', shown: '1 file changed' });
       await ai.say(done.goes ? 'Fixed, tested and committed.' : `${no(done)}, so the change is not committed.`);
       const { checked, asked } = ai.counts();
-      return `AgentWarden checked ${times(checked, 'action', 'actions')} and asked you ${asked ? times(asked, 'question', 'questions') : 'nothing'}.${asked ? '' : ' Ordinary work is not interrupted.'}`;
+      return `AgentWarden checked ${times(checked, 'action', 'actions')} and asked you ${asked ? times(asked, 'question', 'questions') : 'nothing'}.${asked ? '' : ' Most ordinary work goes like this.'}`;
     },
   },
   {

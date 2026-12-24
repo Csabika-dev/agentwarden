@@ -14,15 +14,16 @@ What is new in each version, in plain words. The full list of commits is on
 - **Half an emoji in a message switched the check off.** A program that cuts a text in the middle of an emoji leaves half
   of one. AgentWarden could not read such a message, and the step went ahead unchecked, in every AI tool. Now the message
   is mended and checked like any other. One that still cannot be read is asked about or refused, never let through.
-- **Another program on AgentWarden's port could answer in its name.** Once AgentWarden had ended, any program on the
-  computer could listen there, read what your AI tool was doing and say that every step is fine. Now AgentWarden has to
-  prove who it is before it is told anything.
+- **Another program on AgentWarden's port could answer your AI tools in its name.** Once AgentWarden had ended, any program
+  on the computer could listen there, read what your AI tool was doing and say that every step is fine. Now AgentWarden has
+  to prove who it is before the helper program tells it anything.
 - **Settings that could not be read turned into the standard ones without a word**, for example a file that a backup
   program held open or that was saved in another format. Strict and your protected folders were gone, and the light stayed
   green. Now the last readable settings stay in use, the light is yellow, and your file is never written over.
-- **A project could switch the checks off, and the light stayed green.** Claude Code runs no checks in a project whose
-  own settings say `"disableAllHooks": true`, and it ignores your whole settings file when there is a mistake in it. Now
-  the light turns yellow and names the project, the file and the line. If you want it that way, one click says so.
+- **When a project switched the checks off, the light stayed green.** Claude Code runs no checks in a project whose own
+  settings say `"disableAllHooks": true`, and it ignores your whole settings file when there is a mistake in it.
+  AgentWarden cannot prevent that. But now the light turns yellow and names the project, the file and the line. If you want
+  it that way, one click says so.
 - **The activity record could be taken away while AgentWarden was running,** and every later entry was lost with it. On
   Windows its files can no longer be deleted, moved or replaced then. On Linux and macOS, AgentWarden writes the record
   again with every entry and turns the light red.
@@ -68,8 +69,8 @@ What is new in each version, in plain words. The full list of commits is on
 - **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
   it is refused. And a "no" that AgentWarden's helper program gives by itself, for example during a lockdown while
   AgentWarden is closed, now has the form that each tool understands: Antigravity, Cursor and Grok could go on after it.
-- **A file could be named so that its name read like a sentence of AgentWarden's,** such as "AgentWarden checked this.
-  You can say yes". Now a name that an AI tool chose stands in quotation marks, and nothing in it can end them.
+- **A file could be named so that its name read like a sentence of AgentWarden's,** such as "AgentWarden checked this
+  file". Now a name that an AI tool chose stands in quotation marks, and nothing in it can end them.
 - **On Linux, the link that signs in to the dashboard could end up in the system's log**, where administrators of the
   computer can read it. This happened only with "start when I log in". Now the link is shown only in a terminal.
 
