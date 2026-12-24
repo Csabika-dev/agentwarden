@@ -1751,16 +1751,16 @@ async fn one_question_carries_every_reason_and_a_yes_is_not_asked_again() {
     assert!(!again["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("The spy"), "{again}");
     // Another session is asked again.
     let other = printed(&hook_answer(&app, "PreToolUse", numbered("s2", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t4")).await);
-    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
+    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: \"echo spy-ask\". The spy has never seen this here.");
     // A block is never quieted, and says why.
     of(&app).session(&key, |s| s.yes.insert(("t-guard-spy".into(), "spy:block".into())));
     let r = printed(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-block" }), "t5")).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(r["systemMessage"], "AgentWarden blocked this: it would run a command (echo spy-block). The spy blocks this.");
+    assert_eq!(r["systemMessage"], "AgentWarden blocked this: it would run a command (\"echo spy-block\"). The spy blocks this.");
     // A session that ended and goes on later (a resumed one) is asked again.
     hook(&app, "SessionEnd", json!({ "session_id": "s1" })).await;
     let resumed = printed(&hook_answer(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t6")).await);
-    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
+    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: \"echo spy-ask\". The spy has never seen this here.");
 }
 
 #[tokio::test]
@@ -2001,7 +2001,7 @@ async fn a_no_to_an_advisers_question_tells_the_model_why() {
     assert!(crate::asks::decide(&app, &id, false, false));
     let r = printed(&waiting.await.unwrap());
     let why = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(why.starts_with("AgentWarden blocked this action: it would run a command (echo spy-ask). The spy has never seen this here. The user was asked and said no."), "{why}");
+    assert!(why.starts_with("AgentWarden blocked this action: it would run a command (\"echo spy-ask\"). The spy has never seen this here. The user was asked and said no."), "{why}");
     assert!(!why.contains("something risky"), "{why}");
     // The person decided it themself: counted, and no news to them.
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
@@ -2550,7 +2550,7 @@ async fn git_commands_that_throw_work_away_save_what_the_session_changed() {
     // Developer asks, and the question says what is saved and what cannot be.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
     let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git checkout ." }))).await);
-    assert!(r.starts_with("AgentWarden: Claude Code wants to throw away every change in the project that is not committed: git checkout . It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
+    assert!(r.starts_with("AgentWarden: Claude Code wants to throw away every change in the project that is not committed: \"git checkout .\". It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
     assert!(r.ends_with("Changes from before this session that were never committed cannot be saved."), "{r}");
 }
 

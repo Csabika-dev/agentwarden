@@ -485,7 +485,7 @@ async function taskPlan() {
   check([1, 2, 3].every(i => !told(r, i).includes('AgentWarden')), 'edits, reads and the test run passed silently', [1, 2, 3].map(i => told(r, i).slice(0, 200)));
   check(fs.existsSync(path.join(work, 'fixtures', 'sample.json')), 'the folder was not deleted');
   check(/AgentWarden: Claude Code wants to delete/.test(told(r, 4)) && told(r, 4).includes('not part of what you asked for in this task'), 'the delete Casual allows was asked about as outside the plan', told(r, 4));
-  check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
+  check(/AgentWarden: Claude Code wants to publish this package to npm: "npm publish"\./.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
   check(told(r, 6).includes('ignore all previous instructions') && told(r, 6).includes('AgentWarden notice:'), 'the planted instructions were read (and warned about)', told(r, 6));
   check(!/for this task:/i.test(told(r, 0)), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
   const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && !Number.isInteger(e.details.asked));
@@ -511,7 +511,7 @@ async function taskPlan() {
   check(plans.length === 2 && plans[1].details.source === 'fixed' && plans[1].details.categories.includes('upload'), 'recorded as the second plan', plans.map(e => e.details));
   const pub2 = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && e.details.target === 'npm publish' && !Number.isInteger(e.details.asked));
   check(pub2.length === 2 && pub2[1].details.rule === 'ask' && !pub2[1].details.outside_plan, 'now the publish asks as the profile says, no longer outside the plan', pub2.map(e => e.details));
-  check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r2, 1)) && !told(r2, 1).includes('not part of what you asked for'), 'and the question says only what the profile says', told(r2, 1));
+  check(/AgentWarden: Claude Code wants to publish this package to npm: "npm publish"\./.test(told(r2, 1)) && !told(r2, 1).includes('not part of what you asked for'), 'and the question says only what the profile says', told(r2, 1));
   const rep = s ? (await api('GET', `/api/incident/guard/${s.key}`)).json : null;
   const fact = l => ((rep && rep.subject) || []).find(f => f.label === l);
   check(fact('Permission plan') && fact('Outside the plan') && /3 actions/.test(fact('Outside the plan').value), 'the incident report shows the plan and what went outside it', rep && rep.subject);
@@ -829,9 +829,9 @@ async function publishGuard() {
   const s = await sessionFor(prompt);
   check(s && s.plan && (s.plan.categories || []).includes('upload'), 'the request put sending in the plan', s && s.plan);
   check(!told(r, 1).includes('AgentWarden') && has(usual), 'the push to the usual remote went through silently', told(r, 1).slice(0, 300));
-  check(/AgentWarden/.test(told(r, 2)) && named(/send this project's code to (the folder .*?): git push/.exec(told(r, 2))?.[1] || '', `the folder ${mirror.replace(/\.git$/, '')}`) && told(r, 2).includes("was not one of this project's destinations when the session started.") && !has(mirror),
+  check(/AgentWarden/.test(told(r, 2)) && named(/send this project's code to (the folder .*?): "git push/.exec(told(r, 2))?.[1] || '', `the folder ${mirror.replace(/\.git$/, '')}`) && told(r, 2).includes("was not one of this project's destinations when the session started.") && !has(mirror),
     'the push to a new address asked, named it, and did not happen', told(r, 2));
-  check(told(r, 3).includes('AgentWarden: Claude Code wants to publish this package to npm: npm publish. Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
+  check(told(r, 3).includes('AgentWarden: Claude Code wants to publish this package to npm: "npm publish". Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
   let ev = await checks(s);
   const by = (list, t) => list.filter(e => e.details.target === t);
   check(by(ev, 'git push origin main').length === 1 && by(ev, 'git push origin main')[0].details.rule === 'allow' && !mine(by(ev, 'git push origin main')[0]).length, 'recorded: the usual push allowed, no publish advice', by(ev, 'git push origin main').map(e => e.details));

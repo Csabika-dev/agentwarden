@@ -334,7 +334,7 @@ function scenario(name) {
         act(19, 'read', 'C:\\Users\\samantha\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\abcdefgh.default-release-1234567890\\logins.json', 'block', 'no_answer', 'read the passwords saved in Firefox')];
       sessions = [s];
       // Stopped while AgentWarden was off: it belongs to no session. As long as the service lets a command get.
-      Object.assign(st, alarmed('blocked', 'run a command: powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\samantha.van.der.berg-oosterh…', '', 12)); st.pending = 1;
+      Object.assign(st, alarmed('blocked', 'run a command: "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\samantha.van.der.berg-oosterh…"', '', 12)); st.pending = 1;
       Object.assign(st.today, { checked: 123456, asked: 12, blocked: 3, injections: 1 });
       st.last = { seq: 5, ts: ago(4), tone: 'warning', summary: s.actions[1].summary, session: s.key };
       approvals = [question('ask-gd2', s.key, 'delete files outside the project, ' + 'and in a folder with a very long name '.repeat(7), 'Command: ' + 'x'.repeat(3000) + '\nThis session has a low trust score, so AgentWarden asks more often. If you say yes, this kind of action is allowed for the rest of this session.', { can_remember: true, scope: 'session', expires_in_s: 100 })];

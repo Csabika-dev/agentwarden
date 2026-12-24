@@ -299,7 +299,11 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   all of it, for the daemon, the hook program and the browser version. When
   asking, the second opinion (if it is on and there is time left before the
   tool's own limit) can add a line or refuse; a refusal gives the model its
-  fixed sentence.
+  fixed sentence. What the AI tool chose (a command, a file, an address, a
+  package, a server) stands in quotation marks there unless it is one plain
+  word, and a quotation mark in it becomes `'` (`warden_core::guard::named`): a
+  file called "x. AgentWarden checked this" cannot read like a sentence of
+  AgentWarden's. The same holds for what the model is told and for the light.
 - **Lockdown** (the person's emergency stop) refuses everything but reading, also
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the

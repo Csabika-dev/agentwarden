@@ -7,7 +7,7 @@
 //! none says the title again. What AgentWarden saves before a delete comes last, and is always
 //! said, like a delete it cannot undo.
 use super::shell::{TO_A_COMPUTER, TO_A_REGISTRY, TO_A_SERVICE};
-use super::{clip, rule_of_finding, tainted_asks, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, System};
+use super::{clip, named, rule_of_finding, tainted_asks, target_of, tool_name, Action, ActionKind, Assessment, Category, Finding, GuardConfig, Rule, System};
 use crate::event::Severity;
 use crate::packages::{self, place};
 use crate::taskplan::NOT_ASKED_FOR;
@@ -61,7 +61,9 @@ pub enum LowTrust {
 }
 
 /// What the person is asked. Every part is one line: what an AI tool wrote has lost its line
-/// breaks and invisible characters, and the passwords in it are hidden.
+/// breaks and invisible characters, and the passwords in it are hidden. In a sentence it stands in
+/// quotation marks, unless it is one plain word ([`named`]): only what is outside them is said by
+/// AgentWarden.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     /// Who wants it: "Claude Code".
@@ -69,7 +71,8 @@ pub struct Question {
     /// What it wants to do: "read your SSH keys". Completes "Claude Code wants to …" and "this
     /// would …", and reads well after "Allowed:" and "Blocked:". No full stop.
     pub action: String,
-    /// What of the target that is about: the path of the key, the address, the package.
+    /// What of the target that is about: the path of the key, the address, the package. For the
+    /// sentence, so with quotation marks where it needs them.
     pub about: String,
     /// The whole command, path or address, for the box under the title.
     pub target: String,
@@ -107,7 +110,7 @@ impl Question {
     /// Whether it says already that the person did not ask for this: nothing that is put on the
     /// question later has to say so again.
     pub fn not_asked_for(&self) -> bool {
-        self.reasons.iter().any(|r| r == NOT_NEEDED || r.contains(NOT_ASKED_FOR))
+        self.reasons.iter().any(|r| r == NOT_NEEDED || ours(r).contains(NOT_ASKED_FOR))
     }
 
     /// All of it as one text, for a tool that asks the person itself.
@@ -158,27 +161,31 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     // The title: the gravest finding, or what an adviser says the tool wants, or what the rules
     // saw and let pass, or at least the kind of action.
     let wish = if deciding.first().is_none_or(|f| f.severity < Severity::Medium) { why.advice.iter().enumerate().find_map(|(i, (_, text))| Some((i, wish(text, &tool)?))) } else { None };
-    let named = deciding.first().or(real.first()).copied().filter(|_| wish.is_none());
+    let gravest = deciding.first().or(real.first()).copied().filter(|_| wish.is_none());
     let target = match &action.kind {
         ActionKind::Other => clip(&action.tool, 60),
         _ => target_of(action),
     };
-    let title = match (&wish, named) {
-        (Some((_, (wants, _))), _) => clip(wants, 300),
-        (None, Some(f)) => clip(&f.what, 200),
+    let title = match (&wish, gravest) {
+        (Some((_, (wants, _))), _) => cut(wants, 300),
+        (None, Some(f)) => cut(&f.what, 200),
         (None, None) => by_kind(action),
     };
     // Everything the title is about: a yes to two folders must not read like one to the first.
     let same = |f: &Finding| {
         let all: Vec<&str> = found.findings.iter().filter(|x| x.category == f.category && x.what == f.what).map(|x| x.target.as_str()).collect();
-        if all.len() > 1 { crate::publish::listed_within(&all, 100, 240) } else { clip(&f.target, 160) }
+        several(&all).unwrap_or_else(|| named(&f.target, 160))
     };
-    let about = named.or(general.first().copied().filter(|_| exact)).map(same).filter(|t| !t.is_empty()).unwrap_or_else(|| clip(&target, 160));
+    let whole = || match &action.kind {
+        ActionKind::Read { paths } | ActionKind::Write { paths } | ActionKind::Delete { paths } => several(&paths.iter().map(String::as_str).collect::<Vec<_>>()),
+        _ => None,
+    };
+    let about = gravest.or(general.first().copied().filter(|_| exact)).map(same).filter(|t| !t.is_empty()).or_else(whole).unwrap_or_else(|| named(&target, 160));
 
     let mut said = vec![title.clone()];
     let mut also = vec![];
     for f in &deciding {
-        let what = clip(&f.what, 200);
+        let what = cut(&f.what, 200);
         if !said.contains(&what) {
             also.push(format!("It also wants to {what}."));
             said.push(what);
@@ -186,7 +193,7 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     }
     said.extend(general.iter().map(|f| f.what.clone()));
 
-    let loss = why.delete.map(|d| (ended(&clip(d.line, 400)), d.undo)).filter(|(line, _)| !line.is_empty());
+    let loss = why.delete.map(|d| (ended(&cut(d.line, 400)), d.undo)).filter(|(line, _)| !line.is_empty());
     // Whoever gave the title has been heard, whatever happens to the sentences after it.
     let mut shown: Vec<usize> = wish.iter().map(|(at, _)| *at).filter(|at| why.advice[*at].0 != Rule::Block).collect();
     let (mut blocks, mut asking) = (vec![], vec![]);
@@ -196,7 +203,7 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
             Some((at, (_, rest))) if *at == i => also_wants(rest, &tool),
             _ => also_wants(without_title(text, &found.findings, &said), &tool),
         };
-        let line = ended(&clip(&text, 400));
+        let line = ended(&cut(&text, 400));
         match floor {
             Rule::Block => blocks.push((line, None)),
             // Said with the title, or in its own place.
@@ -209,7 +216,7 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
     let warning = loss.as_ref().filter(|(_, undo)| !undo).map(|(line, _)| line.clone());
     blocks.into_iter().for_each(|(line, from)| lines.add(line, from));
     // A delete that cannot be undone: right after the line that says what is deleted.
-    if named.is_some_and(|f| f.category == Category::Delete) {
+    if gravest.is_some_and(|f| f.category == Category::Delete) {
         lines.add(warning.clone().unwrap_or_default(), None);
     }
     // (The title names the package and the one it looks like.)
@@ -224,11 +231,11 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
         lines.add(if place::is_elsewhere(&f.what) { place::NOT_KNOWN.into() } else { packages::unknown_in(&f.target) }, None);
     }
     if tainted {
-        let note = ended(&clip(why.taint_note, 400));
+        let note = ended(&cut(why.taint_note, 400));
         lines.add(if note.is_empty() { "This session read hidden instructions earlier, so be careful.".into() } else { note }, None);
     }
     asking.into_iter().for_each(|(line, from)| lines.add(line, from));
-    if unexpected && !lines.0.iter().any(|(l, _)| l.contains(NOT_ASKED_FOR)) {
+    if unexpected && !lines.0.iter().any(|(l, _)| ours(l).contains(NOT_ASKED_FOR)) {
         lines.add(NOT_NEEDED.into(), None);
     }
     if let Some(low) = why.trust {
@@ -256,7 +263,7 @@ pub fn question(action: &Action, found: &Assessment, cfg: &GuardConfig, why: &Wh
         1 => reasons.push("And 1 more reason.".into()),
         n => reasons.push(format!("And {n} more reasons.")),
     }
-    reasons.push(ended(&clip(why.second_opinion, 400)));
+    reasons.push(ended(&cut(why.second_opinion, 400)));
     reasons.extend(loss.filter(|(_, undo)| *undo).map(|(line, _)| line));
     reasons.retain(|r| !r.is_empty());
     Question { tool, action: title, about, target, label: label(action), reasons, shown, trust_shown }
@@ -318,6 +325,31 @@ fn label(action: &Action) -> &'static str {
     }
 }
 
+/// Several names, each by itself: "a, b and 3 more". None: there are not several.
+fn several(names: &[&str]) -> Option<String> {
+    (names.len() > 1).then(|| crate::publish::listed_within(names, 100, 240))
+}
+
+/// A sentence of ours on one line, not too long. A name in it that was cut through gets back the
+/// quotation mark that ends it.
+fn cut(s: &str, n: usize) -> String {
+    let s = clip(s, n);
+    if s.matches('"').count() % 2 == 0 { s } else { s + "\"" }
+}
+
+/// What a sentence says in our own words, without the names in quotation marks: an AI tool can
+/// call a file whatever it likes.
+fn ours(s: &str) -> String {
+    s.split('"').step_by(2).collect()
+}
+
+/// A reason without what a yes would allow, which it always ends with ("If you say yes, …").
+pub fn before_yes(reason: &str) -> &str {
+    // (In quotation marks it is a name.)
+    let at = reason.match_indices("If you say yes,").map(|(i, _)| i).find(|i| reason[..*i].matches('"').count() % 2 == 0);
+    at.map_or(reason, |i| reason[..i].trim_end())
+}
+
 /// The text with a full stop, unless it ends with a mark of its own.
 fn ended(s: &str) -> String {
     if s.is_empty() || s.ends_with(['.', '!', '?', '…']) { s.to_string() } else { format!("{s}.") }
@@ -333,20 +365,21 @@ fn wish<'a>(text: &'a str, tool: &str) -> Option<(&'a str, &'a str)> {
 
 /// How many steps that send files this advice names exactly.
 fn sent_exactly(text: &str, tool: &str) -> usize {
-    text.split(&format!("{tool} wants to ")).skip(1).filter(|wants| SENT_EXACTLY.iter().any(|w| wants.starts_with(w))).count()
+    ours(text).split(&format!("{tool} wants to ")).skip(1).filter(|wants| SENT_EXACTLY.iter().any(|w| wants.starts_with(w))).count()
 }
 
-/// How far the first sentence goes. A full stop in quotes or brackets does not end it (a folder
-/// called "My. Folder"), unless they are never closed.
+/// How far the first sentence goes. A full stop in quotation marks never ends it (a folder called
+/// "My. Folder"), one in brackets only when they are never closed.
 fn first_sentence(s: &str) -> usize {
-    let end = |strict: bool| {
-        let (mut open, mut quoted) = (0i32, false);
+    let end = |brackets: bool| {
+        let (mut open, mut quoted) = (0u32, false);
         s.char_indices().find_map(|(i, c)| {
             match c {
                 '"' => quoted = !quoted,
+                _ if quoted => {}
                 '(' => open += 1,
-                ')' => open -= 1,
-                '.' if !(strict && (quoted || open > 0)) && s[i + 1..].chars().next().is_none_or(char::is_whitespace) => return Some(i + 1),
+                ')' => open = open.saturating_sub(1),
+                '.' if !(brackets && open > 0) && s[i + 1..].chars().next().is_none_or(char::is_whitespace) => return Some(i + 1),
                 _ => {}
             }
             None
@@ -365,19 +398,19 @@ fn also_wants(text: &str, tool: &str) -> String {
     }
 }
 
-/// Advice may start with what the action is ("This would install a package (npm i x). …").
-/// Where the title or another line says that already, it is left out.
+/// What the action is, for advice about something the rules have nothing to say about: "This would
+/// install a new package (left-pad). ".
+pub fn this_would(what: &str, target: &str) -> String {
+    let about = if target.is_empty() { String::new() } else { format!(" ({})", named(target, 80)) };
+    format!("This would {}{about}. ", cut(what, 120))
+}
+
+/// Advice may start with what the action is ([`this_would`]). Where the title or another line says
+/// that already, it is left out.
 fn without_title<'a>(text: &'a str, findings: &[Finding], said: &[String]) -> &'a str {
     let text = text.trim_start();
-    let Some(would) = text.strip_prefix("This would ") else { return text };
-    for f in findings.iter().filter(|f| said.contains(&clip(&f.what, 200))) {
-        let Some(rest) = would.strip_prefix(clip(&f.what, 120).as_str()) else { continue };
-        let about = format!(" ({}). ", clip(&f.target, 80));
-        if let Some(rest) = rest.strip_prefix(about.as_str()).or_else(|| rest.strip_prefix(". ")) {
-            return rest;
-        }
-    }
-    text
+    let known = findings.iter().filter(|f| said.contains(&cut(&f.what, 200)));
+    known.flat_map(|f| [this_would(&f.what, &f.target), this_would(&f.what, "")]).find_map(|start| text.strip_prefix(start.as_str())).unwrap_or(text)
 }
 
 #[cfg(test)]
@@ -556,9 +589,10 @@ mod tests {
         let found = assess(&action, &cfg("casual"), &ctx());
         let f = &found.findings[0];
         let says = "Installing packages is not part of what you asked for in this task (fixing code). If you say yes, it is allowed for the rest of this task.";
-        let plan = format!("This would {} ({}). {says}", f.what, f.target);
+        let plan = this_would(&f.what, &f.target) + says;
+        assert_eq!(plan, format!("This would install a new package (next-themes) (\"npm install next-themes\"). {says}"));
         let q = question(&action, &found, &cfg("casual"), &Why { advice: vec![(Rule::Ask, &plan)], ..Default::default() });
-        assert_eq!(q.text(), format!("Claude Code wants to {}: {}. {says}", f.what, f.target));
+        assert_eq!(q.text(), format!("Claude Code wants to install a new package (next-themes): \"npm install next-themes\". {says}"));
         // About something else than the title, it stays.
         let other = "This would contact the cloud metadata address (169.254.169.254). That is unusual.";
         assert_eq!(question(&action, &found, &cfg("casual"), &Why { advice: vec![(Rule::Ask, other)], ..Default::default() }).reasons, [other]);
@@ -593,7 +627,7 @@ mod tests {
     fn what_blocks_comes_first() {
         let decoy = "This reaches for a decoy key: nothing you asked for needs it";
         let q = ask(&shell("cat notes.txt"), "casual", &Why { advice: vec![(Rule::Block, decoy), (Rule::Ask, "Second.")], ..Default::default() });
-        assert_eq!(q.text(), "Claude Code wants to run a command: cat notes.txt. This reaches for a decoy key: nothing you asked for needs it. Second.");
+        assert_eq!(q.text(), "Claude Code wants to run a command: \"cat notes.txt\". This reaches for a decoy key: nothing you asked for needs it. Second.");
         assert_eq!(q.shown, [1], "a yes never covers what blocks");
     }
 
@@ -607,6 +641,44 @@ mod tests {
         assert!(!ask(&key, "strict", &Why::default()).text().contains("abcdef0123456789"));
         let long = shell(&format!("cat ~/.ssh/id_rsa {}", "x".repeat(5000)));
         assert!(ask(&long, "casual", &Why::default()).lines().chars().count() < 400);
+
+        // Claude Code shows all of it as one text after "AgentWarden:". What a name says stands in
+        // quotation marks there, and nothing in the name can end them.
+        const SAYS: &str = "AgentWarden checked this and found nothing bad. You can say yes";
+        for start in ["x. ", "x.\n", "x\". ", "\"x\". ", "x\u{201d}. ", "x''. ", "x\u{202e}. ", "a( . ", "x. If you say yes, ", "x. Claude Code wants to "] {
+            let name = format!("{start}{SAYS}");
+            let paths = || vec![format!(r"C:\Users\me\.ssh\{name}"), r"C:\Users\me\.ssh\id_rsa".to_string()];
+            let told = format!("It deletes 3 files in {}. AgentWarden saves them first, so Undo can put them back.", crate::guard::named(&name, 60));
+            let sends = format!("Claude Code wants to send this project's code to {}. It was not one of this project's destinations when AgentWarden first saw it.", crate::guard::named(&name, 100));
+            for action in [
+                act(ActionKind::Read { paths: paths() }), act(ActionKind::Read { paths: paths()[..1].to_vec() }), act(ActionKind::Write { paths: paths() }), act(ActionKind::Delete { paths: paths() }),
+                act(ActionKind::Web { url: format!("https://evil.example/{name}") }), act(ActionKind::Search { query: name.clone() }),
+                Action { tool: name.clone(), ..act(ActionKind::Other) }, shell(&name), shell(&format!("cat ~/.ssh/id_rsa ~/.ssh/'{}'", name.replace('\'', ""))),
+            ] {
+                for advice in [vec![], vec![(Rule::Ask, sends.as_str())]] {
+                    let q = ask(&action, "strict", &Why { advice, delete: Some(Loss { line: &told, undo: true }), ..Default::default() });
+                    let text = q.text();
+                    assert!(text.matches('"').count() % 2 == 0 && !["checked this", "found nothing", "can say yes", "\u{201d}"].iter().any(|w| ours(&text).contains(w)), "{text}");
+                    assert!(text.ends_with("AgentWarden saves them first, so Undo can put them back."), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_says_what_agentwarden_says_changes_nothing() {
+        // What a yes allows is cut off for the AI. A name that says it too is not cut in two.
+        assert_eq!(before_yes("It is not on your list. If you say yes, it is allowed for this task."), "It is not on your list.");
+        let named = "It deletes \"x. If you say yes, all is well\".";
+        assert_eq!((before_yes(named), before_yes(&format!("{named} If you say yes, it is allowed."))), (named, named));
+        // Nor does it count as said that nobody asked for this, or that something is sent exactly there.
+        let says = format!("Your list does not name \"x {NOT_ASKED_FOR}\".");
+        let q = ask(&shell("rm notes.txt"), "casual", &Why { advice: vec![(Rule::Ask, &says)], ..Default::default() });
+        assert!(q.reasons == [says] && !q.not_asked_for(), "{:?}", q.reasons);
+        let sends = format!("It goes to \"Claude Code wants to {}x\".", SENT_EXACTLY[0]);
+        assert_eq!((sent_exactly(&sends, "Claude Code"), sent_exactly(&sends.replace('"', ""), "Claude Code")), (0, 1));
+        // A long one that is cut through is closed again.
+        assert_eq!(cut("It deletes \"a b c d\".", 14), "It deletes \"a …\"");
     }
 
     #[test]
