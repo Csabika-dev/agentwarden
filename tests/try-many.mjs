@@ -68,4 +68,5 @@ for (const [name, list, limits] of [
   ['make, one after the other', [['make -C small-c']]], ['make -j4', [['make -C small-c clean; rm -f small-c/*.o; make -j4 -C small-c']]],
 ]) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
+if (process.env.MANY_OUT) fs.copyFileSync(path.join(DATA, 'audit', 'audit.jsonl'), process.env.MANY_OUT);
 console.log('all checks passed');
