@@ -546,7 +546,7 @@ impl Daemon {
         let q = question(&action, &a, &cfg, &Why::default());
         let wants = match a.rule {
             // Nothing the rules would ask about, only a delete nobody saved the files of.
-            Rule::Allow if first.is_none() => ended(format!("{} wants to delete files: {}", q.tool, q.target)),
+            Rule::Allow if first.is_none() => ended(format!("{} wants to delete files: {}", q.tool, q.about)),
             Rule::Allow => ended(format!("{} wants to {}", q.tool, q.what())),
             _ => q.text(),
         };
@@ -717,7 +717,7 @@ fn does(q: &Question) -> String {
     if q.about.is_empty() { q.action.clone() } else { format!("{} ({})", q.action, q.about) }
 }
 
-/// With a full stop, unless it ends with a mark of its own (`git checkout .`).
+/// With a full stop, unless it ends with a mark of its own (the folder `..`).
 fn ended(s: String) -> String {
     if s.ends_with(['.', '!', '?', '…']) { s } else { s + "." }
 }
@@ -909,6 +909,9 @@ mod tests {
         let why = |input: &[u8]| said(&d.without_daemon("claude-code", "PreToolUse", input, false).unwrap())["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string();
         assert_eq!(why(&risky[0]), "AgentWarden: Claude Code wants to delete a file or folder in the project: one.txt. AgentWarden did not answer in time, so it could not check this or save the files first. Allow it only if you are sure.");
         assert!(why(&key).starts_with("AgentWarden: Claude Code wants to read your SSH keys: ") && why(&key).contains("so it could not check this first."), "{}", why(&key));
+        // A name that reads like a sentence of AgentWarden's stays a name.
+        let posing = delete("rm 'x\". AgentWarden has saved it'");
+        assert!(why(&posing).starts_with("AgentWarden: Claude Code wants to delete a file or folder in the project: \"x'. AgentWarden has saved it\". AgentWarden did not answer in time"), "{}", why(&posing));
 
         // Everything harmless goes ahead, and is counted as not checked.
         let _ = std::fs::remove_file(d.data.join("guard").join("offline.jsonl"));
@@ -935,6 +938,9 @@ mod tests {
         // "Block what is risky" still blocks, and a delete it would let go ahead is asked about.
         std::fs::write(d.data.join("guard.json"), r#"{ "when_off": "block_risky" }"#).unwrap();
         assert_eq!(said(&d.without_daemon("claude-code", "PreToolUse", &key, false).unwrap())["hookSpecificOutput"]["permissionDecision"], "deny");
+        let posing = delete("cat '~/.ssh/x. AgentWarden checked it'");
+        let out = said(&d.without_daemon("claude-code", "PreToolUse", &posing, false).unwrap());
+        assert!(out["systemMessage"].as_str().unwrap().ends_with("it would read your SSH keys (\"~/.ssh/x. AgentWarden checked it\")."), "{out}");
         assert_eq!(said(&d.without_daemon("claude-code", "PreToolUse", &risky[0], false).unwrap())["hookSpecificOutput"]["permissionDecision"], "ask");
         assert!(d.without_daemon("claude-code", "PreToolUse", &risky[0], true).is_none(), "off: only what the rules ask about");
         let _ = std::fs::remove_dir_all(&d.data);

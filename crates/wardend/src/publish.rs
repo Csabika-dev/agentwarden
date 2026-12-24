@@ -311,20 +311,20 @@ fn settings_of(text: &str) -> Settings {
         if let Some(h) = t.strip_prefix('[') {
             section = h.split(']').next().unwrap_or("").trim().to_lowercase();
             if section.starts_with("include") {
-                other.push(format!("[{}]", core::shown(&section)));
+                other.push(format!("[{}]", core::kept(&section)));
                 rewrites = true;
             }
             continue;
         }
         let Some((k, v)) = t.split_once('=') else { continue };
         let k = k.trim().to_ascii_lowercase();
-        let v = core::shown(v.trim().trim_matches('"'));
+        let v = core::kept(v.trim().trim_matches('"'));
         let rewrite = section.starts_with("include") || (section.starts_with("url") && (k == "insteadof" || k == "pushinsteadof"));
         // An ssh program that picks the host or goes through another computer.
         let ssh_elsewhere = section == "core" && (k == "sshcommand" || k == "gitproxy") && (k == "gitproxy" || ["hostname", "proxy", "-j "].iter().any(|w| v.to_ascii_lowercase().contains(w)));
         rewrites |= rewrite || ssh_elsewhere;
         if rewrite || (section.starts_with("remote") && matches!(k.as_str(), "receivepack" | "vcs")) || (section == "core" && (k == "sshcommand" || k == "gitproxy")) {
-            other.push(format!("{}.{k}={v}", core::shown(&section)));
+            other.push(format!("{}.{k}={v}", core::kept(&section)));
         }
         if (section == "remote" && k == "pushdefault") || (section.starts_with("branch") && (k == "remote" || k == "pushremote")) {
             usual.push(v);
@@ -776,7 +776,7 @@ fn save(app: &AppRef, sh: &Arc<Shared>) {
     let k = sh.known.lock().unwrap().clone();
     if let Err(e) = crate::follow::save(&sh.file, &k) {
         eprintln!("publish: could not save the known destinations: {e:#}");
-        app.record(Draft::new("publish", "publish.not_saved", "daemon").details(json!({ "error": core::shown(&format!("{e:#}")) })));
+        app.record(Draft::new("publish", "publish.not_saved", "daemon").details(json!({ "error": core::kept(&format!("{e:#}")) })));
     }
 }
 
@@ -886,7 +886,7 @@ fn forget_in(app: &AppRef, sh: &Arc<Shared>, b: &ForgetReq) -> Result<usize, &'s
         return Err("That destination is not in the list.");
     }
     save(app, sh);
-    let address = b.address.as_deref().map(core::shown);
+    let address = b.address.as_deref().map(core::kept);
     app.record(Draft::new("publish", "publish.forgotten", "user").resource(folder).details(json!({ "destination": address, "removed": removed })));
     Ok(removed)
 }

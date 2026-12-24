@@ -7,6 +7,7 @@
 //! Everything in the details that came from an AI tool is untrusted text: it is
 //! shortened and stripped of control characters before it is shown.
 use crate::event::{Event, Severity};
+use crate::guard::{named, quoted};
 use crate::humanize::{bytes, d, ds, du};
 use serde_json::Value;
 
@@ -47,7 +48,7 @@ pub(crate) fn doing(e: &Event) -> String {
         Some("search") => "search the web for",
         Some("mcp") => "use a connected tool",
         // (A message nobody could read may not even name the tool.)
-        _ => return ds(e, "tool").filter(|t| !t.is_empty()).map_or("take a step".into(), |t| format!("use its \"{}\" tool", clip(&t, 60))),
+        _ => return ds(e, "tool").filter(|t| !t.is_empty()).map_or("take a step".into(), |t| format!("use its {} tool", quoted(&t, 60))),
     };
     if target.is_empty() { verb.to_string() } else { format!("{verb}: {target}") }
 }
@@ -103,11 +104,11 @@ fn read_what(e: &Event) -> String {
     let target = clip(&ds(e, "target").or_else(|| e.resource.clone()).unwrap_or_default(), 160);
     match ds(e, "kind").as_deref() {
         _ if target.is_empty() => "something".into(),
-        Some("shell") => format!("the output of \"{target}\""),
-        Some("web") => format!("the web page {target}"),
-        Some("mcp") => format!("the answer of the connected tool \"{target}\""),
-        Some("search") => format!("the results of a web search (\"{target}\")"),
-        _ => format!("\"{target}\""),
+        Some("shell") => format!("the output of {}", quoted(&target, 160)),
+        Some("web") => format!("the web page {}", named(&target, 160)),
+        Some("mcp") => format!("the answer of the connected tool {}", quoted(&target, 160)),
+        Some("search") => format!("the results of a web search ({})", quoted(&target, 160)),
+        _ => quoted(&target, 160),
     }
 }
 

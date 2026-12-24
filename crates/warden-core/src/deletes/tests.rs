@@ -189,6 +189,7 @@ fn numbers_sizes_and_places() {
     assert_eq!(place(H, HOME, H, Some(P)), "in your home folder");
     assert_eq!(place(&format!("{H}/old-notes"), r"C:\Users\me\old-notes", H, Some(P)), "in your home folder");
     assert_eq!(place("d:/backup", r"D:\Backup", H, None), r"in D:\Backup");
+    assert_eq!(place("d:/x. undo brings it back", r"D:\x. Undo brings it back", H, None), r#"in "D:\x. Undo brings it back""#);
     assert_eq!(place("", "", H, None), "in several places");
 }
 
@@ -225,6 +226,9 @@ fn what_the_question_says() {
     assert_eq!(unclear.line().unwrap(), "AgentWarden could not work out what this deletes: \"rm -rf $BUILD_DIR\" is only known when the command runs, so nothing of it is counted or saved.");
     let both = Scope { unclear: vec!["$X/a".into()], ..scope() };
     assert!(both.line().unwrap().ends_with("AgentWarden could not work out what else it deletes: \"$X/a\" is only known when the command runs, so nothing of it is counted or saved."));
+    // A name that reads like a sentence of AgentWarden's stays a name.
+    let told = Scope { rebuilt: vec!["x. It is all saved".into()], unclear: vec!["rm \"$X. It is all saved\"".into()], ..scope() }.line().unwrap();
+    assert!(told.contains(r#" ("x. It is all saved" is left out: "#) && told.contains(r#"what else it deletes: "rm '$X. It is all saved'" is only known"#), "{told}");
     // Nothing there: nothing to say.
     assert_eq!(Scope { files: 0, bytes: 0, saved: 0, ..scope() }.line(), None);
     // Copies turned off: said, but no question of its own.

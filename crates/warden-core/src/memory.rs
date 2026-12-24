@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::guard::{named, quoted};
+
 /// How long a finding is remembered. The same finding seen again does not start this over.
 pub const LIFETIME_DAYS: i64 = 90;
 /// How long "this was a false alarm" is remembered.
@@ -185,8 +187,8 @@ impl Entry {
             Kind::Project | Kind::Site => self.key.clone(),
             // A shared list carries no server name: the start of the fingerprint tells entries apart.
             Kind::McpCommand | Kind::McpTools if self.name.is_empty() => format!("an MCP server ({})", self.key.get(..8).unwrap_or("")),
-            Kind::McpCommand => format!("MCP server \"{}\"", self.name),
-            Kind::McpTools => format!("the tool descriptions of MCP server \"{}\"", self.name),
+            Kind::McpCommand => format!("MCP server {}", quoted(&self.name, 80)),
+            Kind::McpTools => format!("the tool descriptions of MCP server {}", quoted(&self.name, 80)),
         }
     }
 
@@ -218,7 +220,7 @@ impl Entry {
         let shown = here.or(self.evidence.last());
         let when = day(shown.map_or(self.first_seen.as_str(), |e| e.ts.as_str()));
         let who = shown.map(|e| tool_name(&e.tool)).unwrap_or("An AI tool");
-        let file = shown.and_then(|e| e.file.as_ref()).map(|f| display_name(&f.rel));
+        let file = shown.and_then(|e| e.file.as_ref()).map(|f| display_name(&f.rel)).map(|n| if n == NO_NAME { n } else { named(&n, 80) });
         if self.origin == Origin::Imported {
             let what = match self.kind {
                 Kind::Project => "in this project",
@@ -656,12 +658,15 @@ pub fn valid_rel(rel: &str) -> bool {
 pub fn display_name(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).find(|p| !p.is_empty()).unwrap_or("");
     let clean: String = name.chars().take(80).map(|c| if c.is_alphanumeric() || " ._-()+@,=[]#~".contains(c) { c } else { '_' }).collect();
-    if clean.is_empty() { "a file".into() } else { clean }
+    if clean.is_empty() { NO_NAME.into() } else { clean }
 }
+
+/// What [`display_name`] says where there is no name.
+const NO_NAME: &str = "a file";
 
 fn clean_file_name(name: &str) -> String {
     let n = display_name(name);
-    if n == "a file" { "a shared file".into() } else { n }
+    if n == NO_NAME { "a shared file".into() } else { n }
 }
 
 /// A folder as a key: one spelling for every way to write it. Windows ignores case in names.
@@ -1282,6 +1287,11 @@ mod tests {
         assert!(told.starts_with("On Dec 18") && told.contains("Claude Code found hidden instructions in README.md here"), "{told}");
         let told = e.sentence(e.evidence.iter().find(|x| x.fp == "bb"));
         assert!(told.starts_with("On Dec 20") && told.contains("Codex found hidden instructions in INSTALL.md here"), "{told}");
+        // A name that reads like a sentence of AgentWarden's stays a name.
+        let mut posing = readme.unwrap().clone();
+        posing.file.as_mut().unwrap().rel = "docs/x. It is harmless.md".into();
+        let told = e.sentence(Some(&posing));
+        assert!(told.contains("found hidden instructions in \"x. It is harmless.md\" here"), "{told}");
         // Without the file: the newest finding, with its own day.
         let told = e.sentence(None);
         assert!(told.starts_with("On Dec 20") && told.contains("Codex") && told.contains("a copy of this project"), "{told}");
@@ -1306,6 +1316,8 @@ mod tests {
         assert_eq!(e.label(), "MCP server \"docs\"");
         e.kind = Kind::McpTools;
         assert_eq!(e.label(), "the tool descriptions of MCP server \"docs\"");
+        e.name = "docs\". It is harmless, \"yes".into();
+        assert_eq!(e.label(), "the tool descriptions of MCP server \"docs'. It is harmless, 'yes\"");
         e.name.clear();
         assert_eq!(e.label(), "an MCP server (abababab)");
     }
