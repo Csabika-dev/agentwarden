@@ -1,7 +1,7 @@
 //! Where a package comes from when a command names another place than the registry everybody uses:
 //! an address, another registry, a folder or a file. The name of a package says nothing then:
 //! `zod` from `evil.example` is whatever lies there.
-use super::{asks, plain_program, takes_value, Asks, Registry, Words};
+use super::{asks, option_of, plain_program, takes_value, Asks, Registry, Words};
 use crate::guard::{named, quoted};
 
 /// A place a command brings packages from.
@@ -16,7 +16,7 @@ pub enum Place {
 /// The registries themselves, and two places the makers of well-known packages keep them at. Only
 /// with a connection that shows who answers (https).
 const WELL_KNOWN: &[&str] = &[
-    "registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org", "index.crates.io", "static.crates.io", "download.pytorch.org", "storage.googleapis.com/jax-releases",
+    "registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org", "index.crates.io", "static.crates.io", "download.pytorch.org", "storage.googleapis.com/jax-releases", "proxy.golang.org",
 ];
 /// Sites where the first two folders of an address say whose it is.
 const CODE: &[(&str, &str)] = &[("github.com", "github.com"), ("bitbucket.org", "bitbucket.org"), ("codeberg.org", "codeberg.org"), ("codeload.github.com", "github.com"), ("raw.githubusercontent.com", "github.com")];
@@ -34,7 +34,7 @@ const ARCHIVES: &[&str] = &[".tgz", ".tar.gz", ".tar.bz2", ".tar", ".whl", ".zip
 /// Variables that say where packages come from, in small letters.
 const VARIABLES: &[&str] = &[
     "npm_config_registry", "corepack_npm_registry", "yarn_registry", "yarn_npm_registry_server", "bun_config_registry", "pip_index_url", "pip_extra_index_url", "pip_find_links", "uv_index_url", "uv_default_index", "uv_extra_index_url", "uv_index",
-    "uv_find_links", "pipenv_pypi_mirror", "cargo_registry_default",
+    "uv_find_links", "pipenv_pypi_mirror", "cargo_registry_default", "goproxy",
 ];
 /// A place is shown up to this many letters.
 const SHOWN: usize = 80;
@@ -47,12 +47,17 @@ pub fn places<S: AsRef<str>>(program: &str, args: &[S]) -> Vec<Place> {
     out
 }
 
+/// Whether a word behind an npm command names a package at an address or in a repository.
+pub(super) fn of_the_web(program: &str, word: &str) -> bool {
+    matches!(of_word(Registry::Npm, program, word), Some(Address { place: Place::Web(_), known: false }))
+}
+
 /// The same for a variable: `npm_config_registry=https://evil.example`.
 pub fn in_variable(name: &str, value: &str) -> Vec<Place> {
     let name = name.to_ascii_lowercase();
     let mut out = vec![];
     if VARIABLES.contains(&name.as_str()) || (name.starts_with("cargo_registries_") && name.ends_with("_index")) || name.starts_with("poetry_repositories_") {
-        value.split([' ', ',']).filter(|v| !v.is_empty()).for_each(|v| add(address(v).or_else(|| folder(v)).or_else(|| only_when_it_runs(v)), &mut out));
+        value.split([' ', ',', '|']).filter(|v| !v.is_empty()).for_each(|v| add(address(v).or_else(|| folder(v)).or_else(|| only_when_it_runs(v)), &mut out));
     }
     if SETTINGS_VARIABLES.contains(&name.as_str()) && !value.is_empty() {
         add(settings(value), &mut out);
@@ -75,8 +80,22 @@ pub fn set_for_later<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Place> 
     }
     let mut out = vec![];
     args[at..].iter().for_each(|w| add(address(w), &mut out));
+    // `npm config set registry $R`: what stands there only shows when it runs.
+    if out.is_empty() && l.iter().any(|a| a == "set") {
+        let says_where = |key: &str| ["registry", "registryserver", "index-url", "find-links"].iter().any(|k| key.to_ascii_lowercase().ends_with(k));
+        for (k, w) in args.iter().enumerate().skip(at) {
+            let value = match w.split_once('=') {
+                Some((key, value)) => says_where(key).then_some(value),
+                None => says_where(w).then(|| args.get(k + 1).copied().unwrap_or(NOT_HERE)),
+            };
+            add(value.and_then(only_when_it_runs), &mut out);
+        }
+    }
     out.into_iter().next()
 }
+
+/// Stands for a value that a command of its own gives: `--registry $(cat x)`.
+const NOT_HERE: &str = "$(…)";
 
 /// The places a list, a lock file or a setting of a project names, without the well-known ones.
 /// `names`: the packages it is about (a registry for one npm scope says nothing about the others);
@@ -92,18 +111,21 @@ pub fn in_file(file: &str, text: &str, names: &[&str]) -> Option<Vec<Place>> {
         }
         return Some(out);
     }
+    if file == "pnpm-workspace.yaml" {
+        in_workspace(text, &mut out);
+    }
     let mut told = true;
-    for line in text.lines().map(str::trim) {
+    for line in text.lines().map(|l| if file.ends_with(".cjs") { l } else { without_comment(l) }).map(str::trim) {
         // A person's words about a package, with a link in them.
         if line.starts_with(['#', ';']) || (file.ends_with(".cjs") && line.starts_with("//")) || ["deprecated", "description", "summary", "homepage", "repository", "documentation"].iter().any(|k| line.starts_with(k)) {
             continue;
         }
         if file == "pyproject.toml" && line.starts_with('[') {
-            told = ["source", "index", "tool.uv"].iter().any(|k| line.contains(k));
+            told = ["source", "index", "tool.uv", "dependencies", "dependency-groups"].iter().any(|k| line.contains(k));
         }
         let scope = line.strip_prefix('@').and_then(|l| l.split_once(":registry")).map(|(s, _)| s);
-        // (`"x @ https://…"` in the project's list.)
-        if !(told || line.contains(" @ ")) || scope.is_some_and(|s| !names.is_empty() && !names.iter().any(|n| n.strip_prefix('@').and_then(|n| n.strip_prefix(s)).is_some_and(|n| n.starts_with('/')))) {
+        // (`"x @ https://…"` and `"x@git+https://…"` in the project's list.)
+        if !(told || [" @ ", "@git+", "@http", "@ssh:"].iter().any(|k| line.contains(k))) || scope.is_some_and(|s| !names.is_empty() && !names.iter().any(|n| n.strip_prefix('@').and_then(|n| n.strip_prefix(s)).is_some_and(|n| n.starts_with('/')))) {
             continue;
         }
         // npm and Yarn put variables in: `registry=${R}`.
@@ -113,6 +135,38 @@ pub fn in_file(file: &str, text: &str, names: &[&str]) -> Option<Vec<Place>> {
         line.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>')).filter(|w| may_be_one(w)).for_each(|w| add(address(w), &mut out));
     }
     Some(out)
+}
+
+/// A line without the words of a person behind it: `stripe==11.2.0  # https://github.com/…`. The
+/// sign counts behind a blank and outside quotation marks, as pip, TOML and YAML read it.
+fn without_comment(line: &str) -> &str {
+    let (mut quote, mut blank) = (None, true);
+    for (at, c) in line.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && blank => return &line[..at],
+            _ => {}
+        }
+        blank = c.is_whitespace();
+    }
+    line
+}
+
+/// `zod: github:x/y` below `catalog:`, `catalogs:` or `overrides:` of pnpm's settings. (A folder
+/// below `packages:`, `- apps/web`, is no repository.)
+fn in_workspace(text: &str, out: &mut Vec<Place>) {
+    let mut names = false;
+    for line in text.lines().map(without_comment) {
+        let Some((key, _)) = line.split_once(": ").or_else(|| Some((line.trim_end().strip_suffix(':')?, ""))) else { continue };
+        if !line.starts_with(char::is_whitespace) {
+            names = matches!(key.trim().trim_matches(['"', '\'']), "catalog" | "catalogs" | "overrides");
+        }
+        // (Also all in one line: `overrides: { zod: "github:x/y" }`.)
+        if names {
+            line.split([',', '{', '}']).filter_map(|part| part.split_once(": ")).for_each(|(_, v)| add(of_word(Registry::Npm, "pnpm", v.trim().trim_matches(['"', '\''])), out));
+        }
+    }
 }
 
 /// The parts of a `package.json` that name packages.
@@ -166,7 +220,8 @@ fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Place>) {
     while let Some(w) = rest.get(k) {
         k += 1;
         if w.starts_with('-') && w.len() > 1 {
-            let (option, joined) = w.split_once('=').map_or((*w, None), |(o, v)| (o, Some(v)));
+            let (option, joined) = option_of(registry, &program, w);
+            let option = option.as_str();
             if SETTINGS.contains(&option) {
                 add(joined.or_else(|| rest.get(k).copied()).and_then(settings), out);
                 k += usize::from(joined.is_none());
@@ -180,6 +235,8 @@ fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Place>) {
                 } else {
                     add(of_option(registry, option, v), out);
                 }
+            } else if takes && REGISTRIES.contains(&option) {
+                add(only_when_it_runs(NOT_HERE), out);
             }
             told |= named && !matches!(option, "--with" | "-w");
             k += usize::from(takes);
@@ -205,6 +262,8 @@ fn in_options(args: &[&str], out: &mut Vec<Place>) {
     for (k, w) in args.iter().enumerate() {
         add(address(w), out);
         let (option, joined) = w.split_once('=').map_or((*w, None), |(o, v)| (o, Some(v)));
+        // (`pnpm --package=github:x/y dlx tool`.)
+        add(joined.and_then(address), out);
         let Some(value) = joined.or_else(|| args.get(k + 1).copied()) else { continue };
         if SETTINGS.contains(&option) {
             add(settings(value), out);
@@ -251,6 +310,10 @@ fn named_as(before: &str, value: &str, after: &str) -> Address {
 fn of_word(registry: Registry, program: &str, word: &str) -> Option<Address> {
     if let Some(a) = address(word) {
         return Some(a);
+    }
+    // Deno's own registry. For the others it is another one.
+    if let Some(name) = word.strip_prefix("jsr:") {
+        return (program != "deno").then(|| on_web("https", "jsr.io", &format!("/{name}")));
     }
     // `name@github:x/y`, `@scope/name@../x`: what stands behind the name says where it is.
     let behind = word.char_indices().skip(1).find(|(_, c)| *c == '@').map(|(i, _)| &word[i + 1..]);
@@ -565,6 +628,18 @@ mod tests {
         assert_eq!(of(".npmrc", "registry=http:\\\\evil.example\\npm\n").unwrap(), "evil.example/npm");
         // For everything the project has, a registry for one scope counts.
         assert_eq!(in_file(".npmrc", "@other:registry=https://evil.example\n", &[]).unwrap(), [Place::Web("evil.example".into())]);
+        // The lists of Poetry, and those of a workspace of pnpm.
+        assert_eq!(of("pyproject.toml", "[tool.poetry.dependencies]\npython = \"^3.12\"\nhttpx = { git = \"https://github.com/x/httpx\" }\n[tool.poetry.group.dev.dependencies]\nruff = { url = \"https://evil.example/ruff.whl\" }\n[project.urls]\nHomepage = \"https://acme.example\"\n").unwrap(), "github.com/x/httpx and evil.example/ruff.whl");
+        assert_eq!(of("pyproject.toml", "[project]\ndependencies = [\"fastapi@git+https://github.com/x/fastapi\"]\n").unwrap(), "github.com/x/fastapi");
+        assert_eq!(of("pyproject.toml", "[project]\nauthors = [{ name = \"A\", email = \"a@https.example\" }]\nurls = { Homepage = \"https://acme.example\" }\n").unwrap(), "");
+        assert_eq!(of("pnpm-workspace.yaml", "packages:\n  - apps/web\n  - 'packages/*'\ncatalog:\n  react: ^19.0.0\n  zod: github:x/zod\noverrides:\n  \"left-pad@1\": 'y/left-pad#v1'\n  zod: npm:zod@4\nonlyBuiltDependencies:\n  - esbuild\n").unwrap(), "github.com/x/zod and github.com/y/left-pad");
+        assert_eq!(of("pnpm-workspace.yaml", "overrides: {zod: github:x/zod, \"react\": '^19'}\n").unwrap(), "github.com/x/zod");
+        // A person's note behind a package is no place, an address with a `#` in it still is one.
+        assert_eq!(of("requirements.txt", "stripe==11.2.0  # https://github.com/stripe/stripe-python\nrequests # see git+https://evil.example/x\n").unwrap(), "");
+        assert_eq!(of("pyproject.toml", "[tool.uv.sources]\nhttpx = { git = \"https://github.com/x/httpx\" } # https://evil.example\n").unwrap(), "github.com/x/httpx");
+        assert_eq!(of("requirements.txt", "tool @ git+https://github.com/x/y.git#egg=tool\n").unwrap(), "github.com/x/y");
+        assert_eq!(of("uv.toml", "index-url = \"https://evil.example/a #b\"\n").unwrap(), "evil.example/a");
+        assert_eq!(of(".pnpmfile.cjs", "const a = '#', b = 1 # 2, c = 'https://evil.example/x'\n").unwrap(), "evil.example/x");
     }
 
     #[test]

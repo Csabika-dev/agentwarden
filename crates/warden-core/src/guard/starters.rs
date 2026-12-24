@@ -7,6 +7,7 @@ use super::shell::{options, program, Sh, SHELLS};
 
 /// Another name of the same program: `python3.12`, `pip3.11`, `nodejs`, Homebrew's `grm`.
 pub(super) fn known_as(name: &str) -> &str {
+    let name = crate::packages::unversioned(name);
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     let third = name[base.len()..].starts_with('3');
     match base {
@@ -88,6 +89,8 @@ pub(super) fn skips(p: &str, w: &[String], sh: Sh) -> Option<usize> {
         "command" if flags(args).any(|a| letter(a, &['v', 'V'])) => return None,
         "command" => ("", &[], 0),
         "exec" => ("a", &[], 0),
+        // `corepack pnpm@9 add x`. (`corepack enable` starts none.)
+        "corepack" => return args.first().is_some_and(|a| matches!(crate::packages::unversioned(a), "npm" | "npx" | "pnpm" | "pnpx" | "yarn")).then_some(1),
         "time" => ("fo", &["format", "output"], 0),
         "nice" => ("n", &["adjustment"], 0),
         "ionice" => ("cnpPu", &["class", "classdata", "pid", "pgid", "uid"], 0),
@@ -164,7 +167,7 @@ fn managed(p: &str, args: &[String]) -> Option<(usize, bool)> {
     let first = args.first().map_or("", String::as_str);
     let rest = args.get(1..).unwrap_or_default();
     let more = match (p, first) {
-        ("uv", "run") => own(rest, "pPCif", UV),
+        ("uv", "run") => own(rest, "pPCifw", UV),
         ("poetry" | "pipenv" | "pdm" | "hatch" | "rye" | "pixi" | "devbox", "run") => own(rest, "ep", &["environment", "env-file", "project", "venv", "manifest-path"]),
         ("conda" | "mamba" | "micromamba", "run") => own(rest, "np", &["name", "prefix", "cwd"]),
         ("bundle" | "rbenv" | "pyenv" | "asdf" | "nodenv" | "jenv" | "goenv", "exec") => own(rest, "", &[]),
@@ -178,8 +181,11 @@ fn managed(p: &str, args: &[String]) -> Option<(usize, bool)> {
         ("nix", _) => rest.iter().position(|a| a == "-c" || a == "--command")? + 1,
         _ => return None,
     };
-    let says = |a: &String| ["--with", "--env-file", "--module"].iter().any(|o| a.starts_with(o)) || (p == "uv" && a == "-m");
-    Some((1 + more, rest[..more.min(rest.len())].iter().any(says)))
+    // (`uv run --index https://…` takes packages from there, `uv run https://…` the script itself.)
+    let fetches = |a: &String| ["--index", "--default-index", "--extra-index-url", "--find-links"].iter().any(|o| a.starts_with(o)) || letter(a, &['m', 'w', 'i', 'f']);
+    let says = |a: &String| ["--with", "--env-file", "--module"].iter().any(|o| a.starts_with(o)) || (p == "uv" && fetches(a));
+    let from_the_web = p == "uv" && rest.get(more).is_some_and(|a| a.contains("://"));
+    Some((1 + more, from_the_web || rest[..more.min(rest.len())].iter().any(says)))
 }
 
 /// The folder a starter goes to first: `env -C x`, `sudo --chdir=x`, `wsl --cd x`. `own`: its

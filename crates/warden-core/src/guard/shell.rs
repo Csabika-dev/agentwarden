@@ -3772,7 +3772,7 @@ impl Look<'_> {
                     if fed_by_a_download {
                         self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                     }
-                } else if p == "bun" {
+                } else if matches!(p, "bun" | "deno") {
                     self.installer(p, &args, &l_args, &whole, quiet);
                 }
             }
@@ -4532,6 +4532,10 @@ impl Look<'_> {
             self.hit(Category::Install, High, place::from_now_on(p, &from), whole);
             return true;
         }
+        // A script from the web that runs at once. (`deno run https://…` has a line of its own.)
+        if p == "uv" && starters::started(p, args).is_some_and(|w| w[0].contains("://")) {
+            self.hit(Category::RunDownload, High, "download a program or script and run it straight away", whole);
+        }
         let s = sub(l);
         // (`poetry add -G dev x` names a group.)
         let global = args.iter().any(|a| a == "-g") || has(l, &["--global", "--location=global", "global"]);
@@ -4554,6 +4558,7 @@ impl Look<'_> {
         // The forms without a line of their own below.
         let other = packages::does(p, args).map(|does| match does {
             Does::Installs(_) if global => (Medium, big.to_string()),
+            Does::Installs(_) if s == "update" => (Low, small.to_string()),
             Does::Installs(words) => (Low, installs_what(p, &words)),
             Does::Runs(tool) => (Low, run(&tool)),
         });

@@ -138,6 +138,8 @@ What is new in each version, in plain words. The full list of commits is on
 
 ### Fixed
 
+- `yarn` on its own, `npm clean-install`, `go run …@latest`, and installs through `corepack` or `deno add` now count
+  as installs. Before, they went ahead without a question, on the Strict level too.
 - The incident report no longer lists a stopped theft under "What got through". It counts a step you refused in the AI
   tool's own window as refused (it said "allowed"), a step you allowed once instead of twice, and the files that a command
   deleted (it said "No files were changed"). A file is one file, whether a tool writes its path with `\` or with `/`.
