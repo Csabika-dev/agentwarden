@@ -315,8 +315,9 @@ fn a_name_never_speaks_for_agentwarden() {
         for profile in ["casual", "strict"].into_iter().take(if i == 0 { 2 } else { 1 }) {
             let with = json!({ "session": { "plan": p["plan"] }, "config": { "profile": profile } });
             for line in commands(i < 4) {
-                let word = format!("'{}'", name.replace('\'', "'\\''"));
-                look(line, name, &check("Bash", sh(&line.replace("{}", &word)), with.clone()));
+                let (tool, text, own) = line.strip_prefix("PS> ").map_or(("Bash", line, "'\\''"), |text| ("PowerShell", text, "''"));
+                let word = format!("'{}'", name.replace('\'', own));
+                look(line, name, &check(tool, sh(&text.replace("{}", &word).replace('⏎', "\n")), with.clone()));
             }
             for (tool, input) in [
                 ("Read", json!({ "file_path": format!("{HOME}\\.ssh\\{name}") })),

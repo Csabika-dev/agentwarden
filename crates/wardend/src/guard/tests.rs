@@ -435,6 +435,60 @@ async fn a_yes_to_an_env_file_in_agentwarden_says_that_it_holds_for_the_session(
     assert!(silent(&hook(&app, "PreToolUse", msg).await));
 }
 
+/// A session can have eight questions open. The next one is refused at once, and "you did not
+/// answer in time" would send the person looking for a question that never was.
+#[tokio::test]
+async fn a_question_too_many_says_that_nobody_was_asked() {
+    let (app, proj) = setup("g-full");
+    let mut msg = message("s1", &proj, "Read", json!({ "file_path": fake_key(&app) }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    hook(&app, "SessionStart", json!({ "session_id": "s1", "cwd": proj })).await;
+    let key = key_of(&app, "s1");
+    let ask = || {
+        let (app, msg) = (app.clone(), msg.clone());
+        tokio::spawn(async move { hook_answer(&app, "PreToolUse", msg).await })
+    };
+    let cards = || crate::asks::list().into_iter().filter(|a| a["sandbox_id"] == format!("guard:{key}")).map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let waiting: Vec<_> = (0..8).map(|_| ask()).collect();
+    for _ in 0..400 {
+        if cards().len() == 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(cards().len(), 8);
+
+    let r = printed(&ask().await.unwrap());
+    assert_eq!(cards().len(), 8, "it is refused, not put in the place of another");
+    let (told, said) = (r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap(), r["systemMessage"].as_str().unwrap());
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(told.contains("The user was not asked about it, because 8 other questions of this session were already waiting for an answer. Nothing was changed. Once those are answered you may try the same action once more,"), "{told}");
+    assert!(said.ends_with("You were not asked, because 8 other questions of this session were already waiting for you."), "{said}");
+    let ev = events(&app, "guard.check").pop().unwrap();
+    assert_eq!((ev.details["rule"].as_str(), ev.details["decided_by"].as_str(), ev.result.as_str()), (Some("block"), Some("too_many"), "denied"));
+    let recorded = warden_core::humanize::describe(&ev).summary;
+    assert!(recorded.ends_with("Too many questions were waiting for you already, so it was blocked without asking you."), "{recorded}");
+    for text in [told, said, &recorded] {
+        assert!(!text.contains("in time") && !text.contains("Nobody answered"), "{text}");
+    }
+    assert_eq!(of(&app).session(&key, |s| (s.checked, s.asked, s.blocked)), Some((1, 0, 1)), "and it does not count as asked");
+
+    // Once the eight are answered the light tells about it, and the same step is asked about.
+    for id in cards() {
+        assert!(crate::asks::decide(&app, &id, false, false));
+    }
+    for w in waiting {
+        assert!(printed(&w.await.unwrap()).to_string().contains("The user was asked and said no."));
+    }
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    let what = ev.details["findings"][0]["what"].as_str().unwrap();
+    let reason = format!("Too many questions were waiting for you already, so AgentWarden blocked a step without asking you: Claude Code wanted to {what}.");
+    assert_eq!((state["alarm"]["kind"].as_str(), state["alarm"]["text"].as_str(), state["light_reason"].as_str()), (Some("unanswered"), Some(reason.as_str()), Some(reason.as_str())), "{state}");
+    let again = ask();
+    assert!(crate::asks::decide(&app, &card(&key).await, true, false));
+    assert!(silent(&again.await.unwrap()));
+}
+
 #[tokio::test]
 async fn where_the_tool_cannot_ask_agentwarden_asks() {
     let (app, proj) = setup("g-hold");

@@ -555,7 +555,7 @@ fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked:
     let target = core::target_of(action);
     let worst = c.mine.findings.iter().map(|f| f.severity).max().unwrap_or(Severity::Info);
     let (result, severity) = match (rule, by) {
-        (Rule::Block, "you" | "no_answer" | "copy_slow" | "copy_failed" | "format") => ("denied", Severity::Low),
+        (Rule::Block, "you" | "no_answer" | "too_many" | "copy_slow" | "copy_failed" | "format") => ("denied", Severity::Low),
         // The person's own emergency stop: nothing the tool did wrong.
         (Rule::Block, "lockdown") => ("blocked", Severity::Low),
         (Rule::Block, _) => ("blocked", worst.max(Severity::Medium)),
@@ -671,9 +671,12 @@ fn does(q: &Question) -> String {
 }
 
 fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
+    let open = crate::asks::MAX_PENDING_PER_SANDBOX;
+    let not_asked = format!("The user was not asked about it, because {open} other questions of this session were already waiting for an answer.");
     let because_of = match by {
         "you" => "The user was asked and said no.",
         "no_answer" => "The user was asked and did not answer in time.",
+        "too_many" => &not_asked,
         "test" => "This is a security test, so nobody was asked.",
         "self_protect" => "AgentWarden protects itself: this is always blocked.",
         "copy_slow" => "AgentWarden copies the files an action changes first, and that took longer than the tool can wait.",
@@ -693,9 +696,14 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         // Nobody's "no": the copies go on being made, so a second try finds them.
         "copy_slow" => (
             "Nothing was changed, and the copies are still being made. You may try the same action once more, but do not try to reach the same result another way. If it is stopped again, tell the user what you wanted to do and why; they decide.",
-            " Saving copies for Undo took too long, but trying it again usually works.",
+            " Saving copies for Undo took too long, but trying it again usually works.".to_string(),
         ),
-        _ => ("Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide.", ""),
+        // Nobody's "no" either: the next question of the session can be asked again.
+        "too_many" => (
+            "Nothing was changed. Once those are answered you may try the same action once more, but do not try to reach the same result another way. If it is stopped again, tell the user what you wanted to do and why; they decide.",
+            format!(" You were not asked, because {open} other questions of this session were already waiting for you."),
+        ),
+        _ => ("Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide.", String::new()),
     };
     Outcome {
         rule: Rule::Block,
@@ -1028,8 +1036,12 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                     }
                 }
             } else {
-                let by = if ans.by_user { "you" } else { "no_answer" };
-                record_check(&app, &g, &c, Rule::Block, by, true);
+                let by = match (ans.by_user, ans.too_many) {
+                    (true, _) => "you",
+                    (_, true) => "too_many",
+                    _ => "no_answer",
+                };
+                record_check(&app, &g, &c, Rule::Block, by, !ans.too_many);
                 blocked(&c, &cfg, by)
             }
         }
