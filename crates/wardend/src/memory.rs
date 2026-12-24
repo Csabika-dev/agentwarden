@@ -919,9 +919,9 @@ pub fn is_false_alarm(app: &AppRef, path: &str, named: &[String], answer: &str) 
     };
     let Some(bytes) = here() else { return false };
     let known = sh.store.lock().unwrap().is_false_alarm(&mem::sha256_hex(&bytes), Utc::now());
-    // Tools write the path next to the text. What a file is called is not something it says.
-    let answer = named.iter().map(String::as_str).chain([path]).filter(|n| !n.is_empty()).fold(answer.to_string(), |a, n| a.replace(n, ""));
-    known && !warden_core::inject::signs_beyond(&answer, &String::from_utf8_lossy(&bytes))
+    // Tools write the path next to the text.
+    let names: Vec<&str> = named.iter().map(String::as_str).chain([path]).collect();
+    known && !warden_core::inject::signs_beyond(answer, &String::from_utf8_lossy(&bytes), &names)
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
