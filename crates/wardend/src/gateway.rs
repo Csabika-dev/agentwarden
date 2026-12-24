@@ -3273,6 +3273,47 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn long_numbers_arrive_digit_for_digit() {
+            let text: Arc<Mutex<String>> = Default::default();
+            let kept = text.clone();
+            let provider = serve(move |req: Request<Incoming>| {
+                let kept = kept.clone();
+                async move {
+                    *kept.lock().unwrap() = String::from_utf8(req.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                    Response::builder().header("content-type", "application/json").body(full(answers(MESSAGES, &hello(OPUS_5_6, 1)).1.to_string())).unwrap()
+                }
+            })
+            .await;
+            let line = Line::to(0.0, provider).await;
+            let sent = |numbers: String| {
+                let (line, text) = (&line, &text);
+                async move {
+                    let call = format!(r#"{{"type":"tool_use","id":"t1","name":"set","input":{{"list":[{numbers}]}}}}"#);
+                    let result = r#"{"type":"tool_result","tool_use_id":"t1","content":"ok"}"#;
+                    let body = format!(r#"{{"model":"{OPUS_5_6}","max_tokens":1024,"messages":[{{"role":"user","content":"x"}},{{"role":"assistant","content":[{call}]}},{{"role":"user","content":[{result}]}}]}}"#);
+                    assert_eq!(line.send(MESSAGES, body).await.0, 200);
+                    let text = text.lock().unwrap();
+                    text.split_once("\"list\":[").unwrap().1.split_once(']').unwrap().0.to_string()
+                }
+            };
+            // Places on a map, always the same ones, that need 16 or 17 digits; and numbers at the ends of what fits.
+            let mut numbers: Vec<String> = ["0.1", "-0.0", "1e-7", "5e-324", "1.7976931348623157e+308", "9007199254740993", "18446744073709551615", "-9223372036854775808"].map(String::from).into();
+            let mut seed = 1u64;
+            while numbers.len() < 500 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let n = ((seed >> 11) as f64 / (1u64 << 53) as f64 * 360.0 - 180.0).to_string();
+                if n.trim_start_matches(['-', '0', '.']).len() > 16 {
+                    numbers.push(n);
+                }
+            }
+            let arrived = sent(numbers.join(",")).await;
+            let changed: Vec<(&str, &str)> = numbers.iter().map(String::as_str).zip(arrived.split(',')).filter(|(was, is)| was != is).collect();
+            assert!(changed.is_empty() && arrived.split(',').count() == numbers.len(), "{} of {} changed, for example {:?}", changed.len(), numbers.len(), changed.first());
+            // What has more digits than that is rounded, as gateway.md says.
+            assert_eq!(sent("12345678901234567890123,0.12345678901234567890".into()).await, "1.2345678901234568e+22,0.12345678901234568");
+        }
+
+        #[tokio::test]
         async fn each_model_has_its_cache_counted_too() {
             let usage = json!({"input_tokens": 4, "cache_creation_input_tokens": 5_200, "cache_read_input_tokens": 24_800, "output_tokens": 812});
             let line = Line::new(5.0, move |_, _| (200, json!({"id": "m", "type": "message", "role": "assistant", "model": OPUS_5_6, "content": [], "stop_reason": "end_turn", "usage": usage}))).await;
