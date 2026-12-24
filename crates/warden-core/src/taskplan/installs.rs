@@ -48,10 +48,11 @@ pub struct Fetch {
 /// given (`c8`, `cross-env`, `concurrently`): that command would go unseen.
 const TOOLS: &[&str] = &[
     "vitest", "jest", "mocha", "ava", "playwright", "@playwright/test", "cypress", "tsc", "vue-tsc", "svelte-check", "eslint", "stylelint", "oxlint", "prettier", "biome", "@biomejs/biome", "markdownlint",
-    "markdownlint-cli2", "cspell", "knip", "depcheck", "tsx", "ts-node", "vite", "next", "prisma",
+    "markdownlint-cli2", "cspell", "knip", "depcheck", "vite", "next", "tsx", "ts-node", "prisma",
 ];
-/// Those of them that only look, unless a word says otherwise ([`CHANGES`]).
-const LOOKS: usize = 21;
+/// Those of them that leave the project's own files as they are, unless a word says otherwise
+/// ([`CHANGES`]): they look, or build into a folder of their own, as `npm run build` does.
+const LOOKS: usize = 23;
 /// Words with which such a tool changes the project's files.
 const CHANGES: &[&str] = &["fix", "write", "w", "u", "update", "updatesnapshot", "snapshots", "apply", "unsafe", "init", "generate"];
 /// Words with which even such a tool reaches further: it puts something online, empties a
@@ -725,10 +726,10 @@ mod tests {
 
     #[test]
     fn a_task_that_only_asks_may_look_but_not_change() {
-        for c in ["npx vitest run src/a.test.ts", "npx tsc --noEmit -p tsconfig.json", "npx eslint .", "npx prettier --check src", "npx playwright test"] {
+        for c in ["npx vitest run src/a.test.ts", "npx tsc --noEmit -p tsconfig.json", "npx eslint .", "npx prettier --check src", "npx playwright test", "npx vite build", "npx next build --profile", "npx next dev"] {
             assert!(read(c).only_looks(c), "{c}");
         }
-        for c in ["npx eslint . --fix", "npx prettier --write src", "npx prettier -w src", "npx vitest run -u", "npx vitest --update", "npx tsc", "npx vite build", "npx next build", "npx prisma generate", "npx tsx scripts/seed.ts", "npm install"] {
+        for c in ["npx eslint . --fix", "npx prettier --write src", "npx prettier -w src", "npx vitest run -u", "npx vitest --update", "npx tsc", "npx next lint --fix", "npx prisma generate", "npx tsx scripts/seed.ts", "npm install"] {
             assert!(read(c) != Install::Other && !read(c).only_looks(c), "{c}");
         }
         assert_eq!(TOOLS[LOOKS], "tsx");

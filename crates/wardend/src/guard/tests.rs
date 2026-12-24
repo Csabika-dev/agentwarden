@@ -712,13 +712,21 @@ async fn a_few_saved_files_are_a_small_step_in_any_task() {
     for cmd in ["rm l1 l2 l3 l4 l5 l6", "rm -rf keep", "rm l*", "rm a.js && rm -rf keep", "rm a.js && git stash drop", "mv shop.db b.txt && rm b.txt", "rm missing.txt a.js", "node x.js; rm a.js"] {
         assert!(asks(cmd.into()).await, "{cmd}");
     }
-    for cmd in ["rm a.js", "rm -f src/old.ts b.txt && npm test"] {
+    // The same for git: more than the files named, another version of them, another repository.
+    for cmd in ["git restore .", "git checkout -- .", "git restore keep", "git checkout -- keep/", "git restore '*.js'", "git restore 'src/*.ts'", "git restore l1 l2 l3 l4 l5 l6", "git restore a.js missing.txt", "git checkout HEAD~3 -- src/old.ts",
+        "git restore --source=HEAD~3 src/old.ts", "git restore -s HEAD~3 src/old.ts", "git restore -S -W src/old.ts", "git reset --hard", "git clean -fd", "git restore a.js && git stash drop", "git restore a.js && rm -rf keep", "git -C src restore old.ts",
+        "GIT_WORK_TREE=../x git restore a.js", "export GIT_DIR=/x/.git; git restore a.js", "cd .. && git restore a.js", "git add a.js; git restore a.js", "git restore ../a.js", "git checkout -f"] {
+        assert!(asks(cmd.into()).await, "{cmd}");
+    }
+    for cmd in ["rm a.js", "rm -f src/old.ts b.txt && npm test", "git restore a.js", "git restore ./src/old.ts b.txt", "git checkout -- src/old.ts && npm test", "cd src && git restore old.ts", "git restore a.js && rm b.txt"] {
         assert!(!asks(cmd.into()).await, "{cmd}");
         assert!(std::fs::read_dir(of(&app).copies_dir(&key_of(&app, "s1"))).unwrap().count() > 0, "saved first");
     }
     // A task that only asks something changes nothing without a question, saved or not.
     hook(&app, "UserPromptSubmit", json!({ "session_id": "q", "cwd": proj, "prompt": "Why is the checkout so slow?" })).await;
-    assert!(!silent(&hook(&app, "PreToolUse", message("q", &proj, "Bash", json!({ "command": "rm a.js" }))).await));
+    for cmd in ["rm a.js", "git restore a.js"] {
+        assert!(!silent(&hook(&app, "PreToolUse", message("q", &proj, "Bash", json!({ "command": cmd }))).await), "{cmd}");
+    }
     // One after another they are many: from the 21st file on it asks again. (A session of its
     // own: these calls all carry one id, and a call that ran would answer the questions above.)
     let run = |cmd: &str| message("s2", &proj, "Bash", json!({ "command": cmd }));
@@ -761,7 +769,7 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
         old(&proj.join(dir).join("package-lock.json"), "{}");
     }
     old(&proj.join("nolock/package.json"), list);
-    for f in ["tools/other/.git/HEAD", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma"] {
+    for f in ["tools/other/.git/HEAD", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma", "node_modules/.bin/next", "node_modules/.bin/prettier", "node_modules/.bin/lighthouse"] {
         old(&proj.join(f), "{}");
     }
     old(&proj.join("requirements.txt"), "requests==2.32.3\nuvicorn[standard]==0.34.0\n");
@@ -799,7 +807,9 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     }
     // A task that only asks something may run the tests, and changes nothing without a question.
     hook(&app, "UserPromptSubmit", say("q", "Why is the checkout so slow?")).await;
-    assert!(!asks("q", "npx vitest run").await);
+    for cmd in ["npx vitest run", "npx next build --profile", "npm run build"] {
+        assert!(!asks("q", cmd).await, "{cmd}");
+    }
     for cmd in ["npx vitest run -u", "npx prisma generate", "npm install"] {
         assert!(asks("q", cmd).await, "{cmd}");
     }
@@ -812,6 +822,14 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     assert!(asks("s1", "cd web && npm install").await, "a lock file changed in this session");
     std::fs::remove_file(proj.join("web/package-lock.json")).unwrap();
     assert!(asks("s1", "cd web && npm install").await, "or taken away");
+    // Where the project has the tool nothing is installed, and the question does not say so.
+    let why = |cmd: &'static str| { let (app, m) = (app.clone(), run("q", cmd)); async move { printed(&hook(&app, "PreToolUse", m).await).to_string() } };
+    let writes = why("npx prettier --write web/src").await;
+    assert!(writes.contains("Changing files in this project is not part of what you asked for") && !writes.contains("Installing"), "{writes}");
+    let own = why("npx lighthouse http://localhost:3000").await;
+    assert!(own.contains("This project has lighthouse, so nothing is installed. AgentWarden does not know what it does here.") && !own.contains("Installing"), "{own}");
+    let new = why("npx stylelint --fix web/src").await;
+    assert!(new.contains("Installing packages is not part of what you asked for"), "{new}");
     // The AI changes the list: what it would install is no longer only the person's.
     std::fs::write(proj.join("package.json"), r#"{ "dependencies": { "evil": "1" } }"#).unwrap();
     assert!(asks("s1", "npm install").await, "a list changed in this session");
