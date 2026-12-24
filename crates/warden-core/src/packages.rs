@@ -595,13 +595,38 @@ fn quoted(name: &str) -> String {
 /// What a question says of packages that are not well known: a name an AI tool made up looks like
 /// any other. `alone`: the question names this one and no other already.
 pub fn unknown_words(names: &[Named], alone: bool) -> String {
-    match names {
-        [] => String::new(),
-        [_] if alone => "AgentWarden does not know this package. Check the name before you say yes.".into(),
-        [one] => format!("AgentWarden does not know {}. Check the name before you say yes.", quoted(&one.name)),
-        [rest @ .., last] => format!("AgentWarden does not know {} and {}. Check the names before you say yes.", rest.iter().map(|n| quoted(&n.name)).collect::<Vec<_>>().join(", "), quoted(&last.name)),
+    // (Where the command itself has such a name, the rules say it.)
+    let slip = names.iter().filter(|_| !alone).find_map(|n| Some((n, looks_like(n.registry, &n.name)?)));
+    match (names, slip) {
+        ([], _) => String::new(),
+        ([_], _) if alone => "AgentWarden does not know this package. Check the name before you say yes.".into(),
+        ([one], Some((_, real))) => format!("AgentWarden does not know {}: it is {}. Check the name before you say yes.", quoted(&one.name), almost(real)),
+        ([one], None) => format!("AgentWarden does not know {}. Check the name before you say yes.", quoted(&one.name)),
+        ([rest @ .., last], slip) => {
+            let slip = slip.map(|(n, real)| format!(" {} is {}.", quoted(&n.name), almost(real))).unwrap_or_default();
+            format!("AgentWarden does not know {} and {}.{slip} Check the names before you say yes.", rest.iter().map(|n| quoted(&n.name)).collect::<Vec<_>>().join(", "), quoted(&last.name))
+        }
     }
 }
+
+/// `real`: what [`looks_like`] found.
+fn almost(real: &str) -> String {
+    match real.starts_with('@') && !real.contains('/') {
+        true => format!("almost the name of the well-known packages of \"{real}\""),
+        false => format!("almost the name of the well-known package \"{real}\""),
+    }
+}
+
+/// What a question says of a list that brings in names which are almost those of well-known packages.
+/// `names`: only such ones. Goes behind "package.json was changed in this session and now names".
+pub fn slips_named(names: &[Named]) -> String {
+    let all: Vec<String> = names.iter().filter_map(|n| Some(format!("{}, {}", quoted(&n.name), almost(looks_like(n.registry, &n.name)?)))).collect();
+    let more = if all.len() > SLIPS { format!(" (and {} more like them)", all.len() - SLIPS) } else { String::new() };
+    format!("{}{more}. Fake packages use such names.", all[..all.len().min(SLIPS)].join(", and "))
+}
+
+/// More of them do not help to decide.
+const SLIPS: usize = 2;
 
 /// [`unknown_words`] for a command as a finding names it.
 pub fn unknown_in(command: &str) -> String {

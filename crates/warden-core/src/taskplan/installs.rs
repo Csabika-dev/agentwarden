@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::guard::{command_words, target_text, Sh, Words};
-use crate::packages::{takes_value, versioned, Registry};
+use crate::packages::{takes_value, versioned, Named, Registry};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Install {
@@ -374,6 +374,21 @@ pub fn added(file: &str, before: Option<&str>, now: &str) -> Option<Vec<String>>
             lines(now).iter().filter(|l| !known.contains(l)).map(name).collect()
         }
         _ => None,
+    }
+}
+
+/// All names a list of the project holds, for a look at the names alone: whatever else is wrong with
+/// it, these are read. (Only `package.json` and the lists for `pip`.)
+pub fn names_in(file: &str, text: &str) -> Vec<Named> {
+    let text = text.trim_start_matches('\u{feff}');
+    let of = |registry: Registry, names: Vec<String>| names.into_iter().map(|name| Named { registry, name }).collect();
+    match file.rsplit('/').next().unwrap_or_default() {
+        "package.json" => {
+            let list: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+            of(Registry::Npm, NAMED_IN.iter().filter_map(|part| list.get(part)?.as_object()).flat_map(|all| all.keys().cloned()).collect())
+        }
+        f if f.ends_with(".txt") || f.ends_with(".in") => of(Registry::Pypi, text.lines().filter_map(|l| Registry::Pypi.plain_name(&l.split(" #").next()?.split(';').next()?.replace(' ', "")).map(str::to_string)).collect()),
+        _ => vec![],
     }
 }
 
