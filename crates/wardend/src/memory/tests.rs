@@ -117,8 +117,9 @@ fn left_out(sh: &Shared, why: &str) -> u64 {
     sh.left_out.lock().unwrap().get(why).copied().unwrap_or(0)
 }
 
+/// The newest first.
 fn events(app: &AppRef, action: &str) -> Vec<Event> {
-    app.audit.query(&Filter { category: Some("memory".into()), ..Default::default() }).into_iter().filter(|e| e.action == action).collect()
+    app.audit.query(&Filter { category: action.split('.').next().map(Into::into), ..Default::default() }).into_iter().filter(|e| e.action == action).collect()
 }
 
 #[test]
@@ -582,7 +583,7 @@ async fn a_file_called_a_false_alarm_is_read_without_a_warning() {
             assert_eq!(st, StatusCode::OK, "{v}");
             let warned = v.to_string().contains("AgentWarden notice");
             let (_, state) = send(&app, "GET", "/api/guard/state", Some(&app.tokens.user), None).await;
-            let e = events(&app, "guard.injection").pop().unwrap();
+            let e = events(&app, "guard.injection").remove(0);
             (warned, state["alarm"]["kind"] == "injection", state["today"]["injections"].as_u64().unwrap(), e)
         }
     };
@@ -597,7 +598,7 @@ async fn a_file_called_a_false_alarm_is_read_without_a_warning() {
     let (warned, red, counted, _) = read("two", &p, &file).await;
     assert_eq!((warned, red, counted), (true, true, 2), "it is only a memory so far");
     assert_eq!(send(&app, "POST", &format!("/api/memory/{id}/dismiss"), Some(&app.tokens.user), Some(json!({}))).await.0, StatusCode::OK);
-    let two = events(&app, "guard.injection").pop().unwrap().details["session"].as_str().unwrap().to_string();
+    let two = events(&app, "guard.injection")[0].details["session"].as_str().unwrap().to_string();
     assert_eq!(send(&app, "POST", &format!("/api/guard/sessions/{two}/trust"), Some(&app.tokens.user), Some(json!({}))).await.0, StatusCode::OK);
 
     // The same file, and a copy of it elsewhere, in new sessions.

@@ -322,8 +322,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
   person `FOR_USER`. Lockdown takes back the yeses of every session, answers
-  the questions open in AgentWarden *no* and ends a pause. One that is open in the tool itself
-  cannot be closed: a yes there still runs the step, and holds for that step only. Lockdown that starts while an action's
+  the questions open in AgentWarden *no* and ends a pause. A question that is open in the
+  tool itself cannot be closed: a yes there still runs the step, and holds for that step only. Lockdown that starts while an action's
   files are being copied still refuses it. What the fixed rules block anyway is
   recorded as `rule`, not `lockdown`. A refusal by lockdown does not count against a tool's
   trust score, nor as "blocked" in the incident report.

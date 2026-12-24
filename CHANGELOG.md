@@ -47,8 +47,10 @@ What is new in each version, in plain words. The full list of commits is on
   later delete of it was not asked about, and it was not saved first. Now it is.
 - **The spending limit of a sandbox could be passed.** Text that called itself an image was hardly counted. In a test with
   a limit of $1, 20 such requests went through that would have cost $73. Now none does: only real pictures count as pictures.
-  Many small PDFs at once were counted far too low as well: with a limit of $5, requests for $101 went through. Now a PDF
-  that nobody could measure counts as the longest one the model can read, and the same test ends at $1.81.
+  Many PDFs at once, small files with many pages, were counted far too low as well: with a limit of $5, requests for $101
+  went through. Now a PDF that nobody could measure counts as the longest one the model can read, and the same test ends
+  at $1.81. Prompts made of random characters can still go over a limit, by at most about what was left
+  ([why](docs/features/gateway.md#limits-honest)).
 - **A protected folder that is a link was open to a tool's own Read, Write and searches**, for example a folder you moved
   to a second disk. Now it is protected under both names.
 - **Undo could write through a link.** When a program had put a link where a folder was, Undo wrote the file to the place
@@ -116,7 +118,10 @@ What is new in each version, in plain words. The full list of commits is on
   was up to four times too high), and a PDF as the provider counts it. Eight questions about a 500 kB PDF now fit into $2;
   before, it was one. A conversation that uses Claude's fallback models or its own summaries gets much further too.
 - **More kinds of keys stay out of what a sandbox sends to its AI,** and so do passwords in addresses. Code that only
-  handles a password, such as `password = form.password`, is no longer cut up on the way.
+  handles a password, such as `connect(user, password=creds.password)`, is no longer cut up on the way.
+- **The activity record and the API usage page count everything the AI read.** An entry could say "It read 4 tokens" when
+  it was 30,004, because text from the AI's cache was left out. When an answer broke off, or when the spending limit allows
+  only a shorter one, the entry says so.
 - **One key is one line in the record.** An AI program sends its whole conversation again with every request; a removed
   key was recorded each time and lowered the sandbox's trust score each time.
 - **A program cannot flood the record** with refused connections and requests: after the first 20, one entry every ten
@@ -167,11 +172,15 @@ What is new in each version, in plain words. The full list of commits is on
 - The incident report can be read in a narrow window.
 - When you sign out of Windows or shut it down, AgentWarden writes its last entry first. Before, the record ended in the
   middle, as if something had stopped it.
+- When the activity record cannot be opened, for example because another program is using it, AgentWarden names the file
+  and says what to do. Before, it was "Access is denied" and nothing else.
 - The record no longer says "You" for what the security test did with its own sandbox.
 - A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
 - In Claude Code, the line about what a task may do now says that it comes from AgentWarden.
 - Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
   a note was changed.
+- Long decimal numbers reach a sandbox's AI exactly as they were written. Before, about one in nine numbers with 16 or 17
+  digits arrived with another last digit, and the newest Claude models could then refuse to go on with that conversation.
 - A newer Claude Code that sends feature names AgentWarden does not know keeps working in a sandbox; before, every request
   was refused.
 - A damaged sandbox keeps its place in the menu and says what is wrong, instead of disappearing.
