@@ -321,15 +321,15 @@ fn in_git(args: &[String]) -> Option<String> {
 fn in_parallel(args: &[String]) -> Option<String> {
     let at = args.iter().position(|a| a.starts_with(":::"))?;
     let command = args[own(&args[..at], PARALLEL.0, PARALLEL.1)..at].join(" ");
-    let each = args[at + 1..].iter().filter(|a| !a.starts_with(":::")).take(200).map(|a| match command.as_str() {
+    let each = args[at + 1..].iter().filter(|a| !a.starts_with(":::")).map(|a| match command.as_str() {
         "" => a.clone(),
         c if c.contains("{}") => c.replace("{}", a),
         c => format!("{c} {a}"),
     });
-    // (A long command with many arguments is not written out in full.)
     let mut out = String::new();
     for line in each {
-        if out.len() + line.len() > super::shell::MAX_COMMAND {
+        // (Longer than a command is read: then that is said, and more of it changes nothing.)
+        if out.len() > super::shell::MAX_COMMAND {
             break;
         }
         out += &line;
@@ -453,6 +453,27 @@ pub(super) fn runs_input(p: &str, args: &[String]) -> Option<Sh> {
         _ => false,
     };
     reads.then_some(Sh::Bash)
+}
+
+/// The module python is told to run, in small letters, and where its own arguments begin:
+/// `-m pip install x`, `-W ignore -um pip`, `-mpip`.
+pub(crate) fn module(p: &str, args: &[String]) -> Option<(String, usize)> {
+    let mut k = 0;
+    while let Some(a) = args.get(k).filter(|_| matches!(p, "python" | "python3" | "py")).and_then(|a| a.strip_prefix('-')) {
+        k += 1;
+        // The first letter that takes a value has the rest of its word, or the next one.
+        let Some((at, letter)) = a.char_indices().find(|(_, c)| matches!(c, 'm' | 'c' | 'W' | 'X' | 'Q')).filter(|_| !a.starts_with('-')) else {
+            k += usize::from(a == "-check-hash-based-pycs");
+            continue;
+        };
+        let value = Some(&a[at + 1..]).filter(|v| !v.is_empty());
+        match letter {
+            'm' => return value.or(args.get(k).map(String::as_str)).map(|m| (m.to_ascii_lowercase(), k + usize::from(value.is_none()))),
+            'c' => return None,
+            _ => k += usize::from(value.is_none()),
+        }
+    }
+    None
 }
 
 /// The code an interpreter is given on the line itself: `python3 -c x`, also `-uc x`, `-E -c x`

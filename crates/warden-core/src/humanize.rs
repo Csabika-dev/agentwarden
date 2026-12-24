@@ -584,6 +584,8 @@ fn sentence(e: &Event) -> String {
         "audit.recovered" | "audit.write_recovered" => "The activity record recovered from an interrupted write; the damaged part was set aside.".into(),
         "audit.write_failed" => "WARNING: AgentWarden could not write to the activity record.".into(),
         "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match what AgentWarden had noted about its end. Entries may be missing. A power cut can cause that, and so can somebody who removes entries.".into(),
+        "audit.file_replaced" => format!("WARNING: a file of the activity record was deleted, moved or replaced while AgentWarden was running. AgentWarden wrote it again.{}",
+            if d(e, "complete").and_then(|c| c.as_bool()) == Some(false) { " Entries are missing: a part of it had been removed before." } else { " No entry is missing." }),
         "monitor.error" => format!("A monitor had a problem.{}", because(&ds(e, "error"))),
         _ => {
             let words = e.action.replace(['.', '_'], " ");
