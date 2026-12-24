@@ -17,7 +17,8 @@
 //! A fingerprint is not written after every record. What the log finds itself when it is opened,
 //! because its head file does not fit, is therefore a finding too ([`Own`]). It is a record of its
 //! own, so it is still there at every later start, and it stays open until the person has said
-//! that they know about it, or until a fingerprint shows that nothing was missing.
+//! that they know about it, or until a fingerprint shows that nothing was missing. So is a file
+//! that was taken away while the log had it open, although the log wrote it again.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -128,7 +129,8 @@ pub struct Verdict {
     pub state: State,
     /// Mismatch only: changed | order | unreadable | rewritten | cut | cut_and_continued |
     /// started_over | file (the record itself could not be read) | replaced (it held another
-    /// record than the head file named).
+    /// record than the head file named) | put_back (its file was deleted, moved or replaced while
+    /// it was in use, and written again: no record is missing).
     /// Unclear only: started_over | other_name (fingerprints under another folder's name fit
     /// only a part of it) | crowded (not every fingerprint could be read) | no_head (nothing said
     /// where the record had ended).
@@ -180,7 +182,14 @@ impl Verdict {
     pub fn gap(&self) -> bool {
         self.state == State::Mismatch && self.kind.is_some_and(gap)
     }
+
+    /// Somebody took the record's file away, but the record is what it was.
+    pub fn put_back(&self) -> bool {
+        self.state == State::Mismatch && self.kind == Some(PUT_BACK)
+    }
 }
+
+pub(crate) const PUT_BACK: &str = "put_back";
 
 pub(crate) fn gap(kind: &str) -> bool {
     matches!(kind, "cut" | "cut_and_continued")
@@ -196,9 +205,15 @@ pub struct Past {
 }
 
 impl Past {
-    /// Entries are missing, or were others. Otherwise it is only not known whether some are.
+    /// Entries are missing, or were others. Otherwise it is only not known whether some are, or
+    /// none is ([`Self::put_back`]).
     pub fn certain(&self) -> bool {
-        self.kind != "no_head"
+        self.kind != "no_head" && !self.put_back()
+    }
+
+    /// As [`Verdict::put_back`].
+    pub fn put_back(&self) -> bool {
+        self.kind == PUT_BACK
     }
 
     pub fn gap(&self) -> bool {
@@ -337,8 +352,9 @@ fn gone(earlier: &[&Anchor], first: Option<DateTime<Utc>>, when: &dyn Fn(DateTim
 
 // ---------------------------------------------------------------- what the log noticed itself
 
-/// Something the log noticed about itself when it was opened and wrote down as a record, with a
-/// key. (Earlier versions wrote no key, so what they noticed is only a line in the record.)
+/// Something the log noticed about itself, when it was opened or while it was in use, and wrote
+/// down as a record, with a key. (Earlier versions wrote no key, so what they noticed is only a
+/// line in the record.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Own {
     key: String,
@@ -356,6 +372,9 @@ enum What {
     Another { seq: u64 },
     /// There was no head file, or it said nothing.
     NoHead,
+    /// A file was deleted, moved or replaced while the log had it open, and written again.
+    /// `head`: only the head file. `whole`: with every record.
+    PutBack { head: bool, whole: bool },
 }
 
 /// Both explanations, for the person to choose from: nothing here can tell them apart.
@@ -363,11 +382,15 @@ const LOST: &str = "A power cut, a full disk or an older copy that was put back 
 
 impl Own {
     fn read(at: &str, action: &str, d: &serde_json::Value) -> Option<Self> {
-        if !matches!(action, "audit.head_mismatch" | "audit.head_missing") {
+        if !matches!(action, "audit.head_mismatch" | "audit.head_missing" | "audit.file_replaced") {
             return None;
         }
         let end = (d["log_seq"].as_u64()?, d["log_head_hash"].as_str()?.to_string());
         let what = match d["head_file_seq"].as_u64() {
+            _ if action == "audit.file_replaced" => What::PutBack {
+                head: d["files"].as_array().is_some_and(|f| f.iter().all(|f| f.as_str().is_some_and(|f| f.ends_with(".head")))),
+                whole: d["complete"] == true,
+            },
             Some(s) if s > end.0 => What::Missing { up_to: s },
             Some(seq) => What::Another { seq },
             None => What::NoHead,
@@ -375,16 +398,26 @@ impl Own {
         Some(Self { key: d["key"].as_str()?.to_string(), at: ts(at), what, end })
     }
 
-    /// Records are gone or were others. Otherwise that is what nobody knows.
-    fn certain(&self) -> bool {
-        self.what != What::NoHead
+    /// 2: records are gone or were others. 1: none is, but somebody took a file away. 0: whether
+    /// any is gone is what nobody knows. What counts more is shown first.
+    fn weight(&self) -> u8 {
+        match self.what {
+            What::NoHead => 0,
+            What::PutBack { whole: true, .. } => 1,
+            _ => 2,
+        }
+    }
+
+    fn put_back(&self) -> bool {
+        matches!(self.what, What::PutBack { .. })
     }
 
     fn kind(&self) -> &'static str {
         match self.what {
-            What::Missing { .. } => "cut",
+            What::Missing { .. } | What::PutBack { whole: false, .. } => "cut",
             What::Another { .. } => "replaced",
             What::NoHead => "no_head",
+            What::PutBack { .. } => PUT_BACK,
         }
     }
 
@@ -393,7 +426,7 @@ impl Own {
         match self.what {
             What::Missing { up_to } => (Some(self.end.0 + 1), Some(up_to)),
             What::Another { seq } => (None, Some(seq)),
-            What::NoHead => (None, None),
+            What::NoHead | What::PutBack { .. } => (None, None),
         }
     }
 
@@ -403,6 +436,7 @@ impl Own {
             What::Missing { up_to } => up_to >= from && self.end.0 < to,
             What::Another { seq } => seq >= from,
             What::NoHead => self.end.0 < to,
+            What::PutBack { .. } => false,
         }
     }
 
@@ -416,6 +450,15 @@ impl Own {
             }
             What::Another { seq } => format!("The record is not the one that AgentWarden left: when it started{on}, entry #{seq} was another one than it had noted. An older copy that was put back can cause that, and so can somebody who changes the record."),
             What::NoHead => format!("When AgentWarden started{on}, the small file that remembers where the record ends was missing or damaged. So it cannot say whether the newest entries were all there. A power cut can cause that, and so can somebody who removes entries."),
+            What::PutBack { head, whole } => {
+                let noticed = self.at.map(|t| format!(" (noticed on {})", when(t))).unwrap_or_default();
+                let (file, then) = match (head, whole) {
+                    (true, _) => ("the small file that remembers where its activity record ends", "AgentWarden wrote it again, so nothing is missing."),
+                    (_, true) => ("the file of its activity record", "AgentWarden still had it open and wrote it again, so no entry is missing."),
+                    _ => ("the file of its activity record", "A part of it had been removed before that. AgentWarden wrote the rest again, so entries are missing."),
+                };
+                format!("While AgentWarden was running, {file} was deleted, moved or replaced{noticed}. {then} A clean-up program or an older copy that was put back can cause that, and so can somebody who wants entries gone.")
+            }
         }
     }
 }
@@ -747,7 +790,7 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
             Some(a) if a.person => v.past.push(Past { kind: o.kind(), sentence: o.sentence(&when), known: rfc(a.proof.or(a.at).unwrap_or(i.now)) }),
             Some(_) => {}
             // The run before ended in order with exactly this record, and none began after it.
-            None if last(o, Why::End) && !last(o, Why::Start) => v.explained.push(o.key.clone()),
+            None if last(o, Why::End) && !last(o, Why::Start) && !o.put_back() => v.explained.push(o.key.clone()),
             None => {
                 open.push(o);
                 continue;
@@ -757,33 +800,37 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     }
     // Seen twice, by the head file and by a fingerprint: one finding, one answer. (An answer that
     // was given already named what belongs to it, so what is still open came later.)
-    let (same, mut open): (Vec<&Own>, Vec<&Own>) = open.into_iter().partition(|o| while_stopped && v.known.is_none() && match (v.from_seq, v.to_seq) {
+    let (same, mut open): (Vec<&Own>, Vec<&Own>) = open.into_iter().partition(|o| while_stopped && !o.put_back() && v.known.is_none() && match (v.from_seq, v.to_seq) {
         (Some(f), Some(t)) => o.meets(f, t),
         _ => o.end.0 == 0,
     });
     v.also.extend(same.iter().map(|o| o.key.clone()));
-    open.sort_by_key(|o| (o.certain(), o.at, o.end.0));
+    open.sort_by_key(|o| (o.weight(), o.at, o.end.0));
     // An alarm that nobody has answered comes before one that somebody knows about.
     if let Some(o) = open.pop().filter(|o| match v.state {
         State::Mismatch => v.known.is_some(),
-        State::Unclear => o.certain(),
+        State::Unclear => o.weight() > 0,
         _ => true,
     }) {
+        // Whoever knows that entries are missing need not be asked about less. The other way round
+        // it is not so: that comes up after this one was answered.
+        let (alike, later): (Vec<&Own>, Vec<&Own>) = open.into_iter().partition(|x| o.weight() == 2 || x.kind() == o.kind());
+        v.notes.extend(later.iter().map(|x| x.sentence(&when)));
         match (v.kind, v.known.as_deref().and_then(ts)) {
             (Some(_), Some(t)) => v.notes.insert(0, format!("{} You said on {} that you know about this.", v.sentence, when(t))),
             (Some(_), None) => v.notes.insert(0, v.sentence.clone()),
             _ => {}
         }
-        v.state = if o.certain() { State::Mismatch } else { State::Unclear };
+        v.state = if o.weight() > 0 { State::Mismatch } else { State::Unclear };
         (v.kind, v.key, v.known) = (Some(o.kind()), Some(o.key.clone()), None);
         (v.from_seq, v.to_seq) = o.range();
         v.sentence = o.sentence(&when);
-        let mut times: Vec<String> = open.iter().filter_map(|x| x.at).map(when).collect();
+        let mut times: Vec<String> = alike.iter().filter_map(|x| x.at).map(when).collect();
         times.dedup();
         if let Some(newest) = times.pop() {
             v.sentence += &format!(" Something like that was also found on {newest}{}.", if times.is_empty() { String::new() } else { format!(" and {} before that", n_of(times.len() as u64, "time", "times")) });
         }
-        v.also = open.iter().map(|x| x.key.clone()).collect();
+        v.also = alike.iter().map(|x| x.key.clone()).collect();
     } else if let (State::Intact, Some(t), false) = (v.state, oldest, v.past.is_empty()) {
         v.sentence = format!("Apart from what you know about, the record is unchanged since {}.", day(local(t), now));
     }

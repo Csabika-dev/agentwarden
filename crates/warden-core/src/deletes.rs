@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::guard::{clip, command_words, hide_secrets, named, quoted, Action, Context, GuardConfig, Sh, Words};
 
-/// Targets kept for one action; more are said to be unclear rather than looked up.
-pub const MAX_TARGETS: usize = 64;
+/// Targets kept for one action. More than that are not looked up, and that is a question.
+pub const MAX_TARGETS: usize = 1_000;
 
 /// One thing an action deletes.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -73,12 +73,15 @@ impl Plan {
 
     /// A path a delete names, in normal form. One whose folder is not known is unclear.
     /// `named`: the same in the letter case it was written, when that is known.
-    pub(crate) fn target(&mut self, path: &str, named: Option<String>, recursive: bool, raw: &str) {
+    /// False: there are more of them than are looked up.
+    pub(crate) fn target(&mut self, path: &str, named: Option<String>, recursive: bool, raw: &str) -> bool {
         if !crate::guard::paths::is_absolute(path) {
-            return self.unclear(raw);
+            self.unclear(raw);
+            return true;
         }
         if self.targets.len() >= MAX_TARGETS {
-            return self.unclear("and more files than AgentWarden looks up for one command");
+            self.unclear("and more files than AgentWarden looks up for one command");
+            return false;
         }
         let named = named.filter(|n| n.to_lowercase() == path).unwrap_or_default();
         let bare = raw.trim().trim_matches(['"', '\'']);
@@ -87,6 +90,7 @@ impl Plan {
         if !self.targets.contains(&t) {
             self.targets.push(t);
         }
+        true
     }
 
     pub(crate) fn unclear(&mut self, raw: &str) {

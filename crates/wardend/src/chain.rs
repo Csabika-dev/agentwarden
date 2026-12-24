@@ -1277,6 +1277,15 @@ pub fn not_trusted(app: &AppRef, s: &SessionView) -> bool {
     mark_of(app, s).is_some()
 }
 
+/// The project folders this part knows: those the person marked as "not trusted", then those that
+/// were checked, the latest first. Memory only.
+pub fn known_projects(app: &AppRef) -> Vec<String> {
+    let Some(chain) = loaded(app) else { return vec![] };
+    let mut out: Vec<String> = chain.untrusted.read().unwrap().iter().map(|m| m.path.clone()).collect();
+    out.extend(chain.results.lock().unwrap().projects.iter().rev().map(|p| p.root.clone()));
+    out
+}
+
 /// The person's mark on a project, without the dashboard.
 #[cfg(test)]
 pub fn mark_for_test(app: &AppRef, folder: &Path, untrusted: bool) {

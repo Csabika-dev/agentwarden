@@ -884,13 +884,16 @@ impl Guard {
         // The problem the light shows, if any: the page offers "Mark as seen" only where
         // looking changes the light.
         let problem = first.as_ref().and_then(|(_, _, about)| if let About::Problem(kind) = about { Some(*kind) } else { None });
+        // What the light says about a tool stays until something is done about it.
+        let mut concern = None;
         let (light, reason) = if let Some((light, why, _)) = first {
             (light, why)
         } else if let Some(p) = &paused {
             let until = parse_time(&p.until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
             ("yellow", hz_light::paused(p.tool.as_deref(), &until))
-        } else if let Some(t) = tools.iter().find(|t| attention.contains(&&t["id"])) {
-            ("yellow", format!("{} needs attention.", clip(t["name"].as_str().unwrap_or("An AI tool"), 60)))
+        } else if let Some(c) = crate::integrations::concern(&tools) {
+            let c = concern.insert(c);
+            ("yellow", c.todo.iter().fold(c.what.clone(), |said, todo| format!("{said} {todo}")))
         } else if protected.is_empty() {
             ("green", hz_light::NONE_PROTECTED.to_string())
         } else {
@@ -901,7 +904,8 @@ impl Guard {
         json!({
             "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected, "attention": attention,
             "pending": pending, "today": today, "last": s.last, "lockdown": crate::lockdown::is_on(app),
-            "problem": problem, "problem_stays": problem.is_some_and(stays), "changes_noted": self.changes_noted.load(Ordering::Relaxed),
+            "problem": problem.or(concern.as_ref().and_then(|c| c.kind)), "problem_stays": problem.is_some_and(stays) || concern.as_ref().is_some_and(|c| c.kind.is_some()), "todo": concern.and_then(|c| c.todo),
+            "changes_noted": self.changes_noted.load(Ordering::Relaxed),
             "copies": { "bytes": self.copied(), "limit_bytes": super::backup::max_total(&self.data) },
         })
     }

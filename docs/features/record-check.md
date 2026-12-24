@@ -41,7 +41,7 @@ part reads those fingerprints back and compares.
   | unchanged | It fits together, and the comparison found nothing. Or it began with this start of AgentWarden |
   | not compared yet | It fits together, and the comparison of this start is not finished |
   | not confirmed | It fits together, but there was nothing to compare it with: entries that were changed or removed while AgentWarden was stopped would not be noticed |
-  | needs a look | "It cannot tell", below |
+  | needs a look | "It cannot tell" and "Somebody takes the file away", below |
   | changed or damaged | The chain or the comparison does not fit |
   | not complete | Entries are missing, or new ones do not reach the disk |
 
@@ -65,6 +65,14 @@ part reads those fingerprints back and compares.
 
   A power cut looks the same: AgentWarden does not wait for the disk after every entry, so the newest ones can be
   lost with the power. When the program is only ended, even by force, nothing is lost and nothing is reported.
+- **Somebody takes the file away while AgentWarden runs** (deletes, moves or replaces it, or the small file next
+  to it):
+  - On Windows this is refused as long as AgentWarden runs.
+  - Linux and macOS allow it. AgentWarden still has the file open then, and looks before each entry and every
+    5 seconds whether the name leads to it. If not, it writes the record again with everything in it, and keeps
+    another file that lies in its place as `audit.jsonl.replaced-…`. No entry is missing. There is a critical
+    entry and a red light all the same, until you say **I know about this**: a clean-up program can be the
+    reason, and so can somebody who wants entries gone.
 - **It cannot tell**: a medium entry and a yellow light, and the page says "Have a look" with both
   explanations. Four cases:
   - An earlier record is gone and everything in the folder seems to be new. That is what removing AgentWarden
@@ -132,7 +140,9 @@ not be read to its end, the page says that too.
 - The system's log reaches back only so far: it drops old entries when it is full. A change made before the
   oldest fingerprint that is left is not noticed by the comparison. The sentence says how far back it goes.
 - Entries newer than the newest fingerprint are covered by the chain alone. Fingerprints are written at the
-  start, at the end, on lockdown, and every 10 minutes or 1,000 entries in between.
+  start, at the end, on lockdown, and every 10 minutes or 1,000 entries in between. At a sign-out or shutdown of
+  Windows the tray sees to it that AgentWarden ends in order. Without the tray, Windows does not tell AgentWarden
+  about it: then the last entry and its fingerprint are missing. That raises no alarm.
 - A program running as you can write entries into the system's log too. With that it can:
   - cause a false alarm;
   - fill the log until its oldest entries, and with them the older fingerprints, are dropped. When they are
@@ -150,6 +160,12 @@ not be read to its end, the page says that too.
   start, and the same once its fingerprint has been dropped from the log. An answer about missing entries that
   only the small file showed is the exception: that finding stays in the record for good, so the answer in the
   record counts as well once the system's log does not reach back to it.
+- A file that is emptied or cut, but not taken away, is not written again: what was in it is gone. AgentWarden
+  notices within 5 seconds that it became shorter: a critical entry, and the light turns red. Changes that keep its
+  length are noticed at the next reading, and without an open page, an export or a report that is the next start.
+- When another program keeps the record's file open in a way that rules out holding it, AgentWarden on Windows
+  starts without holding it. Then a file that is taken away is written again as on Linux, but one that is replaced is
+  only noticed at the next reading of the whole record.
 - Entries that are cut off the end are noticed when the small file was left as it was, or when a fingerprint
   named one of them. Somebody who also adapts the small file removes what was written since the last
   fingerprint without a trace: at most 10 minutes or 1,000 entries.
@@ -176,6 +192,9 @@ not be read to its end, the page says that too.
   to its beginning then, and the result follows in the next entry.
 - `audit.head_mismatch` or `audit.head_missing` when the record does not end where the small file says, or that
   file is missing or damaged. It is written before anything else, with a `key` that later starts know it by.
+- `audit.file_replaced` (critical) when one of the two files was taken away while AgentWarden ran, with a `key` too:
+  `files` names them, `kept` what lay in their place, and `complete` is false when a part of the record had been
+  removed before that.
 - `auditcheck.checked` once per start, with the sentence and the numbers. With `settled`, it also says that a
   fingerprint explained what a start had found; the keys are in it, and it has a fingerprint of its own.
 - `auditcheck.mismatch` (critical), once per finding and start, also when it is found while AgentWarden runs.
@@ -210,8 +229,12 @@ not be read to its end, the page says that too.
   waiting for the disk. A process that ends between them leaves a head file that is one behind, which is fine.
   `audit.head` is overwritten in place and never emptied; a new one gets its name when it is complete. What a start
   finds is written into the record before `audit.head` is touched.
-- `cargo test -p warden-core audit::tests` ends a start before each single change of a file, and kills a real
-  process 25 times at a random moment (`WARDEN_TEST_KILLS=500` for more).
+- Files that are taken away: `AuditLog::open_held` opens them without sharing the right to delete (Windows). Elsewhere
+  `look()` compares device and inode of the open file with those behind the name; `auditcheck::tend(app)` calls it
+  every 5 seconds. The copy gets its name when it is complete and on the disk, and new entries wait in memory
+  meanwhile. A program that takes the file away again and again makes it written once in 10 seconds at most.
+- `cargo test -p warden-core audit::tests` ends a start, and the writing of a new copy, before each single change of a
+  file, and kills a real process 25 times at a random moment (`WARDEN_TEST_KILLS=500` for more).
 - `node tests/record-load.mjs <folder with wardend.exe>` tries all this with 200,000 entries.
 - Tests use a list in memory in place of the system's log. Unit tests never read the real one through this
   part, and write nothing into it.

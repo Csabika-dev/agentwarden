@@ -208,7 +208,7 @@ pub use unix::System;
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.
 pub(crate) use shell::{command_words, mcp_changes, Sh, Words, MAX_LAYERS};
-pub(crate) use starters::started;
+pub(crate) use starters::{module, started};
 
 /// Categories a session that read a possible prompt injection is asked about even where
 /// the profile allows them.
