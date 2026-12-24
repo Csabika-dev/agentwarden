@@ -24,6 +24,7 @@ use crate::packages::place::{self, Place};
 use crate::packages::{self, Does};
 
 mod brackets;
+mod cmd;
 mod indirect;
 use brackets::{command_end, Gives, Open, Waits};
 
@@ -346,7 +347,7 @@ fn brace_range(inner: &str) -> Option<Vec<String>> {
 // The macros below reset their state for the next word even where nothing reads it again.
 #[allow(unused_assignments)]
 fn split(cmd: &str, sh: Sh) -> Split {
-    let c: Vec<char> = cmd.chars().collect();
+    let c: Vec<char> = if sh == Sh::Cmd { cmd::blanks(cmd) } else { cmd.chars().collect() };
     let next_of = c.contains(&'{').then(|| Next::new(&c));
     let mut out = Split::default();
     let mut seg = Seg::default();
@@ -1021,8 +1022,14 @@ fn read_line(cmd: &str, sh: Sh) -> Split {
         if sh == Sh::Cmd && s.words[0].len() > 1 && s.words[0].starts_with('@') {
             s.words[0].remove(0);
         }
-        // `if exist x rd/s/q x`, `cmd/c rd/s/q x`: the command inside, too.
-        let inner = s.words.iter().skip(1).position(|w| sh == Sh::Cmd && DELETES.contains(&cmd_name(w).as_str()));
+        // `if exist x rd/s/q x`, `cmd/c rd/s/q x`, `do type.\x`: the command inside, too.
+        let condition = if sh == Sh::Cmd && s.words[0].eq_ignore_ascii_case("if") { cmd_condition(&s.words) } else { 0 };
+        let begins = |k: usize| k == condition || matches!(s.words[k - 1].to_ascii_lowercase().as_str(), "do" | "else" | "call" | "/c" | "/k" | "/r");
+        let has_more = |(k, w): (usize, &String)| {
+            let name = cmd_name(w);
+            DELETES.contains(&name.as_str()) || (name.len() < w.len() && begins(k) && (cmd::OWN.contains(&name.as_str()) || cmd::GOES.contains(&name.as_str())))
+        };
+        let inner = s.words.iter().enumerate().skip(1).position(|w| sh == Sh::Cmd && has_more(w));
         for at in inner.map(|k| k + 1).into_iter().chain([0]) {
             part_options(s, at, sh);
         }
@@ -1042,10 +1049,13 @@ fn part_options(s: &mut Seg, at: usize, sh: Sh) {
     let name = cmd_name(&s.words[at]);
     let end = name.len();
     let goes = matches!(name.as_str(), "cd" | "chdir");
+    let files = sh == Sh::Cmd && (cmd::OWN.contains(&name.as_str()) || cmd::GOES.contains(&name.as_str()));
     let cut = match s.words[at].as_bytes()[end..] {
+        [b'.', b'.', b'\\', ..] if files => true,
         [b'.', b'.', ..] | [b'\\'] => goes,
         [b'/', ..] => sh == Sh::Cmd && (goes || slash_flags(&name) || matches!(name.as_str(), "pushd" | "echo" | "call" | "set" | "if" | "for")),
-        [b'\\', ..] => sh == Sh::Cmd && (goes || DELETES.contains(&name.as_str()) || matches!(name.as_str(), "pushd" | "md" | "mkdir" | "dir" | "type")),
+        // `rd\x`, `type.\.env`, `del..\x`.
+        [b'\\', ..] | [b'.', b'\\', ..] => files,
         _ => false,
     };
     s.marks.resize(s.words.len(), Mark::default());
@@ -1491,7 +1501,7 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                     if let Some(to) = &call.folder {
                         out.push(step(&["pushd", to]));
                     }
-                    words_of(&call.command, call.shell(), depth + 1, false, vars, out);
+                    call.shells().for_each(|sh| words_of(&call.command, sh, depth + 1, false, vars, out));
                     if call.folder.is_some() {
                         out.push(step(&["popd"]));
                     }
@@ -2924,11 +2934,11 @@ impl Look<'_> {
     fn started_by(&mut self, code: &str, lang: Lang, depth: usize) {
         let (calls, all) = calls::calls(code, lang);
         let place = self.pl.place();
-        for call in &calls {
+        for (call, sh) in calls.iter().flat_map(|call| call.shells().map(move |sh| (call, sh))) {
             if let Some(to) = &call.folder {
                 self.pl.change_folder(self.norm(to), true);
             }
-            self.commands(&call.command, call.shell(), depth + 1);
+            self.commands(&call.command, sh, depth + 1);
             self.pl.back_to(&place);
         }
         if !all {

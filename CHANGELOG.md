@@ -31,9 +31,9 @@ What is new in each version, in plain words. The full list of commits is on
 - **A folder two steps up counted as "next to the project" on the Casual level.** When your request was about deleting,
   `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
 - **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
-  folder, or by asking the program that keeps the login (`gh auth token`). There were also ways to send a file away and
-  to start a downloaded program. Our test holds 228 risky actions that today's documents promise to notice:
-  0.2.1 missed 83 of them, this version misses none.
+  folder, with a comma where the Windows command prompt takes one for a blank (`type,.env`), or by asking the program that
+  keeps the login (`gh auth token`). There were also ways to send a file away and to start a downloaded program. Our test
+  holds 228 risky actions that today's documents promise to notice: 0.2.1 missed 83 of them, this version misses none.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end. So are commands inside a longer text (`<<EOF`), behind a comment, or written with
   the curly quotes and long dashes of a web page.
