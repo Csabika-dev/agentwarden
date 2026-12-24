@@ -63,11 +63,11 @@ p { margin: 0 0 8px; }
 svg.i { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
 
 /* Layout */
-#app { display: grid; grid-template-columns: 264px minmax(0,1fr); grid-template-rows: 56px minmax(0,1fr); height: 100vh; }
-.topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--bg-2); min-width: 0; }
+#app { display: grid; grid-template-columns: 264px minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); height: 100vh; }
+.topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--bg-2); min-width: 0; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; margin-right: 8px; white-space: nowrap; }
 .brand svg { width: 22px; height: 22px; color: var(--accent); }
-.pills { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; min-width: 0; flex: 1; scrollbar-width: none; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; }
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); white-space: nowrap; font-size: 13px; cursor: default; }
 button.pill { cursor: pointer; } button.pill:hover { background: var(--hover); color: var(--text); }
 .pill.warn { border-color: var(--warn); color: var(--warn); } .pill.bad { border-color: var(--danger); color: var(--danger-strong); }
@@ -422,7 +422,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   /* First what needs an answer, then one row that opens the menu, then the page. */
   #app { display: flex; flex-direction: column; height: auto; min-height: 100vh; }
   main { display: contents; }
-  .topbar { order: -3; min-height: 56px; }
+  .topbar { order: -3; }
   #offline, #lockdownBanner, #approvals { order: -2; }
   .sidebar { order: -1; border-right: 0; border-bottom: 1px solid var(--border); }
   .main-scroll { overflow: visible; }
@@ -454,7 +454,7 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 @media (max-width: 480px) {
   .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
   .brand { margin-right: auto; }
-  .pills { order: 3; flex: 1 1 100%; flex-wrap: wrap; }
+  .pills { order: 3; flex: 1 1 100%; }
   .btn-stop { padding: 0 10px; }
   .menu-row { padding-left: 16px; }
   .content { padding-left: 12px; padding-right: 12px; }

@@ -129,7 +129,8 @@ What is new in each version, in plain words. The full list of commits is on
   seconds says how many there were.
 - **Sandbox pages:** what is going on comes first; seven tabs instead of fourteen; alerts say what happened, why it matters
   and what is left to do.
-- **Phones, zoom, keyboard and screen readers:** every page was checked at 390 pixels, in light and dark.
+- **Phones, zoom, keyboard and screen readers:** every page was checked at 390 pixels, in light and dark. In half a window
+  the top bar no longer cuts off the notice about a waiting question.
 
 ### Fixed
 
