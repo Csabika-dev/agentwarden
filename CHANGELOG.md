@@ -147,6 +147,8 @@ What is new in each version, in plain words. The full list of commits is on
   within 10 seconds (before: 20), once in a run and without a pause, and what Claude Code starts by itself does not count.
   "Many files deleted" leaves out the sandbox's own temporary files and folders that a command makes again, such as
   `node_modules` and `target`.
+- Files that come with a package are no longer reported as your secrets, for example `credentials.js` in `node_modules` or
+  `cacert.pem` in a virtual environment. Your own files with such names still are.
 - On Linux and macOS, a suspicious command of Claude Code in a sandbox could be over before the alert watcher saw it. Now
   its commands are checked before they run.
 - With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
