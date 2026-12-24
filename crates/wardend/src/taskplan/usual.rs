@@ -51,7 +51,8 @@ pub(super) fn news<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a 
         return None;
     }
     let look = if s.tainted { None } else { Look::new(app, s, a).map(|l| Look { ruled_out: plan.rules_out(Category::Install), ..l }) };
-    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().map_or(Judged::Other, |l| l.judge(f, plan.writes())))).collect();
+    let sure = look.as_ref().filter(|l| l.sure);
+    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, sure.map_or(Judged::Other, |l| l.judge(f, plan.writes())))).collect();
     asked(judged, &said(app, s), |list| this_command(s, a, look.as_ref(), list))
 }
 
@@ -78,7 +79,7 @@ pub(super) fn though_asked_for<'a>(app: &AppRef, s: &SessionView, a: &Action, fi
     if !s.tainted || installs.iter().any(|f| tainted_asks(f)) {
         return None;
     }
-    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().map(|l| l.judge(f, true)).filter(|j| *j == Judged::Usual).unwrap_or(Judged::Other))).collect();
+    let judged: Vec<(&Finding, Judged)> = installs.into_iter().map(|f| (f, look.as_ref().filter(|l| l.sure).map(|l| l.judge(f, true)).filter(|j| *j == Judged::Usual).unwrap_or(Judged::Other))).collect();
     let q = asked(judged, &said, |list| this_command(s, a, look.as_ref(), list))?;
     Some(Asked { unknown: MISLED.into(), ..q })
 }
@@ -122,6 +123,9 @@ struct New {
 
 /// What is looked up once for all installs of one action.
 struct Look {
+    /// Whether the line could be followed to its end, all of it in the project, on a level that lets
+    /// usual work pass. If not, this only says where to look for what the session changed.
+    sure: bool,
     home: PathBuf,
     /// Whether the settings in the home folder are as they were before the session.
     at_home: OnceCell<bool>,
@@ -143,16 +147,13 @@ struct Look {
 }
 
 impl Look {
-    /// None: nothing about this line is certain enough to let an install pass.
+    /// None: it is no command, or nobody knows where it runs.
     fn new(app: &AppRef, s: &SessionView, a: &Action) -> Option<Look> {
         let ActionKind::Shell { command } = &a.kind else { return None };
-        if super::strict(app) {
-            return None;
-        }
         let cwd = a.cwd.as_deref().or(s.project.as_deref())?;
         // Nothing on a network drive is looked at, as everywhere else.
         crate::fsafe::plain_dir(&cwd.to_string_lossy())?;
-        let at = installs::places(&a.tool, command, cwd)?;
+        let (at, followed) = installs::follow(&a.tool, command, cwd);
         // The home folder or a drive is no project.
         let (home, top) = crate::guard::project_folder(app, &s.key, cwd)?;
         let (started, changed) = crate::guard::changed_since(app, &s.key)?;
@@ -160,9 +161,14 @@ impl Look {
         let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
         let decides = warden_core::guard::announced_changes(a, &cfg, &ctx).iter().any(|c| c.path.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), c.delete)));
         let dirs = at.dirs.iter().map(|d| real_path(d)).collect();
-        let look = Look { home, at_home: OnceCell::new(), top: id_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides, misled: s.tainted, ruled_out: false };
+        let mut look = Look { sure: false, home, at_home: OnceCell::new(), top: id_of(&top), at, dirs, started, changed, left: left_by(app, &s.key), decides, misled: s.tainted, ruled_out: false };
         let own_programs = |p: &PathBuf| look.inside(&real_path(p)) && !look.changed.contains_key(&id_of(&real_path(p)));
-        (look.dirs.iter().all(|d| look.inside(d)) && look.at.runs.iter().all(own_programs)).then_some(look)
+        let sure = followed && !super::strict(app) && look.dirs.iter().all(|d| look.inside(d)) && look.at.runs.iter().all(own_programs);
+        look.sure = sure;
+        // (Other folders are nobody's to look into: a network drive can be among them.)
+        let (here, top) = (look.dirs.first().cloned(), look.top.clone());
+        look.dirs.retain(|d| Some(d) == here.as_ref() || within(&top, d));
+        Some(look)
     }
 
     /// `writes`: the task changes files. One that only asks something may run what leaves them as they
@@ -219,8 +225,7 @@ impl Look {
     }
 
     fn inside(&self, d: &Path) -> bool {
-        let d = id_of(d);
-        d == self.top || d.starts_with(&format!("{}/", self.top.trim_end_matches('/')))
+        within(&self.top, d)
     }
 
     /// The folder itself and those above it, up to the project's.
@@ -387,6 +392,12 @@ impl Look {
     }
 }
 
+/// `top`: a folder as [`id_of`].
+fn within(top: &str, d: &Path) -> bool {
+    let d = id_of(d);
+    d == top || d.starts_with(&format!("{}/", top.trim_end_matches('/')))
+}
+
 fn there(p: &Path) -> bool {
     crate::fsafe::entry(p).is_some()
 }
@@ -459,7 +470,7 @@ pub(super) fn remember(app: &AppRef, s: &SessionView, a: &Action) {
     if s.tainted {
         return;
     }
-    let Some(look) = Look::new(app, s, a).filter(|l| !l.decides && l.at.calm()) else { return };
+    let Some(look) = Look::new(app, s, a).filter(|l| l.sure && !l.decides && l.at.calm()) else { return };
     let mut now = HashMap::new();
     for (d, s) in look.at.steps.iter().filter_map(|s| Some((real_path(&s.works_in()?), s))) {
         let named = match &s.what {
