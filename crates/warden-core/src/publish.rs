@@ -1012,7 +1012,8 @@ fn git(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     for s in &mut out[before..] {
         s.inline_config |= inline;
         if s.other_repo.is_none() {
-            s.other_repo = other.as_deref().map(kept);
+            // Not shortened: it is compared with the project's folder, and a yes to it is for it alone.
+            s.other_repo = other.as_deref().map(safe);
         }
         s.fed |= ctx.more_args && s.kind == Kind::Push;
     }
