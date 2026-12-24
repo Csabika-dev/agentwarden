@@ -37,7 +37,7 @@ const many60 = path.join(PROJECT, 'many'), pkg = path.join(PROJECT, 'pkg'); fs.m
 for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(many60, `${i}.txt`), `file ${i}\n`);
 for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(pkg, `m${i}.py`), `x = ${i}\n`);
 fs.writeFileSync(path.join(pkg, '__init__.py'), [...Array(40).keys()].map(i => `from . import m${i}`).join('\n') + '\n');
-fs.writeFileSync(path.join(c, 'Makefile'), `OBJ=$(patsubst %.c,%.o,$(wildcard f*.c))\nall: $(OBJ)\n%.o: %.c\n\tcc -c -O1 $< -o $@\n`);
+fs.writeFileSync(path.join(c, 'Makefile'), `OBJ=$(patsubst %.c,%.o,$(wildcard f*.c))\nall: $(OBJ)\n%.o: %.c\n\tcc -c -O1 $< -o $@\nclean:\n\trm -f *.o\n`);
 
 async function measure(name, list, limits) {
   const file = path.join(path.dirname(PROJECT), 'steps.json');
@@ -80,9 +80,13 @@ for (const [name, list, limits] of [
   ['a venv with a name of its own', [[`${py} -m venv small-venv`]]],
   ['a Python project of forty modules', [[`${py} -c "import pkg; print(pkg.m1.x)"`]]],
   ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
-  ['why, the virtual environment', [[`${py} -m venv --without-pip v1; v1/bin/${py} -m ensurepip --upgrade --default-pip 2>&1 | tail -40; exit 3`]]],
-  ['why, the compiler', [['xcode-select -p; ls -la /Library/Preferences/com.apple.dt.Xcode.plist; plutil -p /Library/Preferences/com.apple.dt.Xcode.plist | head; cc -c small-c/f1.c -o f1.o; git --version; exit 3']]],
-  ['why, the command line tools alone', [['export DEVELOPER_DIR=/Library/Developer/CommandLineTools; cc --version; make -C small-c 2>&1 | tail -5; exit 3']]],
+  ['why, the end of the error', [[`${py} -m venv --without-pip v1; v1/bin/${py} -m ensurepip --upgrade --default-pip 2>&1 | tail -4 | cut -c1-500; exit 3`]]],
+  ['why, the paths in the error', [[`${py} -c "import runpy, sys, traceback; sys.argv = ['x', '--upgrade', '--default-pip']
+try: runpy.run_module('ensurepip', run_name='__main__')
+except BaseException as e: print(repr(e)[:400], [f.filename.split('/')[-1] + ':' + str(f.lineno) for f in traceback.extract_tb(e.__traceback__)][-6:])" 2>&1 | tail -5; exit 3`]]],
+  ['why, the compiler', [['cc -c small-c/f1.c -o f1.o && ls f1.o; make -C small-c 2>&1 | tail -3; exit 3']]],
+  ['make in a sandbox', [['make -C small-c clean all']]],
+  ['why, the command line tools alone', [['export DEVELOPER_DIR=/Library/Developer/CommandLineTools; rm -f small-c/*.o; make -C small-c 2>&1 | tail -3; exit 3']]],
 ].filter(m => only.length || !m[0].startsWith('why')).filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
 if (process.env.MANY_OUT) fs.copyFileSync(path.join(DATA, 'audit', 'audit.jsonl'), process.env.MANY_OUT);
