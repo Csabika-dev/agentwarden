@@ -230,6 +230,11 @@ pub fn value(text: &str) -> Result<Value> {
     node_value(text, &parse(text)?)
 }
 
+/// The line in which a part of a document begins.
+pub fn line(text: &str, path: &[Seg]) -> Option<usize> {
+    find(&parse(text).ok()?, path).map(|node| 1 + text[..node.start].matches('\n').count())
+}
+
 fn step<'a>(node: &'a Node, seg: Seg) -> Option<&'a Node> {
     match (seg, &node.kind) {
         // As JSON readers do: of two members with the same name the last one counts.
@@ -421,6 +426,13 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }
         assert!(parse(&"[".repeat(100)).is_err());
+    }
+
+    #[test]
+    fn says_in_which_line_something_begins() {
+        let text = "{\r\n  \"hooks\": {\r\n    \"a\": [1,\r\n      {}]\r\n  },\r\n  \"hooks\": { \"a\": [\r\n    2] }\r\n}";
+        assert_eq!((line(text, &[]), line(text, &[Key("hooks")]), line(text, &[Key("hooks"), Key("a"), Idx(0)])), (Some(1), Some(6), Some(7)), "of two with one name the last");
+        assert_eq!((line(text, &[Key("hooks"), Key("a"), Idx(1)]), line("{ x", &[])), (None, None));
     }
 
     #[test]

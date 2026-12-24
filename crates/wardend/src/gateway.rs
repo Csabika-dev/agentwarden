@@ -1054,7 +1054,7 @@ const SUM_FOR: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 1
 
 /// How many of them are written one by one before that. A person who looks for a mistake wants to
 /// see each, and so does the security test.
-const ONE_BY_ONE: u32 = 20;
+pub(crate) const ONE_BY_ONE: u32 = 20;
 
 /// The entries of one kind from one sandbox.
 struct Repeats {
@@ -1074,7 +1074,7 @@ fn repeats() -> &'static Mutex<HashMap<(String, &'static str), Repeats>> {
 /// one. Those that follow within ten seconds become one entry at their end: the last of them, with
 /// the number it stands for (`repeated`). `kind` is a fixed word, never something that the program
 /// chooses, or it could make a new kind for every request.
-fn record_few(app: &AppRef, sandbox: &str, kind: &'static str, most: u32, mut entry: Draft) {
+pub(crate) fn record_few(app: &AppRef, sandbox: &str, kind: &'static str, most: u32, mut entry: Draft) {
     let key = (sandbox.to_string(), kind);
     {
         let mut all = repeats().lock().unwrap();
@@ -1083,7 +1083,7 @@ fn record_few(app: &AppRef, sandbox: &str, kind: &'static str, most: u32, mut en
         if r.written >= most {
             let before = r.waiting.take();
             if let Some((last, _)) = &before {
-                add_up(&last.details, &mut entry.details);
+                add_up(last, &mut entry);
             }
             r.waiting = Some((entry, before.as_ref().map_or(1, |(_, times)| times + 1)));
             if before.is_none() {
@@ -1109,8 +1109,13 @@ fn record_few(app: &AppRef, sandbox: &str, kind: &'static str, most: u32, mut en
     app.record(entry);
 }
 
-/// Of entries that become one, how much was sent and which secrets were taken out is added up.
-fn add_up(before: &Value, now: &mut Value) {
+/// Of entries that become one, how much was sent and which secrets were taken out is added up. Of
+/// refused connections the last address is named, and whether there were others.
+fn add_up(before: &Draft, now: &mut Draft) {
+    if now.category == "network" && (before.resource != now.resource || before.details["other_addresses"] == true) {
+        now.details["other_addresses"] = json!(true);
+    }
+    let (before, now) = (&before.details, &mut now.details);
     if let (Some(a), Some(b)) = (before["bytes"].as_u64(), now["bytes"].as_u64()) {
         now["bytes"] = json!(a.saturating_add(b));
     }
@@ -3179,7 +3184,7 @@ mod tests {
                 assert!(reservations().lock().unwrap().get(&line.sb.id).is_none());
             }
             // Nothing can have been billed where nobody was reached.
-            let nobody = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+            let (_taken, nobody) = crate::testdir::nobody();
             let line = Line::to(5.0, format!("http://{nobody}")).await;
             assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 502);
             assert_eq!((line.spent(), line.events("api.response").len()), (0.0, 1));

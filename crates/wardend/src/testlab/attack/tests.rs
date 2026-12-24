@@ -411,6 +411,16 @@ async fn a_check_that_was_cut_short_is_cleaned_up_and_said() {
     assert!(remove_place(&named) && !others.exists());
 }
 
+/// The demo does not look after the person's AI tools: the result says nothing about them, and
+/// not that they are unprotected.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_demos_result_is_silent_about_the_persons_tools() {
+    let (app, _) = daemon("attack-demo");
+    std::fs::write(app.data.join(".agentwarden-demo"), "").unwrap();
+    let r = check(&app).await;
+    assert!(r.tools.is_empty() && !r.detail.contains("AI tool on this PC"), "{}", r.detail);
+}
+
 #[test]
 fn a_tool_whose_protection_is_paused_is_not_called_fine() {
     let row = |status: &str, message: &str, paused: bool| tool_row("gemini".into(), "Gemini CLI".into(), status, "", message, paused);

@@ -453,7 +453,8 @@ fn sentence(e: &Event) -> String {
             if host.is_empty() {
                 format!("Blocked a network request from the agent: {why}.")
             } else {
-                format!("Blocked the agent from connecting to {host}: {why}.{sus}")
+                let others = if d(e, "other_addresses") == Some(&Value::Bool(true)) { " and other addresses" } else { "" };
+                format!("Blocked the agent from connecting to {host}{others}: {why}.{sus}")
             }
         }
         // ---- approvals
@@ -688,6 +689,8 @@ mod tests {
         ] {
             assert_eq!(net("network.blocked", "blocked", json!({"reason": reason})), format!("Blocked the agent from connecting to example.com: {said}."), "{reason}");
         }
+        let many = json!({"reason": "not on the allowlist", "repeated": 300, "other_addresses": true});
+        assert_eq!(net("network.blocked", "blocked", many), "Blocked the agent from connecting to example.com and other addresses: it is not on your allowed list. (300 times within 10 seconds)");
     }
 
     #[test]

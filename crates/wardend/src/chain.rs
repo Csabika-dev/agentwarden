@@ -859,6 +859,9 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
     }
 
     let own_hook = crate::guard::hook_program().ok().and_then(|p| p.to_str().map(str::to_string));
+    // The safety skill teaches an AI to spot hidden instructions, and quotes some to do so. As
+    // AgentWarden wrote it, it is neither a finding nor news; with one letter changed it is.
+    let own_skill = hash(crate::integrations::skill_text().as_bytes());
     let project = root.as_ref().map(|p| p.display().to_string());
     let mut findings: Vec<Finding> = vec![];
     let mut checked: Vec<String> = vec![];
@@ -897,6 +900,7 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
                 reused += 1;
                 s
             }
+            None if c.skill.is_some() && digest == own_skill => FileScan::default(),
             None => {
                 let mut scan = rules::scan_file(c.kind, scope, &name, &String::from_utf8_lossy(&bytes), own_hook.as_deref());
                 // The tool may have been in the middle of saving it.
@@ -974,7 +978,7 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
         let what = "This file or folder was not checked: it is a link to another place, and AgentWarden does not follow links.";
         findings.push(finding(c, rules::COULD_NOT_READ, Level::Medium, ItemKind::Settings, &rules::safe_name(&name_of(&c.path)), what.into(), &["link"]));
     }
-    for s in &found.skills {
+    for s in found.skills.iter().filter(|s| !matches!(&s.names[..], [only] if hashes.get(only) == Some(&own_skill))) {
         // Every file's name, and the content of those that were read: a script that
         // appears in a skill changes the skill. Kept by file, to say later which one changed.
         let mut parts: Vec<String> = s.names.iter().take(MAX_SKILL_FILES).map(|n| format!("{}={}", n[s.rel.len()..].trim_start_matches('/'), hashes.get(n).map(|h| &h[..12]).unwrap_or("-"))).collect();
@@ -1271,6 +1275,15 @@ fn mark_of(app: &AppRef, s: &SessionView) -> Option<Marked> {
 /// Whether the person marked the project a session works in as "not trusted". Memory only.
 pub fn not_trusted(app: &AppRef, s: &SessionView) -> bool {
     mark_of(app, s).is_some()
+}
+
+/// The project folders this part knows: those the person marked as "not trusted", then those that
+/// were checked, the latest first. Memory only.
+pub fn known_projects(app: &AppRef) -> Vec<String> {
+    let Some(chain) = loaded(app) else { return vec![] };
+    let mut out: Vec<String> = chain.untrusted.read().unwrap().iter().map(|m| m.path.clone()).collect();
+    out.extend(chain.results.lock().unwrap().projects.iter().rev().map(|p| p.root.clone()));
+    out
 }
 
 /// The person's mark on a project, without the dashboard.
@@ -1586,12 +1599,20 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
             let as_text = |p: &str| if cfg!(windows) { p.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase() } else { p.trim_end_matches('/').to_string() };
             let written = as_text(b.path.trim());
             let path = b.path.clone();
-            let real = blocking(move || fsafe::plain_dir(path.trim()).map(|f| canon(&f))).await?;
+            // `near`: the folder itself or, when it is gone, the nearest one above it that is there.
+            // (Its true name counts: where capitals make no difference, SHOP and shop are one.)
+            let (real, near) = blocking(move || {
+                let mut up = Path::new(path.trim()).ancestors().map(|a| a.to_str().and_then(fsafe::plain_dir).map(|f| canon(&f)));
+                let real = up.next().flatten();
+                let near = real.clone().or_else(|| up.flatten().next());
+                (real, near)
+            })
+            .await?;
             let known = {
                 let all = chain.untrusted.read().unwrap();
                 let known = all.iter().find(|m| as_text(&m.path) == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
                 // A mark counts for everything in its folder: taking it off a part of it would change nothing.
-                let above = all.iter().find(|m| inside(&written, &as_text(&m.path)) || real.as_ref().is_some_and(|f| inside(f, &m.key)));
+                let above = all.iter().find(|m| inside(&written, &as_text(&m.path)) || near.as_ref().is_some_and(|f| inside(f, &m.key)));
                 if let (None, Some(m)) = (&known, above) {
                     return Err(bad(format!("This folder is part of {}, which is marked as not trusted. Take the mark off there.", m.path)));
                 }

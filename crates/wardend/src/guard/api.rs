@@ -100,16 +100,22 @@ async fn session(State(app): State<AppRef>, Path(key): Path<String>) -> R {
 /// The person looked at what the session read and says it may go on as before.
 async fn trust(State(app): State<AppRef>, Path(key): Path<String>) -> R {
     let g = of(&app);
-    let Some((was, by, tool)) = g.session(&key, |s| {
-        s.memory_note.clear();
-        (std::mem::take(&mut s.tainted), std::mem::take(&mut s.tainted_by), s.tool.clone())
+    let Some((was, remembered, tool)) = g.session(&key, |s| {
+        let remembered = s.remembered_warning();
+        (s.clear_warning(), remembered, s.tool.clone())
     })
     .filter(|_| valid_key(&key)) else { return Err(no_session()) };
     if was {
+        let record = |key: &str, tool: &str, reason: &str| app.record(Draft::new("guard", "guard.trust", "user").details(json!({ "session": key, "tool_id": tool, "reason": reason })));
         // Security memory counts this as a check of its own warning only when that was
         // the one the person looked at; something the session read is another matter.
-        let reason = if by.iter().all(|b| b == "memory") && !by.is_empty() { "memory" } else { "injection" };
-        app.record(Draft::new("guard", "guard.trust", "user").details(json!({ "session": key, "tool_id": tool, "reason": reason })));
+        record(&key, &tool, if remembered.is_some() { "memory" } else { "injection" });
+        // The page shows that warning once for all sessions of the folder: it is cleared in all of
+        // them, and was looked at once.
+        for (key, tool) in remembered.map(|w| g.clear_same_warning(&w)).unwrap_or_default() {
+            record(&key, &tool, "same_warning");
+        }
+        g.not_called_out(&key);
         g.flush();
     }
     g.session_json(&app, &key).map(Json).ok_or_else(no_session)
