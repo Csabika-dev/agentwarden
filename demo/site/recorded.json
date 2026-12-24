@@ -55,11 +55,11 @@
    },
    "api_key_configured": false,
    "audit": {
-    "bytes": 2175,
-    "checked": "2026-12-23T23:57:55.439Z",
-    "checked_seq": 2,
-    "head_hash": "a4f09633376f9f9ca611463fec785ac0c4ffef1ddf8171dd7dbbc64c91aa46cf",
-    "seq": 3,
+    "bytes": 2789,
+    "checked": "2026-12-24T04:24:42.563Z",
+    "checked_seq": 3,
+    "head_hash": "e7af554d447dc8b6ae8cb1624d30ba16db412226dacfe691c2a3c96f2de4ea07",
+    "seq": 4,
     "state": "intact"
    },
    "capabilities": [
@@ -213,14 +213,14 @@
   },
   "/api/auditcheck": {
    "error": null,
-   "finished": "2026-12-23T23:57:55.512Z",
+   "finished": "2026-12-24T04:24:42.579Z",
    "known": false,
-   "ms": 250,
+   "ms": 117,
    "phase": "done",
    "program": "C:\\Users\\sam\\AppData\\Local\\Programs\\AgentWarden\\warden-verify.exe",
    "seen": false,
    "source": "the Windows event log",
-   "started": "2026-12-23T23:57:55.235Z",
+   "started": "2026-12-24T04:24:42.457Z",
    "verdict": {
     "back_to": null,
     "from_seq": null,
@@ -231,8 +231,8 @@
     "mismatched": 0,
     "newest": null,
     "notes": [],
-    "records": 2,
-    "sentence": "The record is new: it begins today, 00:57. There is no older fingerprint to compare it with yet.",
+    "records": 3,
+    "sentence": "The record is new: it begins today, 05:24. There is no older fingerprint to compare it with yet.",
     "state": "new",
     "to_seq": null
    }
@@ -334,6 +334,7 @@
      "One wrong value in its settings file makes Claude Code ignore the whole file, with AgentWarden's check in it. AgentWarden notices the usual mistakes, but not every one.",
      "Started with --bare or --safe-mode, Claude Code works without AgentWarden. Other start options that leave your own settings out, and an organization's settings, can do the same.",
      "If the check itself fails or takes too long, Claude Code goes on without it (the Strict profile makes it stop instead).",
+     "If AgentWarden is not running, Claude Code goes on without the check, unless you chose to block risky steps then. It tells you so when a session starts.",
      "An installed mod can approve a step that AgentWarden refused.",
      "Sessions that run in Anthropic's cloud, and ordinary chats in the Claude desktop app, are not covered.",
      "If you moved Claude Code's settings folder (CLAUDE_CONFIG_DIR), AgentWarden does not find it."
@@ -350,7 +351,8 @@
     ],
     "too_old": null,
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "partial",
@@ -374,7 +376,7 @@
      "Of a command that runs longer than about ten seconds, AgentWarden only sees the last part of what it prints.",
      "Codex skips the check until you approve it in /hooks, and again after every change to it (for example when you chose the Strict profile and clicked Protect).",
      "A project that you trust in Codex can switch the check off with its own .codex\\config.toml. AgentWarden looks for that in the project's main folder only.",
-     "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds.",
+     "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. In the terminal Codex tells you so when you send the first request of a session (codex exec does not).",
      "If you do not answer a question within about 30 seconds, Codex may go on with something else, or stop. The step itself never runs without your answer.",
      "If the check itself fails or takes too long, Codex goes on without it (the Strict profile makes it stop instead, from Codex 0.174.0).",
      "If another hook of yours rewrites a command, the rewritten command runs without AgentWarden seeing it.",
@@ -393,7 +395,8 @@
     ],
     "too_old": null,
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "partial",
@@ -413,6 +416,7 @@
     "limits": [
      "If the check takes longer than Copilot waits, Copilot goes on without it.",
      "If AgentWarden's helper program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
+     "If AgentWarden is not running, Copilot goes on without the check, and nothing in Copilot tells you.",
      "VS Code's older \"Local\" session type runs no checks in a folder you have not marked as trusted, and it cannot hide what a tool returned; AgentWarden can only add a warning there.",
      "A repository's own settings can switch all hooks off for work in that repository (in the terminal: once you have trusted its folder in Copilot).",
      "Copilot does not show AgentWarden's questions. While it only says \"Working\", look in AgentWarden: a question may be waiting there.",
@@ -430,7 +434,8 @@
     ],
     "too_old": null,
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "partial",
@@ -454,6 +459,7 @@
      "A search through a whole folder is not looked at file by file: lines it finds in a file with passwords reach the AI.",
      "When an editor drives Gemini CLI (ACP mode), and in its a2a server, tools run without checks.",
      "If the check fails, is missing or takes too long, Gemini CLI goes on without it. Gemini CLI has no setting to make it stop instead.",
+     "If AgentWarden is not running, Gemini CLI goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. It tells you so when a session starts.",
      "A project you trusted can switch hooks off, or disable AgentWarden's check by name, in its own settings.",
      "A web fetch that names several addresses is refused: AgentWarden checks one address at a time.",
      "Gemini Code Assist in an editor is not covered.",
@@ -469,7 +475,8 @@
     ],
     "too_old": null,
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "partial",
@@ -489,6 +496,7 @@
     "level": "none",
     "limits": [
      "After an action AgentWarden can warn the AI about what it just read, but Cursor does not let it take the text back (only results of connected tools can be replaced).",
+     "If AgentWarden is not running, Cursor goes on without the check, and nothing in Cursor tells you.",
      "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",
      "If AgentWarden's helper program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
      "Cursor on Windows hands AgentWarden the action with letters outside plain English garbled (ü, é, 日本). A file or folder with such a name is checked under the garbled name, so a rule for it may not match.",
@@ -506,7 +514,8 @@
     "tested_on": [],
     "too_old": null,
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "partial",
@@ -530,6 +539,7 @@
      "People report that checks do not run when you sign in with an API key or with Google's application default credentials.",
      "Whether the Antigravity IDE runs the checks at all is not confirmed.",
      "If the check fails, is missing or takes too long, Antigravity goes on without it. Antigravity has no setting to make it stop instead.",
+     "If AgentWarden is not running, Antigravity goes on without the check, and nothing in Antigravity tells you.",
      "After an action AgentWarden can put a warning in front of what the AI reads, or replace it, but not undo the action.",
      "Needs Antigravity app 2.41.1 or newer, or agy 1.5.30 or newer.",
      "AgentWarden must be installed in a folder without & ( ) < > @ ^ | % ; , = in its name (so not under \"Program Files (x86)\"), because Antigravity starts the check through the Windows command prompt."
@@ -542,7 +552,8 @@
     "tested_on": [],
     "too_old": null,
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "partial",
@@ -563,6 +574,7 @@
     "limits": [
      "Grok's documentation does not say how it names the file in a read or an edit. AgentWarden looks where the tool it grew out of put it; if the name is not there, it checks the whole request as text, which is less exact.",
      "If the check fails or takes too long, Grok goes on without it. The Strict profile asks Grok to stop instead, which older 2.x versions silently ignore.",
+     "If AgentWarden is not running, Grok goes on without the check, and nothing in Grok tells you.",
      "After an action AgentWarden can warn the AI about what it just read, but not take the text back. Whether Grok 2.x passes that warning on is not confirmed.",
      "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; it cannot start when Grok is set to use Git Bash.",
      "Grok also runs the checks it finds in Claude Code's and Cursor's settings, so one action can be checked twice when those are protected too.",
@@ -576,7 +588,8 @@
     "tested_on": [],
     "too_old": null,
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "none",
@@ -601,7 +614,8 @@
     "status": "not_supported",
     "tested_on": [],
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    },
    {
     "best_level": "none",
@@ -626,7 +640,8 @@
     "status": "not_supported",
     "tested_on": [],
     "unchecked": [],
-    "update": null
+    "update": null,
+    "why": null
    }
   ],
   "/api/localai": {
@@ -660,7 +675,7 @@
    "agents": [],
    "dropped_agents": 0,
    "every_s": 3,
-   "last_look": "2026-12-23T23:57:58.361Z",
+   "last_look": "2026-12-24T04:24:45.502Z",
    "not_attributed": 0,
    "problems": [],
    "watching": true,
