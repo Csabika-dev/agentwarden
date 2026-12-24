@@ -588,7 +588,8 @@ fn split(cmd: &str, sh: Sh) -> Split {
             }
             '\'' if sh != Sh::Cmd => {
                 // Bash's $'...' is a quoted text, not a variable.
-                if sh == Sh::Bash && word.ends_with('$') {
+                let signs = sh == Sh::Bash && word.ends_with('$') && brackets::has_signs(&c, i);
+                if signs {
                     word.pop();
                     mark.bare = word.contains('$');
                 }
@@ -596,7 +597,13 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 in_word = true;
                 let start = word.len();
                 i += 1;
-                while i < c.len() {
+                if signs {
+                    let (text, end) = brackets::with_signs(&c, i);
+                    mark.plain |= text.contains('$');
+                    word.push_str(&text);
+                    i = end.unwrap_or(c.len());
+                }
+                while !signs && i < c.len() {
                     mark.plain |= c[i] == '$';
                     if sign(c[i], sh) == '\'' {
                         if sh == Sh::Ps && c.get(i + 1).is_some_and(|x| sign(*x, sh) == '\'') {
@@ -1354,6 +1361,8 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
     if depth > 6 || out.len() >= MAX_WORDS_COMMANDS || (depth > 0 && !vars.spend(cmd.len())) {
         return;
     }
+    let text = brackets::document_alone(cmd).filter(|_| sh == Sh::Bash);
+    let cmd = text.as_deref().unwrap_or(cmd);
     let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
     let sp = read_line(&cmd, sh);
     let mut sure = Certain::default();
@@ -1382,6 +1391,13 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
     vars.several = false;
     let mut docs: HashMap<usize, Vec<&str>> = HashMap::new();
     sp.docs.iter().for_each(|(owner, text)| docs.entry(*owner).or_default().push(text));
+    // Whose document arrives through the pipe: `cat <<EOF | bash`.
+    let mut passed = None;
+    let through: Vec<Option<usize>> = sp.segs.iter().enumerate().map(|(k, seg)| {
+        let from = passed;
+        passed = Some(k).filter(|k| docs.contains_key(k)).or(from).filter(|_| seg.piped);
+        from
+    }).collect();
     // The last command whose input was read: once, whatever its variables hold.
     let mut fed = None;
     for (n, all) in forms {
@@ -1485,7 +1501,8 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
         // The commands a shell gets that way: `sudo bash <<EOF`, `echo "git push" | sh`.
         if runs && fed.replace(n) != Some(n) {
             let said = n.checked_sub(1).map(|k| &sp.segs[k]).filter(|s| s.piped).and_then(|s| printed(&program(s.words.first()?), &s.words[1..]));
-            for text in docs.get(&n).into_iter().flatten().map(|text| text.to_string()).chain(said) {
+            let documents = docs.get(&n).or_else(|| docs.get(&through[n]?));
+            for text in documents.into_iter().flatten().map(|text| text.to_string()).chain(said) {
                 words_of(&text, Sh::Bash, depth + 1, false, vars, out);
             }
         }
@@ -2944,6 +2961,8 @@ impl Look<'_> {
         if depth > 0 && !self.vars.spend(cmd.len()) {
             return;
         }
+        let text = brackets::document_alone(cmd).filter(|_| sh == Sh::Bash);
+        let cmd = text.as_deref().unwrap_or(cmd);
         let whole = cmd;
         let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
@@ -2980,6 +2999,9 @@ impl Look<'_> {
         let mut listed_deep = false;
         let mut kills = false;
         let line = Line::new(&lower);
+        // The text a command gets with `<<EOF` or `<<<`.
+        let mut docs: HashMap<usize, Vec<&str>> = HashMap::new();
+        sp.docs.iter().for_each(|(owner, text)| docs.entry(*owner).or_default().push(text));
         for (n, seg) in sp.segs.iter().enumerate() {
             if sh == Sh::Ps && seg.arg && n > 0 {
                 self.in_brackets(&sp.segs[seg.of.filter(|_| !sp.segs[n - 1].opens).unwrap_or(n - 1)], seg, depth);
@@ -3055,20 +3077,31 @@ impl Look<'_> {
             if flow.fetches || (piped_in && from_net) {
                 downloads.extend(seg.outs.iter().chain(&flow.saves).map(|f| file_name(&f.to_lowercase().replace('\\', "/")).to_string()));
             }
-            if let Some(inner_sh) = flow.runs_input.filter(|_| piped_in) {
+            if !piped_in {
+                (from_net, decoded, text) = (false, false, None);
+            }
+            let given = docs.get(&n).map(|texts| texts.join("\n"));
+            if let Some(inner_sh) = flow.runs_input {
                 if from_net {
                     self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &cmd);
                 }
                 if decoded {
                     self.hit(Category::Disguised, Medium, "run a command that is hidden in encoded text", &cmd);
                 }
-                let code = text.take().and_then(|t| if decoded { decoded_text(&t, false) } else { Some(t) });
-                if let Some(code) = code {
-                    if flow.code.is_some() { self.inline_code(&code, flow.code, depth) } else { self.commands(&code, inner_sh, depth + 1) }
+                let read = |look: &mut Self, code: &str| if flow.code.is_some() { look.inline_code(code, flow.code, depth) } else { look.commands(code, inner_sh, depth + 1) };
+                if let Some(code) = text.take().and_then(|t| if decoded { decoded_text(&t, false) } else { Some(t) }) {
+                    read(self, &code);
                 }
-            }
-            if !piped_in {
-                (from_net, decoded, text) = (false, false, None);
+                // `sudo bash <<EOF`, `uv run python - <<EOF`. (A `cd` in it is over when it ends.)
+                if let Some(code) = given {
+                    let place = self.pl.place();
+                    read(self, &code);
+                    self.pl.back_to(&place);
+                    docs.remove(&n);
+                }
+            } else if seg.piped && flow.text.is_none() {
+                // `cat <<EOF | sudo bash`
+                flow.text = given;
             }
             from_net |= flow.fetches;
             decoded |= flow.decodes;
@@ -3084,7 +3117,7 @@ impl Look<'_> {
         for inner in &sp.inner {
             self.commands(inner, sh, depth + 1);
         }
-        for (owner, body) in &sp.docs {
+        for (owner, body) in sp.docs.iter().filter(|(owner, _)| docs.contains_key(owner)) {
             let prog = sp.segs.get(*owner).and_then(|s| s.words.first()).map(|w| program(w)).unwrap_or_default();
             if SHELLS.contains(&prog.as_str()) {
                 self.commands(body, Sh::Bash, depth + 1);
