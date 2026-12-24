@@ -1520,8 +1520,8 @@ fn words_of(cmd: &str, sh: Sh, depth: usize, more: bool, vars: &mut Vars, out: &
                 "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" => l.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|k| w.get(k + 2)).map(|c| (c.clone(), Sh::Bash)),
                 "eval" => Some((w[1..].join(" "), sh)),
                 "iex" | "invoke-expression" => Some((w[1..].join(" "), Sh::Ps)),
-                "start-process" | "saps" => Some(started(&w[1..])).filter(|(file, _)| !file.is_empty()).map(|(file, list)| (format!("{file} {list}"), Sh::Ps)),
-                "start" if sh == Sh::Ps => Some(started(&w[1..])).filter(|(file, _)| !file.is_empty()).map(|(file, list)| (format!("{file} {list}"), Sh::Ps)),
+                "start-process" | "saps" => Some(ps_start(&w[1..])).filter(|(file, _)| !file.is_empty()).map(|(file, list)| (format!("{file} {list}"), Sh::Ps)),
+                "start" if sh == Sh::Ps => Some(ps_start(&w[1..])).filter(|(file, _)| !file.is_empty()).map(|(file, list)| (format!("{file} {list}"), Sh::Ps)),
                 "start" => {
                     let file = value_of(&w[1..], &["-filepath"]).map(str::to_string).or_else(|| operands(&w[1..], "start-process").first().map(|s| s.to_string())).unwrap_or_default();
                     let list = value_of(&w[1..], &["-argumentlist", "-args"]).unwrap_or("");
@@ -1911,7 +1911,7 @@ fn takes_words(first: &str) -> bool {
 
 /// What PowerShell's `Start-Process` starts, and with which words: the whole list
 /// (`-ArgumentList '/c', 'del x'`), also without its name (`Start-Process cmd '/c del x'`).
-fn started(args: &[String]) -> (String, String) {
+fn ps_start(args: &[String]) -> (String, String) {
     const SWITCHES: &[&str] = &["wait", "nonewwindow", "nnw", "passthru", "loaduserprofile", "usenewenvironment"];
     const WITH_VALUE: &[&str] = &["verb", "workingdirectory", "windowstyle", "credential", "redirectstandardinput", "redirectstandardoutput", "redirectstandarderror", "environment"];
     let (mut file, mut list) = (None::<&str>, vec![]);
@@ -4252,7 +4252,7 @@ impl Look<'_> {
                     let word = |names: &[&str]| value_of(&args, names).map(str::to_string);
                     (word(&["-filepath"]).or(ops.first().map(|o| o.to_string())).unwrap_or_default(), word(&["-argumentlist", "-args"]).unwrap_or_default())
                 } else {
-                    started(&args)
+                    ps_start(&args)
                 };
                 if !file.is_empty() {
                     self.commands(&format!("{file} {list}"), Sh::Ps, depth + 1);
