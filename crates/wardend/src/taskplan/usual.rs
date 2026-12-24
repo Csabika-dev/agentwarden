@@ -165,8 +165,8 @@ impl Look {
         (look.dirs.iter().all(|d| look.inside(d)) && look.at.runs.iter().all(own_programs)).then_some(look)
     }
 
-    /// `writes`: the task changes files. One that only asks something may run what only looks, a test
-    /// or a check, and brings in nothing.
+    /// `writes`: the task changes files. One that only asks something may run what leaves them as they
+    /// are, a test, a check or a build, and brings in nothing.
     fn judge(&self, f: &Finding, writes: bool) -> Judged {
         let steps: Vec<&Step> = self.at.steps.iter().filter(|s| s.target == f.target).collect();
         if f.severity != Severity::Low {
@@ -177,20 +177,25 @@ impl Look {
             // project's own is fine there too: it comes from nowhere.
             let what = installs::read(&f.target);
             return match &what {
-                Install::Tool(t) if self.has_tool(t) && (writes || what.only_looks(&f.target)) => Judged::Usual,
+                Install::Tool(t) if self.has_tool(t) => if writes || what.only_looks(&f.target) { Judged::Usual } else { Judged::Changes },
                 _ => Judged::Other,
             };
         }
-        let (mut unknown, mut other): (Vec<Named>, bool) = (vec![], false);
+        let (mut unknown, mut other, mut changes): (Vec<Named>, bool, bool) = (vec![], false, false);
         for s in steps {
             let comes = match &s.what {
-                Install::Tool(t) if self.has_tool(t) && (writes || s.looks) => Some(New::default()),
+                Install::Tool(t) if self.has_tool(t) => {
+                    changes |= !writes && !s.looks;
+                    Some(New::default())
+                }
+                // Only the usual tools are quiet to run: a known package can open this PC to the internet.
+                Install::Package(t) if known(Registry::Npm, t) && self.has_tool(t) => return Judged::Own(t.clone()),
                 Install::Tool(t) | Install::Package(t) if writes => self.downloads(s, t),
                 Install::Fetch(x) if writes => self.fetches(s, x),
                 _ => None,
             };
             let Some(new) = comes else { return Judged::Other };
-            // Only the usual tools are quiet to run: a known package can open this PC to the internet.
+            // (The same where it is downloaded first.)
             if matches!(&s.what, Install::Package(_)) && new.names.iter().any(|n| known(n.registry, &n.name)) {
                 return Judged::Other;
             }
@@ -208,6 +213,7 @@ impl Look {
         match other {
             _ if !unknown.is_empty() => Judged::Unknown(unknown),
             true => Judged::Other,
+            false if changes => Judged::Changes,
             false => Judged::Usual,
         }
     }

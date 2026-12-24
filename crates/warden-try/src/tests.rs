@@ -245,9 +245,9 @@ fn the_record_is_a_real_chain() {
         lines.push(line);
     }
     let ok = answer(&json!({ "op": "verify", "lines": lines.join("\n") }));
-    assert_eq!((&ok["ok"], &ok["records"], &ok["head_hash"]), (&json!(true), &json!(2), &prev));
+    assert_eq!((&ok["ok"], &ok["fits"], &ok["records"], &ok["head_hash"]), (&json!(true), &json!(true), &json!(2), &prev));
     let changed = answer(&json!({ "op": "verify", "lines": lines.join("\n").replace("denied", "ok") }));
-    assert_eq!((&changed["ok"], &changed["first_bad_seq"]), (&json!(false), &json!(1)));
+    assert_eq!((&changed["ok"], &changed["fits"], &changed["first_bad_seq"]), (&json!(false), &json!(false), &json!(1)));
     // One "no" from the person costs the session trust.
     let trust = answer(&json!({ "op": "trust", "lines": lines.join("\n"), "now": 1_798_000_000_000i64 }));
     let session = trust["list"].as_array().unwrap().iter().find(|t| t["kind"] == "session").unwrap();
@@ -315,8 +315,9 @@ fn a_name_never_speaks_for_agentwarden() {
         for profile in ["casual", "strict"].into_iter().take(if i == 0 { 2 } else { 1 }) {
             let with = json!({ "session": { "plan": p["plan"] }, "config": { "profile": profile } });
             for line in commands(i < 4) {
-                let word = format!("'{}'", name.replace('\'', "'\\''"));
-                look(line, name, &check("Bash", sh(&line.replace("{}", &word)), with.clone()));
+                let (tool, text, own) = line.strip_prefix("PS> ").map_or(("Bash", line, "'\\''"), |text| ("PowerShell", text, "''"));
+                let word = format!("'{}'", name.replace('\'', own));
+                look(line, name, &check(tool, sh(&text.replace("{}", &word).replace('⏎', "\n")), with.clone()));
             }
             for (tool, input) in [
                 ("Read", json!({ "file_path": format!("{HOME}\\.ssh\\{name}") })),

@@ -44,12 +44,14 @@ pub struct AskSpec {
     pub resource: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Answer {
     pub allow: bool,
     pub remember: bool,
     /// true if the user answered (false: timeout, cancelled, refused by the limit)
     pub by_user: bool,
+    /// true if the user was not asked at all: [`MAX_PENDING_PER_SANDBOX`] questions were open
+    pub too_many: bool,
 }
 
 /// Whether a question stands in the activity record yet. It can be seen, and so answered, a moment
@@ -149,13 +151,13 @@ pub async fn ask_advised(app: &AppRef, spec: AskSpec, advice: Vec<(String, Strin
     // [feature D] Security test-lab sandboxes never show an approval card: denied at once.
     if crate::testlab::is_lab(&spec.sandbox_id) {
         crate::testlab::record_auto_denied_ask(app, &spec.sandbox_id, &spec.kind, &spec.resource, &spec.title);
-        return Answer { allow: false, remember: false, by_user: false };
+        return Answer::default();
     }
     // A revoked, stopped or AI-disabled sandbox does not get to show approval cards.
     if let Some(why) = closed_reason(app, &spec.sandbox_id) {
         app.record(Draft::new("approval", "approval.decided", "daemon").sandbox(&spec.sandbox_id).resource(spec.resource.clone()).result("denied").severity(Severity::Low)
             .details(json!({ "kind": spec.kind, "title": spec.title, "allow": false, "reason": format!("it was not shown to you because {why}") })));
-        return Answer { allow: false, remember: false, by_user: false };
+        return Answer::default();
     }
     let id = format!("ask-{}", warden_core::short_id());
     let (tx, rx) = oneshot::channel();
@@ -167,7 +169,7 @@ pub async fn ask_advised(app: &AppRef, spec: AskSpec, advice: Vec<(String, Strin
             drop(g);
             app.record(Draft::new("approval", "approval.flood", "daemon").sandbox(&spec.sandbox_id).resource(spec.resource.clone()).result("denied").severity(Severity::Medium)
                 .details(json!({ "kind": spec.kind, "pending": open, "limit": MAX_PENDING_PER_SANDBOX, "message": "too many requests are waiting for approval; this one was denied" })));
-            return Answer { allow: false, remember: false, by_user: false };
+            return Answer { too_many: true, ..Answer::default() };
         }
         g.insert(id.clone(), Pending { spec: spec.clone(), advice, scope, created: warden_core::now_rfc3339(), created_at: Instant::now(), written: written.clone(), tx: Some(tx) });
     }
@@ -179,14 +181,14 @@ pub async fn ask_advised(app: &AppRef, spec: AskSpec, advice: Vec<(String, Strin
     guard.armed = false;
     let removed = store().lock().unwrap().remove(&id);
     match res {
-        Ok(Ok((allow, remember))) => Answer { allow, remember, by_user: true },
+        Ok(Ok((allow, remember))) => Answer { allow, remember, by_user: true, too_many: false },
         _ => {
             if removed.is_some() {
                 let why = if res.is_err() { format!("no answer within {} s; denied by default", spec.timeout.as_secs()) } else { "request was cancelled".into() };
                 app.record(Draft::new("approval", "approval.decided", "daemon").sandbox(&spec.sandbox_id).resource(spec.resource.clone()).result("denied").severity(Severity::Low)
                     .details(json!({ "id": id, "kind": spec.kind, "allow": false, "reason": why })));
             }
-            Answer { allow: false, remember: false, by_user: false }
+            Answer::default()
         }
     }
 }
@@ -357,7 +359,7 @@ mod tests {
         let t = tokio::spawn(async move { ask(&a2, spec("askdrop1")).await });
         let id = wait_for_card("askdrop1").await;
         assert!(decide(&app, &id, true, false));
-        assert_eq!(t.await.unwrap(), Answer { allow: true, remember: false, by_user: true });
+        assert_eq!(t.await.unwrap(), Answer { allow: true, by_user: true, ..Default::default() });
     }
 
     #[tokio::test]
@@ -366,7 +368,7 @@ mod tests {
         let sb = testutil::sandbox(&app, "askclosed1", Default::default());
         // Revoked: asked nothing, denied at once.
         sb.meta.write().unwrap().network.connected = false;
-        assert_eq!(ask(&app, spec("askclosed1")).await, Answer { allow: false, remember: false, by_user: false });
+        assert_eq!(ask(&app, spec("askclosed1")).await, Answer::default());
         assert!(open_for("askclosed1").is_empty());
         sb.meta.write().unwrap().network.connected = true;
         sb.set_status("stopped");
@@ -378,7 +380,7 @@ mod tests {
         let id = wait_for_card("askclosed1").await;
         sb.meta.write().unwrap().gateway.enabled = false;
         assert!(decide(&app, &id, true, true));
-        assert_eq!(t.await.unwrap(), Answer { allow: false, remember: false, by_user: true });
+        assert_eq!(t.await.unwrap(), Answer { by_user: true, ..Default::default() });
         assert!(closed_reason(&app, "no-such-sandbox").is_some());
     }
 }

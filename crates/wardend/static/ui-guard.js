@@ -118,8 +118,10 @@ document.head.append(h('style', {}, `
 .gd-quote pre + pre { margin-top: 6px; }
 .gd-save { position: sticky; bottom: 0; display: grid; gap: 8px; padding: 10px 0; background: var(--panel); border-top: 1px solid var(--border); }
 /* A field that is reached with the keyboard comes into view above that bar, not behind it. It is said to
-   what scrolls: for a field of several lines the browser looks at the line with the cursor, not at the field. */
-:is(html, #scroll):has(.gd-save) { scroll-padding-bottom: 130px; }
+   what scrolls: for a field of several lines the browser looks at the line with the cursor, not at the field.
+   --save is the bar's height: that depends on the system's letters and on the note in it. The rest is the
+   room for the lines of the field below the first one. */
+:is(html, #scroll):has(.gd-save) { scroll-padding-bottom: calc(var(--save, 100px) + 70px); }
 .gd-rule { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
 .gd-rule small { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .gd .seg input:checked + span { text-decoration: underline; text-underline-offset: 4px; }
@@ -433,6 +435,9 @@ function light() {
     // The answers stand next to the question, in the bar above the page. A sandbox's questions wait there too, which the service does not count here.
     const asked = Number(d.pending), up = Math.max(asked, S.approvals.length);
     if (asked > 0) return say('Something is waiting for you', `${up > asked ? `${up} questions are waiting for your answer.` : why || 'A question is open.'} ${up === 1 ? 'It is' : 'They are'} at the top of this page.`);
+    // A question more than the bar above takes at once was not asked: the service has a sentence of its own for it.
+    const full = /^(Too many questions were waiting for you already), so AgentWarden blocked a step without asking you: /;
+    if (alarm && full.test(why)) return say('A step was blocked without asking you', why.replace(full, '$1. '));
     if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);
@@ -883,6 +888,7 @@ function decided(a, said) {
     case 'rule': return blocked ? unless(/your rules|always blocked/i, 'Blocked by your rules.') : null; // an allowed action needs no line
     case 'you': return blocked ? unless(/you said no/i, 'You said no.') : allowed ? unless(/you (allowed|said yes)/i, 'You allowed it.') : unless(/ask/i, 'You were asked.');
     case 'no_answer': return unless(/nobody answered/i, 'Nobody answered in time, so it was blocked.');
+    case 'too_many': return unless(/too many questions/i, 'Too many questions were waiting for you already, so it was blocked without asking you.');
     case 'self_protect': return unless(/always blocked/i, 'Always blocked: it would have changed or stopped AgentWarden itself.');
     case 'lockdown': return unless(/lockdown/i, 'Refused because lockdown was on.');
     case 'review': return unless(/second opinion/i, 'Blocked on the second opinion of your local AI.');
@@ -1226,6 +1232,9 @@ function drawAdjust(box) {
     h('div', { class: 'gd-save' }, err, note, h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: discard }, 'Discard changes'))));
   box.replaceChildren(form);
   onEdit();
+  // (0: the form is gone. The next one says its own.)
+  const bar = form.querySelector('.gd-save');
+  new ResizeObserver(() => { if (bar.offsetHeight) document.documentElement.style.setProperty('--save', `${bar.offsetHeight}px`); }).observe(bar);
 }
 
 /** `lab`: the light has no button to the pretend attacks. */

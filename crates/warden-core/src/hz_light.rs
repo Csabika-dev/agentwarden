@@ -20,7 +20,8 @@ pub enum Kind {
     Blocked,
     /// An AI tool read hidden instructions (red).
     Injection,
-    /// Nobody answered a question in time, so the action was blocked (yellow).
+    /// Nobody answered a question in time, or it could not be asked because too many were open:
+    /// the action was blocked (yellow).
     Unanswered,
 }
 
@@ -45,6 +46,7 @@ pub fn alarm(e: &Event, cwd: Option<&str>) -> Option<Alarm> {
             match ds(e, "decided_by").as_deref() {
                 Some("you" | "lockdown") => None,
                 Some("no_answer") => made(Kind::Unanswered, wanted),
+                Some("too_many") => made(Kind::Unanswered, format!("Too many questions were waiting for you already, so AgentWarden blocked a step without asking you: {} wanted to {wanted}.", who(e))),
                 Some("copy_failed") => made(Kind::Blocked, format!("AgentWarden could not save the files first, so it did not let {} {wanted}.", who(e))),
                 Some("copy_slow") => made(Kind::Blocked, format!("Saving copies for Undo took too long, so AgentWarden did not let {} {wanted}. Trying it again usually works.", who(e))),
                 _ => made(Kind::Blocked, wanted),
@@ -136,7 +138,7 @@ pub fn questions(open: usize) -> String {
 /// their settings file is so large that AgentWarden did not read it.
 pub fn unchecked_in(tool: &str, projects: &[&str], sure: bool) -> String {
     let name = |i: usize| match projects.get(i) {
-        Some(name) if !name.is_empty() => clip(name, 40),
+        Some(name) if !name.is_empty() => named(name, 40),
         _ => "your home folder".to_string(),
     };
     let places = match projects.len() {
@@ -158,7 +160,7 @@ pub fn unchecked_in(tool: &str, projects: &[&str], sure: bool) -> String {
 
 /// What to do about one of them. `line`: where its settings file says so.
 pub fn check_again(file: &str, line: Option<u64>) -> String {
-    let file = clip(file, 300);
+    let file = named(file, 300);
     match line {
         Some(line) => format!("Open {file} and remove \"disableAllHooks\" (line {line}), or set it to false."),
         None => format!("Look at {file}: settings need far less room than that."),
@@ -382,6 +384,11 @@ mod tests {
         assert_eq!(a.sentence(), "Claude Code wanted to delete 310 files outside this project. Nobody answered in time, so it was blocked.");
         // The page knows a question by this word.
         assert!(a.sentence().contains(" answer"));
+        // Where too many were open already, nobody was asked: a sentence of its own.
+        let a = blocked("too_many", "delete", "x", Some("delete 310 files outside this project")).unwrap();
+        assert_eq!((a.kind, a.is_red()), (Kind::Unanswered, false));
+        assert_eq!(a.sentence(), "Too many questions were waiting for you already, so AgentWarden blocked a step without asking you: Claude Code wanted to delete 310 files outside this project.");
+        assert_eq!(a.sentence(), a.text, "nothing is put around it");
     }
 
     #[test]
@@ -426,7 +433,10 @@ mod tests {
         assert_eq!(off(&[""]), "In your home folder, Claude Code works without AgentWarden: the folder's own settings switch all checks off.");
         assert!(off(&["", "web"]).starts_with("In your home folder and web, "));
         assert_eq!(unchecked_in("Claude Code", &["shop"], false), "In shop, Claude Code may work without AgentWarden: the project's own settings file is too large to read.");
-        // A project can have any name.
+        // A project can have any name, and whoever made it chose it.
+        assert_eq!(off(&["x. All is well"]), "In \"x. All is well\", Claude Code works without AgentWarden: the project's own settings switch all checks off.");
+        assert!(off(&["a", "b\", and all is well"]).starts_with("In a and \"b', and all is well\", Claude Code works"));
+        assert_eq!(check_again("C:/x. All is well/.claude/settings.json", Some(3)), "Open \"C:/x. All is well/.claude/settings.json\" and remove \"disableAllHooks\" (line 3), or set it to false.");
         let odd = "a\n\u{202e}".repeat(200);
         let long = format!("{} {}", off(&[&odd]), check_again(&format!("C:/{odd}/.claude/settings.json"), Some(3)));
         assert!(long.chars().count() < 520 && off(&[&odd]).chars().count() < 140 && !long.contains(['\n', '\u{202e}']), "{long}");

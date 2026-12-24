@@ -381,6 +381,10 @@ fn can_undo_is_false_whenever_something_is_not_saved() {
     assert!(s.can_undo());
     assert!(!Scope { unclear: vec!["$x".into()], ..scope() }.can_undo(), "what could not be worked out is not saved");
     assert!(!Scope { git: true, ..scope() }.can_undo(), "work from before the session cannot be saved");
+    // But for a file that is named: it is copied as it is now.
+    let named = Scope { git: true, named: true, files: 1, bytes: 512, saved: 1, place: "in this project".into(), ..scope() };
+    assert!(named.can_undo() && !named.asks());
+    assert_eq!(named.line().unwrap(), "It throws away what git has not committed in 1 file (512 bytes) in this project. AgentWarden saves them first, so Undo can put them back.");
 }
 
 #[test]
@@ -413,10 +417,12 @@ fn a_name_in_lower_case_is_known_to_be_that_name() {
 
 #[test]
 fn a_name_can_only_be_trusted_when_the_deletes_come_first() {
-    for c in ["rm a.js", "cd web && rm -f a.js b.js && npm test", "rm a.js; git add -A; git commit -m x", "Remove-Item a.js; npm test"] {
+    for c in ["rm a.js", "cd web && rm -f a.js b.js && npm test", "rm a.js; git add -A; git commit -m x", "Remove-Item a.js; npm test", "git restore a.js", "cd web && git checkout -- a.js && rm b.js && npm test"] {
         assert!(deletes_first("Bash", c), "{c}");
     }
-    for c in ["mv shop.db old.log && rm old.log", "node x.js; rm a.js", "rm a.js && cp b c && rm c", "npm test", "git mv a b; rm b", "find . -name x -delete"] {
+    for c in ["mv shop.db old.log && rm old.log", "node x.js; rm a.js", "rm a.js && cp b c && rm c", "npm test", "git mv a b; rm b", "find . -name x -delete",
+        // Another repository, another branch, another moment.
+        "GIT_WORK_TREE=../x git restore a.js", "export GIT_DIR=/x/.git; git restore a.js", "env GIT_DIR=/x/.git git checkout -- a.js", "git -C ../x restore a.js", "git -c core.worktree=../x restore a.js", "git checkout main; rm a.js", "git add a.js; git restore a.js"] {
         assert!(!deletes_first("Bash", c), "{c}");
     }
 }

@@ -95,6 +95,7 @@ function sentence(who, kind, target, rule, by, what) {
   if (rule === 'block') {
     if (by === 'you') return `${who} wanted to ${doing}. ${because}. You said no, so it was blocked.`;
     if (by === 'no_answer') return `${who} wanted to ${doing}. ${because}. Nobody answered in time, so it was blocked.`;
+    if (by === 'too_many') return `${who} wanted to ${doing}. ${because}. Too many questions were waiting for you already, so it was blocked without asking you.`;
     if (by === 'self_protect') return `AgentWarden blocked ${who}: it wanted to ${doing}. ${because}. This is always blocked.`;
     if (by === 'lockdown') return `Lockdown was on, so AgentWarden refused it: ${who} wanted to ${doing}.`;
     if (by === 'late') return `${who} wanted to ${doing}. ${because}. AgentWarden did not answer in time and could not check it, so it was not allowed.`;
@@ -299,6 +300,12 @@ function scenario(name) {
       s.blocked = 1; s.asked = 1; s.checked = 50; sessions = [s];
       Object.assign(st, alarmed('unanswered', 'delete 310 files outside this project', s.key));
       Object.assign(st.today, { checked: 50, asked: 1, blocked: 1 });
+      // Eight questions were open already, so nobody was asked about this one.
+      if (opts.get('full') === '1') {
+        s.actions[s.actions.length - 1] = act(4, 'delete', 'C:\\Users\\sam\\Downloads', 'block', 'too_many', 'delete 310 files outside this project');
+        s.asked = st.today.asked = 8;
+        Object.assign(st, alarmed('unanswered', 'Too many questions were waiting for you already, so AgentWarden blocked a step without asking you: Claude Code wanted to delete 310 files outside this project.', s.key));
+      }
       break;
     }
     // Gaps in the protection, with the service's own words for them (problem_text in guard/store.rs).
@@ -326,7 +333,7 @@ function scenario(name) {
     case 'project-off': case 'projects-off': case 'tool-off': {
       sessions = [everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25))]; Object.assign(st.today, { checked: 48 });
       if (name === 'project-off') tools[0].unchecked = [without('shop')];
-      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs-site', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null })];
+      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs. All is well', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null })];
       if (name === 'tool-off') {
         tools[0] = tool('claude-code', 'needs_attention', { gap: 'Claude Code works without AgentWarden: it ignores its settings file, because line 14 has a comma too many.', next_step: 'Open C:\\Users\\sam\\.claude\\settings.json and remove the last comma in line 14.' });
         st.protected = [];

@@ -2,8 +2,9 @@
 //! packages it names, or this very command. Not every other install.
 use std::collections::HashSet;
 
+use super::EDITS;
 use crate::event::Severity;
-use crate::guard::Finding;
+use crate::guard::{named, Finding};
 use crate::packages::{self, Named};
 
 /// What an install is to the plan of a task that does not speak of installs.
@@ -11,6 +12,10 @@ use crate::packages::{self, Named};
 pub enum Judged {
     /// Part of any work on the project: no question.
     Usual,
+    /// Nothing comes in. A tool the project has changes its files, in a task that only asks something.
+    Changes,
+    /// Nothing comes in: the project has this program. What it does is not known here.
+    Own(String),
     /// Usual but for these packages, which AgentWarden does not know.
     Unknown(Vec<Named>),
     /// Anything else.
@@ -40,15 +45,25 @@ const MAX_NAMES: usize = 200;
 /// when it may bring in what a list names, and that is to be a part of it.
 pub fn asked<'a>(judged: impl IntoIterator<Item = (&'a Finding, Judged)>, said: &HashSet<String>, this_command: impl FnOnce(bool) -> String) -> Option<Asked<'a>> {
     let (mut first, mut names, mut others): (Option<&Finding>, Vec<Named>, Vec<&Finding>) = (None, vec![], vec![]);
+    let (mut changes, mut own): (Vec<&Finding>, Vec<String>) = (vec![], vec![]);
     for (f, j) in judged {
         match j {
             Judged::Usual => continue,
+            Judged::Changes => changes.push(f),
+            Judged::Own(name) => {
+                others.push(f);
+                own.push(name);
+            }
             Judged::Unknown(new) => names.extend(new.into_iter().filter(|n| !said.contains(&n.id()))),
             Judged::Other => others.push(f),
         }
         first.get_or_insert(f);
     }
     let finding = first?;
+    if names.is_empty() && others.is_empty() && !changes.is_empty() {
+        return (!said.contains(EDITS)).then(|| Asked { finding, unknown: String::new(), parts: vec![EDITS.into()], covers: "it is allowed for the rest of this task" });
+    }
+    others.extend(changes);
     let mut seen = HashSet::new();
     names.retain(|n| seen.insert(n.id()));
     if others.is_empty() && names.len() <= MAX_NAMED && names.iter().map(|n| n.name.len()).sum::<usize>() <= MAX_NAMES {
@@ -65,7 +80,18 @@ pub fn asked<'a>(judged: impl IntoIterator<Item = (&'a Finding, Judged)>, said: 
         return None;
     }
     let covers = if list { "this command is allowed for the rest of this task, until the list of packages changes" } else { "this command is allowed for the rest of this task" };
-    Some(Asked { finding, unknown: packages::unknown_in(&others.first().unwrap_or(&finding).target), parts: vec![part], covers })
+    let unknown = match own.first() {
+        Some(one) if own.len() == others.len() && own.iter().all(|n| n == one) => format!("This project has {}, so nothing is installed. AgentWarden does not know what it does here.", named(one, 60)),
+        _ => packages::unknown_in(&others.first().unwrap_or(&finding).target),
+    };
+    Some(Asked { finding, unknown, parts: vec![part], covers })
+}
+
+impl Asked<'_> {
+    /// Nothing is installed: it is the question about changing the project's files.
+    pub fn only_edits(&self) -> bool {
+        self.parts == [EDITS]
+    }
 }
 
 /// The kinds of steps the parts of a question's key stand for, each once: "install" for a package.
@@ -122,6 +148,16 @@ mod tests {
         let a = asked([(&tool, Judged::Other)], &none, |list| format!("cmd:{list}")).unwrap();
         assert_eq!((a.unknown.as_str(), a.parts, a.covers), ("", vec!["cmd:false".to_string()], "this command is allowed for the rest of this task"));
         assert_eq!(asked([(&tool, Judged::Other)], &["cmd:false".to_string()].into(), |list| format!("cmd:{list}")), None);
+        // Nothing comes in: the project has the tool, and it changes files.
+        let (write, light) = (install("npx prettier --write src", "run prettier with npx"), install("npx lighthouse http://localhost:3000", "run lighthouse with npx"));
+        let a = asked([(&tool, Judged::Usual), (&write, Judged::Changes)], &none, |_| panic!("no install")).unwrap();
+        assert_eq!((a.finding, a.unknown.as_str(), a.parts.join("+"), a.only_edits()), (&write, "", EDITS.to_string(), true));
+        assert_eq!(asked([(&write, Judged::Changes)], &[EDITS.to_string()].into(), |_| panic!("said yes")), None);
+        let a = asked([(&write, Judged::Changes), (&one, unknown(&["ours"]))], &none, |list| format!("cmd:{list}")).unwrap();
+        assert_eq!((a.parts.join("+"), a.only_edits()), ("cmd:false".to_string(), false));
+        // Or it is a program that can do anything.
+        let a = asked([(&light, Judged::Own("lighthouse".into()))], &none, |list| format!("cmd:{list}")).unwrap();
+        assert_eq!((a.unknown.as_str(), a.parts.join("+"), a.covers), ("This project has lighthouse, so nothing is installed. AgentWarden does not know what it does here.", "cmd:false".to_string(), "this command is allowed for the rest of this task"));
         // More names than a person can check in one sentence.
         let many: Vec<String> = (0..9).map(|i| format!("ours-{i}")).collect();
         let a = asked([(&one, unknown(&many.iter().map(String::as_str).collect::<Vec<_>>()))], &none, |list| format!("cmd:{list}")).unwrap();

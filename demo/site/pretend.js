@@ -289,14 +289,14 @@ function lockdown() {
 }
 function startLockdown() {
   if (lock.on) return lockdown();
-  const step = (name, note) => ({ name, ok: true, ms: 1, us: 400, note });
-  Object.assign(lock, { on: true, id: random(5), since: now(), by: 'dashboard', actions: 0, requests: 0, steps: [step('file', ''), step('questions', '0 waiting questions were answered "no".')] });
+  const step = (name, note) => ({ name, ok: true, ms: 1, us: 400, note }), open = questions.size;
+  Object.assign(lock, { on: true, id: random(5), since: now(), by: 'dashboard', actions: 0, requests: 0, steps: [step('file', ''), step('questions', `${open} waiting question${open === 1 ? ' was' : 's were'} answered "no".`)] });
   if (paused) { paused = null; record(draft('guard', 'guard.resumed', 'daemon', { by: 'lockdown' })); }
   // Every yes is taken back, and whoever waits for an answer gets a no.
   for (const s of sessions) { s.yes = []; if (s.plan) s.plan = { ...s.plan, widened: [] }; }
   for (const id of [...questions.keys()]) close(id, 'lockdown', { allow: false, reason: 'lockdown is on: every waiting question was answered "no"' });
   const head = events[events.length - 1];
-  lock.seq = record(draft('lockdown', 'lockdown.started', 'user', { id: lock.id, by: lock.by, frozen: 0, stopped: 0, idle: 0, failed: 0, mcp_stopped: 0, questions_denied: 0, frozen_ms: 0, head: { seq: head.seq, hash: head.hash } }, { severity: 'high' })).seq;
+  lock.seq = record(draft('lockdown', 'lockdown.started', 'user', { id: lock.id, by: lock.by, frozen: 0, stopped: 0, idle: 0, failed: 0, mcp_stopped: 0, questions_denied: open, frozen_ms: 0, head: { seq: head.seq, hash: head.hash } }, { severity: 'high' })).seq;
   tell('lockdown', { on: true });
   return lockdown();
 }

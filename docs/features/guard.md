@@ -322,7 +322,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
   person `FOR_USER`. Lockdown takes back the yeses of every session, answers
-  open questions *no* and ends a pause. Lockdown that starts while an action's
+  the questions open in AgentWarden *no* and ends a pause. One that is open in the tool itself
+  cannot be closed: a yes there still runs the step, and holds for that step only. Lockdown that starts while an action's
   files are being copied still refuses it. What the fixed rules block anyway is
   recorded as `rule`, not `lockdown`. A refusal by lockdown does not count against a tool's
   trust score, nor as "blocked" in the incident report.
@@ -331,8 +332,10 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   in its results are recorded with source `search` and no address (the results
   come from many sites).
 - **Records** (`decided_by`): `rule`, `you` (the person, in AgentWarden or with a
-  `yes` in the tool, which carries `asked` = the question's record), `tool`
-  (asked in the tool), `no_answer`, `self_protect`, `lockdown`, `review`,
+  `yes` in the tool, which carries `asked` = the question's record, and `asked_before_lockdown: true` when
+  lockdown came after the question), `tool`
+  (asked in the tool), `no_answer`, `too_many` (eight questions of this session were open
+  already, so nobody was asked), `self_protect`, `lockdown`, `review`,
   `paused`, `off`, `late` (refused by the hook program because no answer came in time), `copy_slow` (the copy
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
