@@ -45,8 +45,8 @@ function ps(script) {
 const unixPs = (...args) => execFileSync('ps', args, { encoding: 'utf8' }).trim();
 // The priority of a process, and of the processes it started. Low-impact mode is "below normal" on
 // Windows and nice 10 elsewhere.
-// (GitHub's Macs run everything of a job with a raised priority: normal is what this test has itself.)
-const LOW = win ? 'BelowNormal' : '10', NORMAL = win ? 'Normal' : String(os.getPriority());
+// (GitHub's machines can run a job with another priority than the usual one: normal is what this test has itself.)
+const LOW = win ? 'BelowNormal' : '10', NORMAL = win ? ps(`(Get-Process -Id ${process.pid}).PriorityClass`) : String(os.getPriority());
 const priority = pid => (win ? ps(`(Get-Process -Id ${pid}).PriorityClass`) : unixPs('-o', 'nice=', '-p', String(pid)));
 const childPriorities = pid => (win ? ps(`Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | ForEach-Object { (Get-Process -Id $_.ProcessId).PriorityClass }`)
   : unixPs('-A', '-o', 'ppid=,nice=').split('\n').map(l => l.trim().split(/\s+/)).filter(([p]) => Number(p) === pid).map(([, n]) => n).join('\n'));
