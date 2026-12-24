@@ -100,13 +100,17 @@ What is new in each version, in plain words. The full list of commits is on
 - **Questions** say who wants to do what, why it is asked, and what cannot be undone. They show the whole command. A
   double click or a held Enter key can no longer answer a question you have not read.
 - **Codex and Gemini CLI, too, tell you when a session starts that AgentWarden is off.** Before, only Claude Code did.
-- **One warning is one row.** When several sessions work in a folder where hidden instructions were found, one click
-  clears the warning in all of them. A second button says that it was a false alarm.
+- **One warning is one row.** When several sessions work in a folder where hidden instructions were found before, one
+  click clears the warning in all of them. A second button says that it was a false alarm. That now holds for the file
+  itself: a session that reads it again gets no warning, until something in it changes.
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
   pass otherwise. The same goes for "don't delete anything".
 - **Fewer questions about ordinary work:** of {{DAY_TOTAL}} ordinary actions in our test, the Casual level asks about
   {{DAY_NEW}}. Version 0.2.1 asked about {{DAY_OLD}} of the same ones. One yes to a project's `.env` file counts for the session.
-- **The Casual level asks before a delete outside the project,** and before every delete that cannot be undone.
+- **The Casual level asks before a delete outside the project,** and before one whose files it cannot save first. Taking
+  back your changes to single files with `git restore` needs no question: they are saved, and Undo brings them back.
+- **A tool that your project already has** is no longer called an install when an AI tool runs it with `npx`. The question
+  says what it does, or that AgentWarden does not know.
 - **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries, and a third of the memory.
 - **The spending limit counts better:** text that Claude reads from its cache is counted at each model's real price (it
   was up to four times too high), and a PDF as the provider counts it. Eight questions about a 500 kB PDF now fit into $2;
@@ -144,6 +148,10 @@ What is new in each version, in plain words. The full list of commits is on
   by itself is no longer called "Stopped" after a restart of AgentWarden.
 - Cutting an agent's network yourself no longer raises the alert "Repeated blocked network attempts" about it.
 - "STOP ALL AGENTS" in a tab that is no longer signed in says so and names another way. Before, nothing happened.
+- Lockdown says what to do with a question that is already open in an AI tool: answer it there with "No". AgentWarden
+  cannot close it. If you say yes, the record now says so.
+- When eight questions of a session are open, the next step is refused, and now you read why. Before, it said that you had
+  not answered in time.
 - After a change to Strict or back, a tool that AgentWarden was still checking counted as unprotected, also for "STOP ALL
   AGENTS". Now it counts as what it is, and one button writes its check again for the new level.
 - The demo leaves the AI tools you use alone and says so. Before, it could make them ask the demo instead of the
