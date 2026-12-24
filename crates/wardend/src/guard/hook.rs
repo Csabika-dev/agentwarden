@@ -1140,10 +1140,25 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             );
             if taints {
                 warning.push_str(" From now on AgentWarden asks the user before this session uploads or deletes data, reads secrets, changes the system or opens unknown sites.");
-                g.session(&key, |s| {
+                // Once for each thing it read: an AI opens the same file again and again.
+                let said = g.session(&key, |s| {
                     s.tainted = true;
                     s.tainted_by.push("injection".into());
+                    s.actions.iter().any(|a| a["kind"] == "injection" && a["tone"] == "danger" && a["target"] == target.as_str())
                 });
+                if said != Some(true) {
+                    let short = core::named(&target, 160);
+                    let place = match &action.kind {
+                        _ if searched => "the results of a search".to_string(),
+                        ActionKind::Read { .. } => short,
+                        ActionKind::Web { .. } => format!("the web page {short}"),
+                        ActionKind::Shell { .. } => format!("the output of {}", core::quoted(&target, 160)),
+                        ActionKind::Mcp { .. } => format!("the answer of the connected tool {short}"),
+                        ActionKind::Search { .. } => "the results of a search".to_string(),
+                        _ => format!("the result of {}", core::named(&action.tool, 60)),
+                    };
+                    outcome.for_user = format!("AgentWarden found hidden instructions for the AI in {place} and told {} not to follow them.", core::tool_name(&action.app));
+                }
             }
             // The audit log is permanent: a key that sits next to the planted words is not kept.
             let kept = warden_core::inject::scan_injection(&crate::vault::without_keys(text));
