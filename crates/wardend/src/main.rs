@@ -281,7 +281,7 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("cannot listen on {addr}: {e} (is another AgentWarden daemon already running?)"))?;
 
     let iso = warden_platform::native();
-    let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("audit.jsonl"), iso.os())?;
+    let audit = warden_core::audit::AuditLog::open_held(&data.join("audit").join("audit.jsonl"), iso.os())?;
     audit.set_notifier(Arc::new(state::OsLogNotifier { log: warden_core::auditcheck::log_id(&data) }));
     #[cfg(windows)]
     let node = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node.exe")).find(|f| f.is_file()))
@@ -344,12 +344,15 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Housekeeping: detect sandboxes whose agent exited while paused etc.
+    // Housekeeping: detect sandboxes whose agent exited while paused etc., and a record whose
+    // file somebody took away or emptied.
     {
         let app = app.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(5)).await;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || auditcheck::tend(&a)).await;
                 let sbs: Vec<_> = app.sandboxes.read().unwrap().values().cloned().collect();
                 for sb in sbs {
                     if let Some(a) = sb.running_agent() {
