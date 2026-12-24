@@ -173,8 +173,10 @@ struct Walk {
     behind: Vec<String>,
     /// Targets named that are not there.
     missing: u64,
-    /// A folder was among what the command names.
+    /// A folder was among what the command names (for git: anything but a file).
     folder: bool,
+    /// What a git command names lies outside the project.
+    outside: bool,
     /// See [`other_rights`].
     other_rights: bool,
     /// See [`any_depth`].
@@ -571,6 +573,8 @@ impl Walk {
         }
         for (p, kind, named) in places {
             self.hit.push(p.clone());
+            self.folder |= !matches!(kind, Kind::File { .. });
+            self.outside |= !self.in_project(&p);
             match kind {
                 Kind::File { size, .. } if named || changed(&kind) => self.file(&p, size),
                 Kind::Folder => {
@@ -718,7 +722,10 @@ impl Walk {
             None => "in several places".into(),
         };
         lost.sort_by(|a, b| a.0.cmp(&b.0));
-        let one_by_one = !self.folder && plan.git.is_empty() && plan.targets.iter().all(|t| !t.deep && !t.contents && !t.at_most && !core::is_pattern(&t.path));
+        // `git restore a.js`: files it names are saved whenever they were changed.
+        let single = !self.folder && plan.git.iter().all(|g| g.kind == Discard::Checkout && !g.paths.is_empty() && !g.paths.iter().any(|p| core::is_pattern(p)));
+        scope.named = single && scope.git && scope.files > 0 && plan.targets.is_empty();
+        let one_by_one = single && !self.outside && plan.targets.iter().all(|t| !t.deep && !t.contents && !t.at_most && !core::is_pattern(&t.path));
         let sure = scope.missing == 0 && scope.links == 0 && scope.unclear.is_empty() && scope.stopped.is_none() && scope.rebuilt.is_empty();
         let safe = !scope.copies_off && lost.is_empty() && scope.saved == scope.files && (1..=FEW).contains(&scope.files) && facts.gone + names.len() <= MANY;
         let first = match &action.kind {
@@ -819,9 +826,19 @@ pub fn with<T>(key: &str, found: Option<&Found>, f: impl FnOnce() -> T) -> T {
 /// Whether the delete a finding names (`target`, as the command wrote it) is one of a few
 /// single files that are all saved first. Only while the advisers run.
 pub fn few_saved(key: &str, target: &str) -> bool {
-    let last = norm_of(Path::new(target)).rsplit('/').next().unwrap_or_default().to_string();
-    let whole = !last.is_empty() && !target.contains('…');
-    whole && NOW.with(|n| n.borrow().as_ref().is_some_and(|(k, _, _, few)| k == key && few.iter().any(|f| f.rsplit('/').next() == Some(&last))))
+    let among = |few: &[String]| {
+        if let Some(command) = target.strip_prefix("git ") {
+            // Every word is one of the files. An option, another version (`HEAD~3`), a folder are not.
+            let files = command.strip_prefix("restore ").or(command.strip_prefix("checkout -- ")).unwrap_or(".");
+            return files.trim_start_matches("-- ").split(' ').all(|w| {
+                let file = format!("/{}", norm_of(Path::new(w)).trim_start_matches("./"));
+                few.iter().any(|f| f.ends_with(&file) && file.len() > 1)
+            });
+        }
+        let last = norm_of(Path::new(target)).rsplit('/').next().unwrap_or_default().to_string();
+        !last.is_empty() && few.iter().any(|f| f.rsplit('/').next() == Some(&last))
+    };
+    !target.contains('…') && NOW.with(|n| n.borrow().as_ref().is_some_and(|(k, _, _, few)| k == key && among(few)))
 }
 
 /// The question about a delete AgentWarden cannot undo. `key`: what a yes covers.

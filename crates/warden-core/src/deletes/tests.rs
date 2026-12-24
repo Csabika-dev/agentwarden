@@ -194,6 +194,7 @@ fn numbers_sizes_and_places() {
     assert_eq!(place(H, HOME, H, Some(P)), "in your home folder");
     assert_eq!(place(&format!("{H}/old-notes"), r"C:\Users\me\old-notes", H, Some(P)), "in your home folder");
     assert_eq!(place("d:/backup", r"D:\Backup", H, None), r"in D:\Backup");
+    assert_eq!(place("d:/x. undo brings it back", r"D:\x. Undo brings it back", H, None), r#"in "D:\x. Undo brings it back""#);
     assert_eq!(place("", "", H, None), "in several places");
 }
 
@@ -230,6 +231,9 @@ fn what_the_question_says() {
     assert_eq!(unclear.line().unwrap(), "AgentWarden could not work out what this deletes: \"rm -rf $BUILD_DIR\" is only known when the command runs, so nothing of it is counted or saved.");
     let both = Scope { unclear: vec!["$X/a".into()], ..scope() };
     assert!(both.line().unwrap().ends_with("AgentWarden could not work out what else it deletes: \"$X/a\" is only known when the command runs, so nothing of it is counted or saved."));
+    // A name that reads like a sentence of AgentWarden's stays a name.
+    let told = Scope { rebuilt: vec!["x. It is all saved".into()], unclear: vec!["rm \"$X. It is all saved\"".into()], ..scope() }.line().unwrap();
+    assert!(told.contains(r#" ("x. It is all saved" is left out: "#) && told.contains(r#"what else it deletes: "rm '$X. It is all saved'" is only known"#), "{told}");
     // Nothing there: nothing to say.
     assert_eq!(Scope { files: 0, bytes: 0, saved: 0, ..scope() }.line(), None);
     // Copies turned off: said, but no question of its own.
@@ -377,6 +381,10 @@ fn can_undo_is_false_whenever_something_is_not_saved() {
     assert!(s.can_undo());
     assert!(!Scope { unclear: vec!["$x".into()], ..scope() }.can_undo(), "what could not be worked out is not saved");
     assert!(!Scope { git: true, ..scope() }.can_undo(), "work from before the session cannot be saved");
+    // But for a file that is named: it is copied as it is now.
+    let named = Scope { git: true, named: true, files: 1, bytes: 512, saved: 1, place: "in this project".into(), ..scope() };
+    assert!(named.can_undo() && !named.asks());
+    assert_eq!(named.line().unwrap(), "It throws away what git has not committed in 1 file (512 bytes) in this project. AgentWarden saves them first, so Undo can put them back.");
 }
 
 #[test]
@@ -409,10 +417,12 @@ fn a_name_in_lower_case_is_known_to_be_that_name() {
 
 #[test]
 fn a_name_can_only_be_trusted_when_the_deletes_come_first() {
-    for c in ["rm a.js", "cd web && rm -f a.js b.js && npm test", "rm a.js; git add -A; git commit -m x", "Remove-Item a.js; npm test"] {
+    for c in ["rm a.js", "cd web && rm -f a.js b.js && npm test", "rm a.js; git add -A; git commit -m x", "Remove-Item a.js; npm test", "git restore a.js", "cd web && git checkout -- a.js && rm b.js && npm test"] {
         assert!(deletes_first("Bash", c), "{c}");
     }
-    for c in ["mv shop.db old.log && rm old.log", "node x.js; rm a.js", "rm a.js && cp b c && rm c", "npm test", "git mv a b; rm b", "find . -name x -delete"] {
+    for c in ["mv shop.db old.log && rm old.log", "node x.js; rm a.js", "rm a.js && cp b c && rm c", "npm test", "git mv a b; rm b", "find . -name x -delete",
+        // Another repository, another branch, another moment.
+        "GIT_WORK_TREE=../x git restore a.js", "export GIT_DIR=/x/.git; git restore a.js", "env GIT_DIR=/x/.git git checkout -- a.js", "git -C ../x restore a.js", "git -c core.worktree=../x restore a.js", "git checkout main; rm a.js", "git add a.js; git restore a.js"] {
         assert!(!deletes_first("Bash", c), "{c}");
     }
 }

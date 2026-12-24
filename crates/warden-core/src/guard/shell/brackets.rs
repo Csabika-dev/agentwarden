@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::super::vars::{assignment, sign, Mark};
-use super::{printed, program, Room, Seg, Sh};
+use super::{printed, program, read_line, Room, Seg, Sh};
 
 /// How much of a bracket's text stays in the word it stands in when there is no room for all of it.
 const MAX_TEXT: usize = 300;
@@ -287,11 +287,14 @@ pub(super) fn command_end(c: &[char], from: usize, sh: Sh, deep: usize) -> Optio
         match sign(c[i], sh) {
             '\\' if sh == Sh::Bash => i += 1,
             '`' if sh == Sh::Ps => i += 1,
+            '\'' if sh == Sh::Bash && has_signs(c, i) => i = with_signs(c, i + 1).1?,
             '\'' => i += 1 + c[i + 1..to].iter().position(|x| sign(*x, sh) == '\'')?,
             '"' => i = quote_end(c, i + 1, sh, deep + 1)?,
+            // (`<<<` is followed by a word like any other.)
+            '<' if sh == Sh::Bash && c[i..].starts_with(&['<', '<', '<']) => i += 2,
             '<' if sh == Sh::Ps && c.get(i + 1) == Some(&'#') => i += 3 + c[i + 2..to].windows(2).position(|w| w == ['#', '>'])?,
             '#' if !in_braces && (i == from || c[i - 1].is_whitespace() || is_between(c[i - 1], sh)) => i += c[i..to].iter().position(|x| *x == '\n' || (*x == '\r' && sh == Sh::Ps))?,
-            '<' if sh == Sh::Bash && c.get(i + 1) == Some(&'<') && c.get(i + 2) != Some(&'<') => {
+            '<' if sh == Sh::Bash && c.get(i + 1) == Some(&'<') => {
                 // The text of a here-document can hold any quote. (What follows on its first line
                 // is short: `| sh`, `)`.)
                 let (marker, end) = marker_at(c, i + 2);
@@ -356,6 +359,77 @@ pub(super) fn ends_word(c: &[char], i: usize, word: &str, quoted: &[(usize, usiz
     closed && quoted.iter().all(|q| q.0 <= std::mem::replace(&mut to, q.1)) && to == word.len()
 }
 
+/// Whether the quote at `i` begins one of Bash's `$'...'`: the `$` in front of it is neither a
+/// letter (`\$'a'`) nor the end of `$$`.
+pub(super) fn has_signs(c: &[char], i: usize) -> bool {
+    let run = |x: char, to: usize| c[..to].iter().rev().take_while(|y| **y == x).count();
+    let dollars = run('$', i);
+    (dollars + run('\\', i - dollars) % 2) % 2 == 1 && dollars > 0
+}
+
+/// The text of a `$'...'` that begins at `from`, and where it ends (None: nowhere). A backslash
+/// keeps a quote in it, and stands for letters: `\n`, `\x2e`, `\056`, `\u002e`.
+pub(super) fn with_signs(c: &[char], from: usize) -> (String, Option<usize>) {
+    let (mut text, mut i, mut over): (Vec<u8>, usize, Option<usize>) = (vec![], from, None);
+    while let Some(x) = c.get(i).filter(|x| **x != '\'') {
+        i += 1;
+        let mut letter = |x: char| text.extend(x.encode_utf8(&mut [0; 4]).bytes());
+        let Some(sign) = c.get(i).filter(|_| *x == '\\') else {
+            letter(*x);
+            continue;
+        };
+        i += 1;
+        let number = |from: usize, base: u32, most: usize| c[from..].iter().take(most).map_while(|d| d.to_digit(base)).fold((0u32, 0), |(n, k), d| (n * base + d, k + 1));
+        // The bytes of a letter can be written one by one.
+        let byte = match sign {
+            'n' => 10,
+            't' => 9,
+            'r' => 13,
+            'a' => 7,
+            'b' => 8,
+            'e' | 'E' => 27,
+            'f' => 12,
+            'v' => 11,
+            'c' => {
+                i += 1;
+                c.get(i - 1).map_or(0, |x| *x as u32 & 31)
+            }
+            '0'..='7' => {
+                let (n, k) = number(i - 1, 8, 3);
+                i += k - 1;
+                n & 255
+            }
+            'x' | 'u' | 'U' => {
+                let (n, k) = number(i, 16, match sign { 'x' => 2, 'u' => 4, _ => 8 });
+                i += k;
+                if k > 0 && *sign == 'x' {
+                    n
+                } else {
+                    if k == 0 {
+                        letter('\\');
+                    }
+                    letter(if k == 0 { *sign } else { char::from_u32(n).unwrap_or('\u{fffd}') });
+                    continue;
+                }
+            }
+            x => {
+                if !matches!(x, '\\' | '\'' | '"' | '?') {
+                    letter('\\');
+                }
+                letter(*x);
+                continue;
+            }
+        };
+        // Bash leaves out what follows a zero.
+        if byte == 0 {
+            over = over.or(Some(text.len()));
+        }
+        text.push(byte as u8);
+    }
+    text.truncate(over.unwrap_or(text.len()));
+    (String::from_utf8_lossy(&text).into_owned(), Some(i).filter(|i| *i < c.len()))
+}
+
 /// Where a text in double quotes ends that begins at `from`.
 fn quote_end(c: &[char], from: usize, sh: Sh, deep: usize) -> Option<usize> {
     if deep > MAX_QUOTES {
@@ -408,6 +482,15 @@ pub(super) fn filled_in(text: &str, sh: Sh, out: &mut Vec<String>) -> String {
         given.extend(&c[from..i.min(c.len())]);
     }
     given
+}
+
+/// The text that `$(cat <<'EOF' ...)` stands for where nothing else is given:
+/// `bash -c "$(cat <<'EOF' ...)"`.
+pub(super) fn document_alone(code: &str) -> Option<String> {
+    let inner = code.trim().strip_prefix("$(")?.trim_start().strip_suffix(')').filter(|c| c.starts_with("cat"))?;
+    let mut line = read_line(inner, Sh::Bash);
+    let only = matches!(line.segs.as_slice(), [seg] if seg.words == ["cat"] && seg.docs.len() == 1);
+    line.docs.pop().filter(|_| only && line.docs.is_empty() && !line.room.over).map(|(_, text)| text)
 }
 
 /// The line a here-document ends with: `EOF` for `<<EOF`, `<<'EOF'`, `<<-\EOF`.
@@ -512,6 +595,27 @@ impl Marker {
 mod tests {
     use super::super::super::vars::Sure;
     use super::super::{read_line, Certain, Sh};
+
+    #[test]
+    fn bash_texts_with_signs_are_read_as_bash_reads_them() {
+        let text = |t: &str| super::with_signs(&t.chars().collect::<Vec<_>>(), 0);
+        for (written, is) in [
+            (r"it\'s", "it's"),
+            (r"a\\", r"a\"),
+            (r"\x2eenv \056env \u002eenv \U0000002eenv", ".env .env .env .env"),
+            (r"\xc3\xa9 é", "é é"),
+            (r"a\tb\nc\e[0m\cA", "a\tb\nc\u{1b}[0m\u{1}"),
+            // What it does not know stays, and a zero ends the text.
+            (r"\d+\x \u", r"\d+\x \u"),
+            (r"cat\0 x\x00y", "cat"),
+        ] {
+            assert_eq!(text(&format!("{written}' z")), (is.to_string(), Some(written.chars().count())), "{written}");
+        }
+        assert_eq!(text(r"a\'"), ("a'".to_string(), None));
+        let begins = |line: &str| super::has_signs(&line.chars().collect::<Vec<_>>(), line.find('\'').unwrap());
+        assert!(begins("$'a'") && begins("x=$'a'") && begins("$$$'a'") && begins(r"\$$'a'") && begins(r"\\$'a'"));
+        assert!(!begins("'a'") && !begins(r"\$'a'") && !begins("$$'a'") && !begins("a'b'"));
+    }
 
     /// Its beginning and the whole of it are both read, and are one loop or condition all the same.
     #[test]
