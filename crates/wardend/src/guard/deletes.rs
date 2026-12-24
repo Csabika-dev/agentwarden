@@ -642,6 +642,10 @@ impl Walk {
         scope.links = self.links.len() as u64;
         scope.behind = self.behind.clone();
         scope.missing = self.missing;
+        // Names that come through a pipe, and no file for any of them: they are others.
+        if plan.piped && files.is_empty() && lost.is_empty() && self.links.is_empty() && scope.unclear.is_empty() && scope.stopped.is_none() {
+            scope.unclear.push("what comes through the pipe".into());
+        }
         let names: Vec<String> = files.iter().map(|(p, _)| norm_of(p)).collect();
         let mut save: Vec<PathBuf> = vec![];
         let (mut planned, mut known) = (0u64, 0u64);
