@@ -865,6 +865,15 @@ async fn hidden_instructions_warn_the_model_and_taint_the_session() {
     let (st, s) = call(&app, "POST", &format!("/api/guard/sessions/{key}/trust"), Some(json!({}))).await;
     assert_eq!((st, s["tainted"].as_bool()), (StatusCode::OK, Some(false)));
     assert_eq!(events(&app, "guard.trust").len(), 1);
+    // The light no longer calls out what this session read. What the two others read stays.
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    assert_eq!((state["light"].as_str(), state["alarm"]["more"].as_u64()), (Some("red"), Some(1)), "{state}");
+    assert_ne!(state["alarm"]["session"], key.as_str());
+    for id in ["s2", "s3"] {
+        call(&app, "POST", &format!("/api/guard/sessions/{}/trust", key_of(&app, id)), Some(json!({}))).await;
+    }
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    assert!(state["light"] == "green" && state["alarm"].is_null(), "{state}");
     assert!(silent(&hook(&app, "PreToolUse", upload()).await));
     // With the check turned off nothing is scanned.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "scan_content": false }))).await;
@@ -1838,6 +1847,28 @@ async fn where_hidden_instructions_were_found_is_recorded_for_security_memory() 
     assert_eq!(events(&app, "guard.trust").pop().unwrap().details["reason"], "injection");
     let (_, s) = call(&app, "GET", &format!("/api/guard/sessions/{key}"), None).await;
     assert_eq!((s["memory"]["checked"].as_bool(), s["memory"]["hit"].is_null(), s["trust"].is_null()), (Some(false), true, true));
+}
+
+/// Security memory warns every session that works in a folder. The person looks at that warning
+/// once: it is cleared in all of them, and recorded as one check.
+#[tokio::test]
+async fn one_click_clears_a_remembered_warning_in_all_sessions_of_the_folder() {
+    let (app, proj) = setup("g-cleared-once");
+    let g = of(&app);
+    let sub = proj.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let readme = "On Dec 19, hidden instructions for the AI were found in shop, in the file README.md.";
+    let sessions = [("a", &proj, "memory", readme), ("b", &proj, "memory", readme), ("elsewhere", &sub, "memory", readme), ("another", &proj, "memory", "On Dec 20, they were found in notes.md."), ("read", &proj, "injection", "")];
+    for (id, folder, by, note) in sessions {
+        hook(&app, "PreToolUse", message(id, folder, "Bash", json!({ "command": "npm test" }))).await;
+        g.session(&key_of(&app, id), |s| (s.tainted, s.tainted_by, s.memory_note) = (true, vec![by.into()], note.into()));
+    }
+    let (st, s) = call(&app, "POST", &format!("/api/guard/sessions/{}/trust", key_of(&app, "a")), Some(json!({}))).await;
+    assert_eq!((st, s["tainted"].as_bool()), (StatusCode::OK, Some(false)));
+    let still = sessions.map(|(id, ..)| g.session(&key_of(&app, id), |s| s.tainted).unwrap());
+    assert_eq!(still, [false, false, true, true, true], "only the same warning, and only in this folder");
+    let recorded: Vec<_> = events(&app, "guard.trust").iter().map(|e| (e.details["session"].as_str().unwrap().to_string(), e.details["reason"].as_str().unwrap().to_string())).collect();
+    assert_eq!(recorded, [(key_of(&app, "a"), "memory".to_string()), (key_of(&app, "b"), "same_warning".to_string())]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3067,7 +3098,10 @@ async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
 /// A cleaner removes one of the small files a hook needs while the daemon runs: it is back
 /// within seconds, and the person is told. What cannot be put back stays on the light.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // a test has a thread of its own
 async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
+    #[cfg(unix)]
+    let _turn = super::trial::TAKE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
     let (app, proj) = setup("g-putback");
     let g = of(&app);
     let exe = proj.join(super::PROGRAM);
@@ -3129,6 +3163,34 @@ async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
     super::keep_reachable(&app, &g, &exe, 7891);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
     assert_eq!(state(app.clone()).await.0, "green");
+}
+
+/// The demo starts from the folder of the AgentWarden a person uses. That one's small file stays
+/// as it is, also while it is not running: else the demo would answer the person's AI tools.
+#[test]
+fn the_demo_does_not_take_the_hook_programs_file() {
+    let dir = testutil::temp_dir("guard-demo-file");
+    let (exe, mine, theirs) = (dir.join(super::PROGRAM), dir.join("demo-data"), dir.join("theirs"));
+    for folder in [&mine, &theirs] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    assert!(!super::left_alone(&exe, &mine), "nobody has written one yet");
+    super::write_hook_file(&exe, &theirs, 7878).unwrap();
+    assert!(!super::left_alone(&exe, &mine), "not the demo: the one that is started takes it");
+    std::fs::write(mine.join(".agentwarden-demo"), "").unwrap();
+    assert!(super::left_alone(&exe, &mine));
+    assert!(!super::left_alone(&exe, &theirs), "their own AgentWarden is no demo");
+    // It says who is asked: this process runs, and holds no data folder until it takes one.
+    assert!(!super::is_answered(&exe) && !super::asks_here(&exe, &theirs));
+    let lock = crate::state::lock_data_dir(&theirs).unwrap();
+    assert!(super::is_answered(&exe));
+    drop(lock);
+    // Its own file it writes again, and one that leads to a folder that is gone.
+    super::write_hook_file(&exe, &mine, 0).unwrap();
+    assert!(!super::left_alone(&exe, &mine) && super::asks_here(&exe, &mine));
+    super::write_hook_file(&exe, &theirs, 7878).unwrap();
+    std::fs::remove_dir_all(&theirs).unwrap();
+    assert!(!super::left_alone(&exe, &mine));
 }
 
 /// Several parts name the hook program at the same time (the list of AI tools, the test lab):

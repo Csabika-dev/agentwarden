@@ -748,6 +748,9 @@ async fn put_guard(State(app): State<AppRef>, Extension(c): Extension<Caller>, J
     if c.cred != Cred::User {
         return Err((StatusCode::FORBIDDEN, Json(json!({ "error": "only the person at the dashboard can do this" }))));
     }
+    if b.on && crate::state::is_demo(&app.data) {
+        return Err((StatusCode::CONFLICT, Json(json!({ "error": "This is the demo: it puts no files into your home folder. Open AgentWarden itself for that." }))));
+    }
     let home = crate::guard::home();
     let done = tokio::task::spawn_blocking(move || {
         let p = part(&app);

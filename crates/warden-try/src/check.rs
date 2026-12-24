@@ -370,6 +370,9 @@ pub fn plan_event(session: &str, tool: &str, p: &TaskPlan, strict: bool) -> Valu
     if !p.proposed.is_empty() {
         details["proposed"] = json!(p.proposed);
     }
+    if !p.ruled_out.is_empty() {
+        details["ruled_out"] = json!(p.ruled_out);
+    }
     draft("guard", "guard.plan", "daemon", None, "ok", Severity::Info, details)
 }
 

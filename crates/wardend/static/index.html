@@ -993,7 +993,7 @@ function describeLocal(e) {
     case 'audit.write_failed': return `WARNING: couldn't write to the audit log${d.error ? ': ' + d.error : ''}. Records from #${d.first_unwritten_seq ?? '?'} are held in memory`;
     case 'audit.write_recovered': return `Audit log writes recovered${Number(d.dropped_records) > 0 ? `; ${fmtNum(d.dropped_records)} record${Number(d.dropped_records) === 1 ? ' was' : 's were'} lost` : '; all delayed records were written'}`;
     case 'audit.head_mismatch': return `WARNING: the audit log does not match its saved checkpoint${d.problem ? ': ' + d.problem : ''}`;
-    case 'audit.head_missing': return 'The audit log has no saved checkpoint yet (first start of this version); earlier truncation cannot be detected';
+    case 'audit.head_missing': return `WARNING: the audit log's saved checkpoint is missing${d.problem ? ': ' + d.problem : ''}`;
     default: {
       if (e.action && e.action.startsWith('sandbox.')) {
         const verb = { create: 'Sandbox created', start: 'Agent started', exited: 'Agent exited', pause: 'Sandbox paused', resume: 'Sandbox resumed', terminate: 'Agent terminated', destroy: 'Sandbox destroyed', snapshot: 'Snapshot taken', restore: 'Snapshot restored', revoke: 'Permissions revoked' }[e.action.slice(8)];
@@ -1165,7 +1165,7 @@ async function pollStatus() {
   // is asked for once, and again when it has read everything anew.
   const now = recordState();
   if (now.state === 'changed' && (!S.verify || was.state !== 'changed' || was.checked !== now.checked)) verifyAudit(false);
-  renderPills(); renderStopAll();
+  renderName(); renderPills(); renderStopAll();
   if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts' || S.tab === 'audit') updateMounted();
 }
 async function refreshSandboxes() {
@@ -1232,7 +1232,10 @@ async function verifyAudit(asked) {
     if (asked) {
       await pollStatus();
       const p = recordProblem();
-      if (p) toast('error', p.title, p.text, p.todo);
+      const told = S.verify.state;
+      if (p) toast(p.tone === 'warn' ? 'warn' : 'error', p.title, p.text, p.todo);
+      else if (recordState().state === 'gap') toast('info', RECORD_GAP, recordCompared('known'));
+      else if (told && told !== 'unchanged') toast('info', told === 'not_confirmed' ? 'The entries fit together' : 'The record is still being checked', S.verify.says);
       else toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
     }
   } catch (err) {
@@ -1242,38 +1245,55 @@ async function verifyAudit(asked) {
   renderPills();
   if (S.tab === 'audit' || S.view !== 'sandbox') updateMounted();
 }
-/** What the service says about the activity record: unchanged, changed, checking (not read through yet since the start) or unknown (no answer yet). checked: when all of it was last read. */
+/** What the service says about the activity record: unchanged, gap (unchanged, but entries are missing from before, and the person knows), changed, unclear (needs a look), unconfirmed (nothing to compare it with), checking (not read through and compared yet since the start) or unknown (no answer yet). known: the person said that they know what is wrong. checked: when all of it was last read; read: the last entry that was there then. */
 function recordState() {
   const a = (S.status && S.status.audit) || {};
-  return { state: { intact: 'unchanged', changed: 'changed', checking: 'checking' }[a.state] || 'unknown', bytes: a.bytes, entries: a.seq, checked: a.checked || null };
+  return { state: { intact: 'unchanged', gap: 'gap', changed: 'changed', unclear: 'unclear', unconfirmed: 'unconfirmed', checking: 'checking' }[a.state] || 'unknown', known: a.known === true, bytes: a.bytes, entries: a.seq, checked: a.checked || null, read: a.checked_seq };
 }
+const RECORD_GAP = 'Unchanged, apart from what you know about';
+/** What the comparison with the fingerprints outside said, when its result was this one: mismatch, unclear, unconfirmed; gone: entries are missing; known: what the person knows about. Else ''. */
+const recordCompared = state => {
+  const C = AW.auditcheck || {};
+  return state === 'known' ? (C.known ? C.known().join(' ') : '') : state === 'gone' ? (C.gone ? C.gone() : '') : C.said ? C.said(state) : '';
+};
 /**
- * What is wrong with the record, null while nothing is known to be: { pill, title, text, todo, why }.
- * why is the service's own, technical reason. The service calls a record "changed" as well while
- * new entries do not reach the disk; nobody changed anything then, so that is said differently.
+ * What is wrong with the record, null while nothing is known to be: { pill, title, text, todo, why }, and tone: 'warn'
+ * when it can have a harmless reason; known: the person knows, so it is no alarm. why is the service's own, technical reason.
+ * The service calls a record "changed" as well while new entries do not reach the disk; nobody changed anything then, so that
+ * is said differently.
  */
 function recordProblem() {
-  if (recordState().state !== 'changed') return null;
+  const { state: st, known } = recordState(), told = 'You said that you know about this.';
+  if (st === 'unclear') {
+    return { known, tone: 'warn', pill: 'Activity record needs a look', title: 'The record needs a look', why: '',
+      text: recordCompared('unclear') || 'It does not fit the fingerprints that AgentWarden keeps outside its folder.', todo: known ? told : 'Settings shows what was compared. If you know the reason, say so there.' };
+  }
+  if (st !== 'changed') return null;
   const v = S.verify && S.verify.ok === false ? S.verify : {}, why = String(v.reason || ''), n = v.first_bad_seq;
   if (/writes have been failing|not written to disk/.test(why)) {
     return { pill: 'Activity record not complete', title: 'The record is not complete', why,
       text: `AgentWarden cannot write down what happens. ${n != null ? `The entries from #${n} on` : 'New entries'} wait in memory and are lost when it stops.`,
       todo: 'Check that the disk is not full and that AgentWarden\'s data folder can be written.' };
   }
-  const compared = AW.auditcheck && AW.auditcheck.changed && AW.auditcheck.changed(); // the comparison with the fingerprints outside knows more
-  const text = compared || (/does not match its hash/.test(why) ? `Entry #${n} is not as AgentWarden wrote it.`
+  if (recordCompared('gone')) {
+    return { known, pill: 'Activity record not complete', title: 'Entries of the record are missing', text: recordCompared('gone'), why: '',
+      todo: known ? told : 'Export the record now and keep the file. If you know the reason, say so in Settings.' };
+  }
+  const text = recordCompared('mismatch') || (/does not match its hash/.test(why) ? `Entry #${n} is not as AgentWarden wrote it.`
     : /sequence|prev_hash/.test(why) ? `Something was removed, added or moved before entry #${n}.`
     : /could not be read|not valid JSON/.test(why) && n != null ? `Entry #${n} cannot be read.`
     : /removed from the end/.test(why) ? 'Entries are missing at its end, or the file was replaced.'
-    : 'It does not fit what AgentWarden noted about it.');
-  return { pill: 'Activity record changed', title: 'The record was changed or damaged', text, why,
-    todo: 'Export the record now and keep the file.' + (n != null ? ` Entries after #${n} may have been changed as well.` : '') };
+    : v.says || 'It does not fit what AgentWarden noted about it.');
+  return { known, pill: 'Activity record changed', title: 'The record was changed or damaged', text, why: why === text ? '' : why,
+    todo: known ? told : 'Export the record now and keep the file.' + (n != null ? ` Entries after #${n} may have been changed as well.` : '') };
 }
-/** Its size and the last check in words: "200,000 entries (189 MB), checked 2 minutes ago". */
+/** Its size and the last check in words: "200,000 entries (189 MB), checked 2 minutes ago", or, when more were written since, "78 entries (57 KB), the first 12 checked 5 minutes ago, 66 written since". */
 function recordFacts() {
   const r = recordState();
   const ago = fmtWas(r.checked).replace(/^(\d+) (s|min|h) ago$/, (_, n, u) => `${n} ${{ s: 'second', min: 'minute', h: 'hour' }[u]}${n === '1' ? '' : 's'} ago`);
-  return [recordSize(r), r.state === 'checking' ? 'being checked' : r.checked ? 'checked ' + ago : 'not checked yet'].filter(Boolean).join(', ');
+  const newer = ['unchanged', 'gap', 'unconfirmed'].includes(r.state) && r.read < r.entries ? r.entries - r.read : 0;
+  const checked = !newer ? 'checked ' + ago : r.read ? `the first ${r.read === 1 ? 'one' : fmtNum(r.read)} checked ${ago}, ${fmtNum(newer)} written since` : `written since the check ${ago}`;
+  return [recordSize(r), r.state === 'checking' ? 'being checked' : r.checked ? checked : 'not checked yet'].filter(Boolean).join(', ');
 }
 const recordSize = r => (r.entries == null ? '' : `${fmtNum(r.entries)} ${r.entries === 1 ? 'entry' : 'entries'}${r.bytes ? ` (${fmtBytes(r.bytes)})` : ''}`);
 function refreshAll() {
@@ -1473,8 +1493,16 @@ function timelinePush(e) {
 
 // ---------------------------------------------------------------- chrome rendering
 const renderChrome = gated(() => { renderSidebar(); renderPills(); renderStopAll(); renderHeader(); renderTabs(); });
+/** Demo.ps1 runs a copy with data of its own, which looks just like the one a person uses. */
+const isDemo = () => !!(S.status && S.status.demo);
+let nameSaid = null;
+function renderName() {
+  if (nameSaid === isDemo()) return;
+  nameSaid = isDemo();
+  $('#brand').replaceChildren(...[icon('shield'), h('span', {}, 'AgentWarden'), nameSaid ? h('span', { class: 'badge', title: 'This is the demo. It does not check the AI tools you use on this PC.' }, 'Demo') : null].filter(Boolean));
+}
 function renderBrand() {
-  $('#brand').replaceChildren(icon('shield'), h('span', {}, 'AgentWarden'));
+  renderName();
   $('#protectPc').replaceChildren(icon('sandbox'), 'Run an agent in a sandbox');
   $('#protectPc').onclick = () => (AW.openProtect ? AW.openProtect() : openNewSandbox());
   $('#newSb').replaceChildren(icon('plus'), 'New sandbox, all options');
@@ -1539,7 +1567,7 @@ const renderPills = gated(() => {
     const asked = S.approvals.length;
     if (asked) pill('appr', 'warn', `${asked} question${asked === 1 ? '' : 's'} for you`, 'Go to the question', () => { const c = $('#approvals [data-aid]'); if (c) { c.scrollIntoView({ block: 'nearest' }); c.focus({ preventScroll: true }); } });
     const wrong = recordProblem();
-    if (wrong) pill('audit', 'bad', wrong.pill, wrong.text, () => goPage('record'));
+    if (wrong && !wrong.known) pill('audit', wrong.tone || 'bad', wrong.pill, wrong.text, () => goPage('record'));
   }
   patch($('#pills'), pills);
 });
@@ -3117,11 +3145,14 @@ PAGES.push({ id: 'record', label: 'Activity', icon: 'activity', main: false, ord
 function recordCheck() {
   const r = recordState(), wrong = recordProblem(), only = S.record.only, busy = S.checking || r.state === 'checking';
   const link = (format, name) => ({ href: '/api/audit/export?' + qs({ format, sandbox: only }), download: name });
-  const [ic, cls, says] = wrong ? ['alert', 'verify-bad', wrong.title] : { unchanged: ['check', 'verify-ok', 'The record is unchanged'], checking: ['clock', '', 'The record is being checked'] }[r.state]
+  const [ic, cls, says] = wrong ? ['alert', wrong.tone ? 'tone-warning' : 'verify-bad', wrong.title]
+    : { unchanged: ['check', 'verify-ok', 'The record is unchanged'], gap: ['check', '', RECORD_GAP], unconfirmed: ['link', '', 'The entries fit together'], checking: ['clock', '', 'The record is being checked'] }[r.state]
     || ['clock', '', S.online === false || S.unauth ? 'The record is not checked while AgentWarden is off' : 'Loading…'];
-  return h('div', { class: 'callout rec-check' + (wrong ? ' bad' : r.state === 'unchanged' ? '' : ' plain') },
+  return h('div', { class: 'callout rec-check' + (wrong ? ` ${wrong.tone || 'bad'}` : r.state === 'unchanged' ? '' : ' plain') },
     h('div', { class: 'grow' }, h('strong', { class: cls }, icon(ic), ' ', says),
       wrong ? h('p', { class: 'rec-wrong' }, `${wrong.text} ${wrong.todo}`) : null,
+      r.state === 'gap' && recordCompared('known') ? h('p', {}, recordCompared('known')) : null,
+      r.state === 'unconfirmed' ? h('p', {}, `${recordCompared('unconfirmed')} AgentWarden cannot say whether entries were changed or removed while it was stopped.`) : null,
       r.state === 'unknown' ? null : h('p', { title: r.checked ? 'Checked ' + fmtFull(r.checked) : null }, r.state === 'checking' ? `AgentWarden reads all ${recordSize(r)} once after every start, and goes on recording meanwhile.`
         : `${only ? 'The check reads the whole record, also of your AI tools and other sandboxes: ' + recordFacts() : capital(recordFacts())}.${wrong ? '' : ' If somebody changes an entry later, this check shows it.'}`),
       wrong && wrong.why ? fold('rec-why', 'Details', h('p', {}, wrong.why)) : null),
@@ -3252,7 +3283,7 @@ function aboutCard(st) {
     line('AgentWarden', off ? h('span', { class: 'verify-bad' }, 'Not running') : 'Running', `, version ${st.version || 'unknown'}`),
     line('Live updates', off ? 'Stopped' : S.sse === 'live' ? 'On' : 'Connecting…'),
     line('Alerts', an.online ? (an.ai_available ? 'On, with AI explanations' : 'On, with fixed rules only') : an.last_seen ? h('span', { class: 'verify-bad' }, 'Off. The part that watches sandboxes stopped ', when(an.last_seen, fmtWas)) : 'Off. The part that watches sandboxes is not running'),
-    line('Activity record', h('span', { title: recordState().checked ? 'Checked ' + fmtFull(recordState().checked) : null }, recordFacts()), h('div', { class: 'row', style: 'margin-top:4px' }, wrong ? h('span', { class: 'verify-bad' }, wrong.title) : recordState().state === 'unchanged' ? h('span', { class: 'verify-ok' }, 'Unchanged') : null,
+    line('Activity record', h('span', { title: recordState().checked ? 'Checked ' + fmtFull(recordState().checked) : null }, recordFacts()), h('div', { class: 'row', style: 'margin-top:4px' }, wrong ? h('span', { class: wrong.tone ? 'tone-warning' : 'verify-bad' }, wrong.title) : recordState().state === 'unchanged' ? h('span', { class: 'verify-ok' }, 'Unchanged') : { gap: RECORD_GAP, unconfirmed: 'Not confirmed' }[recordState().state] || null,
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-record', onclick: () => goPage('record') }, 'Open Activity')))),
   fold('about', 'Details', h('dl', { class: 'kv' },
     line('Operating system', { windows: 'Windows', macos: 'macOS', linux: 'Linux' }[st.os] || String(st.os || 'unknown')),
@@ -3344,10 +3375,16 @@ async function stopAll() {
       : `Open AgentWarden again and use the button there: ${howToStart()}.`)),
     h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
   const targets = S.sandboxes.filter(isActive), n = targets.length, tools = await protectedTools();
-  if (!n && tools === 0) { toast('warn', 'Nothing to stop', 'No sandbox is running and no AI tool is protected.'); return; }
+  // A tool whose check does not work does not ask, so nothing here reaches it.
+  const lost = AW.guard && AW.guard.outOfReach ? AW.guard.outOfReach() : [];
+  const byHand = lost.length ? `${lost.length < 3 ? lost.join(' and ') : `${lost.slice(0, -1).join(', ')} and ${lost.at(-1)}`} ${lost.length === 1 ? 'does' : 'do'} not ask AgentWarden at the moment, so this cannot stop ${lost.length === 1 ? 'it' : 'them'}. Close ${lost.length === 1 ? 'its window' : 'their windows'} yourself.` : '';
+  if (!n && tools === 0 && byHand) return void openDialog(close => h('div', { class: 'dlg-body' }, h('h2', { id: 'dlgTitle' }, `AgentWarden cannot stop ${lost.length === 1 ? 'this one' : 'these'}`), h('p', { id: 'dlgBody' }, byHand),
+    h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
+  if (!n && tools === 0) { toast('warn', 'Nothing to stop', isDemo() ? 'No sandbox is running. The demo does not check or stop the AI tools you use.' : 'No sandbox is running and no AI tool is protected.'); return; }
   const choice = await openDialog(close => h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close('lockdown'); } },
     h('h2', { id: 'dlgTitle' }, 'Stop all agents?'),
     h('p', { id: 'dlgBody' }, 'Sandboxes are paused and cut off. Protected AI tools are refused new commands and file changes when they ask. A command that is already running continues.'),
+    byHand ? h('p', {}, h('strong', {}, byHand)) : null,
     h('div', { class: 'dlg-actions' },
       h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(null) }, 'Cancel'),
       n ? h('button', { type: 'button', class: 'btn', onclick: () => close('sandboxes') }, n === 1 ? 'Only stop the sandbox' : `Only stop the ${n} sandboxes`) : null,
@@ -3572,6 +3609,7 @@ const AW = window.AW = {
 Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
 Object.assign(AW, { isFullPath, pathExample, pathKey, inFolder, keyMissing, keyHint });
 Object.assign(AW, { onWindows, howToStart, osName }); // the words that fit the system
+Object.assign(AW, { isDemo });
 
 // ---------------------------------------------------------------- boot
 function boot() {
