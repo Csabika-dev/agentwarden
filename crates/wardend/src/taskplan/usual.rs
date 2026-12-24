@@ -495,6 +495,7 @@ impl Look {
         if !self.own(&d) || !self.usual_places(&d, f.beside) || !self.up(&d).all(|x| f.locks.iter().all(|l| self.same(&x.join(l)))) {
             return None;
         }
+        let locked = f.locks.iter().any(|l| there(&d.join(l)));
         let mut lists: Vec<PathBuf> = match own_list {
             // Those above it count when they name this one as a part of theirs, those below when it names them.
             Some(l) => {
@@ -518,12 +519,12 @@ impl Look {
             news |= !same;
             written |= own_list.is_none() && !self.same(&p);
             let before = if same { Some(now.clone()) } else { self.before(&p) };
-            // What stood there before is the person's own, with a lock file or without one. (A list for
-            // pip can hand on to another list or an address. Then all of it is looked at.)
-            let name = p.file_name()?.to_string_lossy().to_string();
-            let told = |t: &String| own_list.is_some() || installs::pins(t) || installs::added(&name, None, t).is_some();
+            // What stood there before is no news with the exact versions it had, or when the command
+            // is about another package. (An install may leave a list that has a new name without one:
+            // the names from before the session still had theirs.)
+            let told = |t: &String| if own_list.is_some() { locked || by_name } else { installs::pins(t) };
             let before = before.filter(told).or_else(|| self.before_session(&p).filter(|t| !same && told(t)));
-            let new = installs::added(&name, before.as_deref(), &now)?;
+            let new = installs::added(&p.file_name()?.to_string_lossy(), before.as_deref(), &now)?;
             names.extend(new.into_iter().map(|name| Named { registry: f.registry, name }));
         }
         // (What its own list names is in `package.json` for the project itself, not for a new package.)
