@@ -235,7 +235,7 @@ let lastSign = '';
 async function refreshState(force) {
   await load(G.state);
   const d = G.state.data || {};
-  const sign = JSON.stringify([d.light, d.light_reason, d.alarm, d.paused, d.pending, d.problem, d.today, d.last, d.protected, d.copies, d.changes_noted]);
+  const sign = JSON.stringify([d.light, d.light_reason, d.alarm, d.paused, d.pending, d.problem, d.todo, d.today, d.last, d.protected, d.copies, d.changes_noted]);
   const changed = sign !== lastSign;
   lastSign = sign;
   if (changed) AW.renderChrome(); // the mark next to "Protection" in the sidebar
@@ -334,6 +334,10 @@ const noTools = () => !!G.tools.data && !G.tools.data.some(t => t.installed);
 /** Is this a system where Guard mode does not work at all? The service then says so for every tool. */
 const notHere = () => !!(G.tools.data || []).length && G.tools.data.every(t => t.can_protect === false);
 
+/** A sentence with a path in it, which may be long: it breaks after its folders. */
+const FILE = /((?:[A-Za-z]:\\|\/)\S.*?\.json\b)/;
+const pathsIn = text => clean(text).split(FILE).map((x, i) => (i % 2 ? h('span', { class: 'gd-path' }, pathText(x)) : x));
+
 /** What the service says the light is about. Its sentences are those of the icon next to the clock
  *  too (warden-core/src/hz_light.rs). */
 const reason = d => clean(d.light_reason).replace(/ And (\d+) more\.$/, ' And\u00a0$1\u00a0more.');
@@ -355,7 +359,9 @@ const restart = () => AW.onWindows() ? 'To restart: right-click the AgentWarden 
  *  went unchecked, for one.
  *    activity  Activity knows when it was: a button leads there
  *    folder    the person has to look after AgentWarden's data folder: its path is shown
- *    restart   only a restart mends it: how to do that is shown */
+ *    restart   only a restart mends it: how to do that is shown
+ *    todo      what to do (the state's `todo`) stands apart from what is wrong
+ *    rows      what to do stands in the rows below the light */
 const GAPS = {
   missed: { title: 'Not everything was checked', activity: true },
   put_back: { title: 'Some actions may not have been checked', text: 'A file AgentWarden needs for its checks was missing and is back now. Activity says when: look in your AI tool at what it did before that.', activity: true },
@@ -369,10 +375,13 @@ const GAPS = {
   settings_held: { title: 'Your protection settings cannot be read', folder: true },
   state: { title: 'Something may be missing here', activity: true },
   sessions: { title: 'Some earlier sessions are missing' },
+  tool_off: { title: 'An AI tool is not checked', todo: true },
+  project_off: { title: 'Not checked everywhere', rows: true },
 };
 function gapOf(d) {
   if (!Object.hasOwn(GAPS, d.problem)) return null;
-  const gap = GAPS[d.problem], why = reason(d);
+  const gap = GAPS[d.problem], todo = clean(d.todo), all = reason(d);
+  const why = (gap.todo || gap.rows) && todo && all.endsWith(todo) ? all.slice(0, -todo.length).trim() : all;
   // "2 actions of Codex were not checked: AgentWarden was not running. …" brings its own headline.
   const [, title, text] = /^([^:.]+ not checked): (.+)$/.exec(gap.text ? '' : why) || [];
   return { ...gap, title: title || gap.title, text: text || gap.text || why };
@@ -416,6 +425,7 @@ function light() {
     if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);
+    if (gap && gap.todo) return say(gap.title, gap.text, pathsIn(d.todo));
     if (gap) return say(gap.title, gap.text, folder ? ['Its data folder: ', h('span', { class: 'gd-path' }, pathText(folder))] : gap.restart && d.problem_stays !== false ? restart() : '');
     if (REPAIR.test(why)) return say('Protection is not complete', why);
     const [, title, text] = /^(The activity record needs a look)\. (.+)$/.exec(why) || [];
@@ -558,6 +568,9 @@ function lightButtons(lead) {
   // What was stopped or missed while AgentWarden was off belongs to no session.
   if (seen && (alarm ? !alarm.session : (gapOf(d) || {}).activity)) out.push(btn('activity', first(), 'activity', 'Open Activity', () => AW.goPage('record')));
   if (seen) out.push(btn('seen', first(), 'check', d.light === 'red' ? 'Mark as seen' : 'Got it', markSeen));
+  // Only the person can mend that file. (During a pause its row below says so.)
+  const file = !d.paused && (gapOf(d) || {}).todo && (FILE.exec(clean(d.todo)) || [])[1];
+  if (file) out.push(btn('copy', first(), 'file', 'Copy the path', () => AW.copyPath(file)));
   // Turning it back on goes before marking something as seen: that can be done afterwards.
   if (d.paused) return [...out.slice(0, 1), btn('resume', 'btn-primary', 'shield', 'Turn protection back on', resume)];
   if (protectedIds().length) return out.length < 2 ? [...out, pauseButton('btn-ghost')] : out; // else see pauseRow
@@ -644,8 +657,12 @@ function decisions() {
         text: `Something it read in ${folderName(s) || 'this session'} looks like orders for the AI${s.task ? ` (your request: “${short(s.task, 60)}”)` : ''}. AgentWarden asks before risky actions there until you clear this.`,
         buttons: [{ id: 'tl-' + s.key, label: 'See what it read', icon: 'eye', onclick: () => openSession(s.key) }, clear] });
   }
+  const d = G.state.data || {};
   for (const t of G.tools.data || []) {
-    if (t.status === 'needs_attention') rows.push({ id: 'tool-' + t.id, rank: 14, title: `${toolName(t.id)} is not fully protected`, text: clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.',
+    // The light says already what to do about this one.
+    const said = d.problem === 'tool_off' && !d.paused && !lockedDown() && clean(d.todo) === clean(t.next_step);
+    if (AW.integrations && AW.integrations.unchecked) rows.push(...AW.integrations.unchecked(t));
+    if (t.status === 'needs_attention' && !said) rows.push({ id: 'tool-' + t.id, rank: 14, title: `${toolName(t.id)} is not fully protected`, text: clean(t.next_step) || 'Its settings changed, so it may no longer ask AgentWarden. Protect it again.',
       buttons: [{ id: 'ta-' + t.id, label: 'Go to your AI tools', onclick: () => goTo($('[data-slot="gd-tools"]')) }] });
   }
   const remembered = rows.some(r => r.rank === 12);
@@ -1288,7 +1305,7 @@ if (S.approvals.some(a => a.kind === 'guard')) redrawQuestions();
 // from here (a count of its own could say something else than the light), and the pieces the
 // parts of this page share.
 AW.guard = {
-  openSession, fold, more, moreBody, pathText,
+  openSession, fold, more, moreBody, pathText, clean,
   /** How many AI tools are protected; null while that is not known. */
   protectedCount: () => (G.state.data && Array.isArray(G.state.data.protected) ? G.state.data.protected.length : G.state.missing ? 0 : null),
   refresh: () => refreshState(true),

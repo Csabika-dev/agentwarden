@@ -21,7 +21,9 @@ for screen readers stays the same.
   restart AgentWarden, when only that helps), *2 actions of Codex were not checked* and *Some actions
   may not have been checked* (with *Open Activity*, which knows when), *Some changes cannot be undone*
   and *The activity record is not complete* (with AgentWarden's data folder, where the disk may be
-  full), *A question was not answered in time*. A pause does not hide such a gap. Without the service
+  full), *An AI tool is not checked* (its settings file keeps the check from running: what to change in it,
+  with *Copy the path*), *Not checked everywhere* (a project's own settings switch the checks off: its row
+  below says where), *A question was not answered in time*. A pause does not hide such a gap. Without the service
   the light is grey: *AgentWarden is not running* or, after a restart, *Not connected*, each with what
   to do. Each state has its own shape and words, so it does not depend on colour.
   The sentence under it is the service's own (`light_reason` of `/api/guard/state`): "Claude Code was
@@ -42,8 +44,10 @@ for screen readers stays the same.
   so those buttons are not shown.
 - **Needs your decision (n).** One card, one row per item: sessions that read hidden instructions
   (*See what it read*, *Clear the warning*), sessions that work where security memory remembers some,
-  AI tools whose protection stopped working, a changed activity record, AI add-ons, connections that
-  stand out, sandboxes still paused after a lockdown, a local AI that is on but not working, and updates.
+  AI tools whose protection stopped working, projects in which Claude Code works without AgentWarden (the
+  file and the line, *Copy the path*, *This is on purpose*; of more than four, the others share a row), a
+  changed activity record, AI add-ons, connections that stand out, sandboxes still paused after a
+  lockdown, a local AI that is on but not working, and updates.
   Only the first row has a green button. Other parts give their rows with `notice()`, see below. During
   lockdown *Clear the warning* is not shown: the service refuses it then. Undo keeps working, only in
   the safer direction: a change already put back is not undone again until lockdown ends.
@@ -57,7 +61,8 @@ for screen readers stays the same.
   much space the copies for Undo use (`copies` of the state).
 - **AI tools on this PC.** Drawn by the integrations part (`AW.integrations.section()`): one row per
   tool, with *Details and limits*, where *Remove protection* is too. Tools that are not on this PC are
-  folded. A gap in a tool's protection is always visible under its name, and so is what a newer check
+  folded. A gap in a tool's protection is always visible under its name, also a project in which it works without
+  AgentWarden because you said that this is on purpose (*Warn me again* is in the details), and so is what a newer check
   would bring, with *Update the check* (`update` of the tool): nothing is wrong then, so it is not yellow.
 - **How careful should AgentWarden be?** Casual, Developer or Strict (and *My own rules* when there are
   some), with what the chosen one means. Choosing saves. *Adjust the rules* opens a form: Allow / Ask

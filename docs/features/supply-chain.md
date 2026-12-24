@@ -45,6 +45,9 @@ Open **AI add-ons** in the dashboard.
   "the quick look". Once you have checked a project yourself, later looks at
   session start use the dashboard's limits, so they never put less in the
   place of your fuller result.
+- A project that switches off the hooks of Claude Code cannot be noticed that way:
+  the quick look begins with a hook. The Protection page looks for that setting by
+  itself ([integrations.md](integrations.md#claude-code-without-agentwarden)).
 - When a check is already running, a second one is not started, and the page
   says so.
 

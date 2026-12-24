@@ -1,6 +1,6 @@
 # Tool facts: claude
 
-Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so.
+Researched and checked against primary sources on 2026-12-20. Where the check corrects the research, the check wins. Nothing here was run against the real tool unless it says so, as [this part](#tried-with-the-real-program-when-no-hook-runs) does.
 
 ## Summary
 
@@ -756,9 +756,33 @@ Not documented on the pages checked.
 
 Sources: https://modelcontextprotocol.io/docs/develop/connect-local-servers.md, https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop, https://code.claude.com/docs/en/desktop.md, https://claude.com/docs/third-party/claude-desktop/data-storage.md, https://github.com/anthropics/claude-code/issues/26073
 
+## Tried with the real program: when no hook runs
+
+Claude Code 2.1.337 on Windows, `claude -p` with a stand-in for the AI, 2026-12-23. The hooks stood in the user's `settings.json` and only wrote down that they ran. "Dropped" means that none of them did.
+
+**A project's files** (`.claude/settings.json`, `.claude/settings.local.json`)
+
+- `"disableAllHooks": true` in either drops the user's hooks. The local file goes before the project's, and both before the user's: project `true` with local `false` runs them, and so does user `true` with project or local `false`.
+- Only the folder Claude Code is started in counts, not one above it, also inside a repository. In a git worktree the files of the main copy do not count. In the home folder `~/.claude/settings.local.json` is the local file.
+- Only the word `true` counts, at the top level, in a file that is valid. `"true"`, `1`, a comment or a comma too many in the file, or another wrong value beside it: no effect. When the key stands there twice, the last one wins.
+- Read all the same: a byte order mark, UTF-16 LE with one, letters of an old code page, a key written with escapes, more than 1 MB, `.CLAUDE/SETTINGS.JSON` in capitals (Windows), `.claude` as a junction to another folder.
+- No effect from a project: its `env`, `allowManagedHooksOnly`, `strictPluginOnlyCustomization`.
+
+**The user's `settings.json`**
+
+- The whole file is dropped, hooks included, by: a comment, a comma too many, a raw tab in a text, UTF-16 without a mark or in the other byte order; `disableAllHooks` as `true`, `"true"` or null; a wrong type in `cleanupPeriodDays`, `model`, `permissions` and its lists, `defaultMode` (an unknown word), `env`, `statusLine`, `includeCoAuthoredBy`, `alwaysThinkingEnabled`, `enableAllProjectMcpServers`, `outputStyle`, `apiKeyHelper`, `enabledPlugins`, `hooks`; under `PreToolUse`, `PermissionRequest` and `PreSkillShellCommand` any damaged entry, another program's as well (no `type` or an unknown one, a matcher that is no text, a missing `command`, a `timeout` that is not a positive number, `args` that is no list of texts, an unknown word in `onFailure`).
+- In its `env`, `CLAUDE_CODE_SIMPLE` (`1`, `true` or `on`) and `CLAUDE_CODE_SAFE_MODE` (`1` or `yes`) do the same.
+- It is still read with: a byte order mark, UTF-16 LE with one, letters of an old code page, names Claude Code does not know, a malformed permission rule, any damage under other events (`Stop`, `PostToolUse`, `SessionStart`, `Notification`), an empty list of hooks, a matcher that is a broken pattern.
+
+**A start** with `--bare`, `--safe-mode` or `CLAUDE_CODE_SIMPLE=1` in the environment runs no user hook.
+
+**Where Claude Code was started** can be read from `~/.claude/projects/<folder>/<session>.jsonl`: the first line of type `user` has `cwd`. `claude -p` writes that file too, but adds nothing to `projects` in `.claude.json`.
+
+Not tried, because it would have changed this computer's own settings: managed settings (`allowManagedHooksOnly` and others).
+
 ## Could not be confirmed
 
-- Nothing was tested on a real install. Run a live check in the CLI, VS Code and the Code tab before relying on any of this.
+- Apart from the part above, nothing was tested on a real install. Run a live check in the CLI, VS Code and the Code tab before relying on any of this.
 - Maximum allowed value of "timeout": not documented.
 - Behaviour of versions older than v2.1.139 (args) or v2.1.295 (onFailure) when they meet those fields: not documented. The installer should read the Claude Code version first and refuse or warn on older ones.
 - Output shape of the PowerShell tool in tool_response: not listed in the published output types. Capture a real sample before replacing PowerShell output; until then copy the received object and change only its text.

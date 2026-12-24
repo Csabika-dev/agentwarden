@@ -1,5 +1,5 @@
 {
- "about": "What AgentWarden 0.2.1 answers before anything has happened, on a computer with only Claude Code. Written by tests/site-shape.mjs --record.",
+ "about": "What AgentWarden 0.3.0 answers before anything has happened, on a computer with only Claude Code. Written by tests/site-shape.mjs --record.",
  "data_dir": "C:\\Users\\sam\\AppData\\Local\\AgentWarden",
  "first_records": [
   {
@@ -14,7 +14,7 @@
     "audit_problem": null,
     "audit_records": 0,
     "data_dir": "C:\\Users\\sam\\AppData\\Local\\AgentWarden",
-    "version": "0.2.1"
+    "version": "0.3.0"
    }
   },
   {
@@ -47,7 +47,7 @@
      "ai_enabled": true,
      "max_calls_per_hour": 60,
      "mode": "suspend_on_high",
-     "model": "claude-opus-5-5"
+     "model": "claude-opus-5-6"
     },
     "last_error": null,
     "last_seen": null,
@@ -56,8 +56,9 @@
    "api_key_configured": false,
    "audit": {
     "bytes": 2175,
-    "checked": "2026-12-23T14:55:57.625Z",
-    "head_hash": "4d52bf3ece08711f6d9b8d92a32d6c6969b3dbba1059771e2b5a7cdaaf265c24",
+    "checked": "2026-12-23T23:57:55.439Z",
+    "checked_seq": 2,
+    "head_hash": "a4f09633376f9f9ca611463fec785ac0c4ffef1ddf8171dd7dbbc64c91aa46cf",
     "seq": 3,
     "state": "intact"
    },
@@ -168,7 +169,7 @@
    "damaged_sandboxes": [],
    "data_dir": "C:\\Users\\sam\\AppData\\Local\\AgentWarden",
    "os": "windows",
-   "version": "0.2.1"
+   "version": "0.3.0"
   },
   "/api/agents/detect": [
    {
@@ -196,7 +197,7 @@
   "/api/analyzer/config": {
    "mode": "suspend_on_high",
    "ai_enabled": true,
-   "model": "claude-opus-5-5",
+   "model": "claude-opus-5-6",
    "max_calls_per_hour": 60
   },
   "/api/anomaly": {
@@ -212,14 +213,14 @@
   },
   "/api/auditcheck": {
    "error": null,
-   "finished": "2026-12-23T14:55:57.719Z",
+   "finished": "2026-12-23T23:57:55.512Z",
    "known": false,
    "ms": 250,
    "phase": "done",
    "program": "C:\\Users\\sam\\AppData\\Local\\Programs\\AgentWarden\\warden-verify.exe",
    "seen": false,
    "source": "the Windows event log",
-   "started": "2026-12-23T14:55:57.436Z",
+   "started": "2026-12-23T23:57:55.235Z",
    "verdict": {
     "back_to": null,
     "from_seq": null,
@@ -230,8 +231,8 @@
     "mismatched": 0,
     "newest": null,
     "notes": [],
-    "records": 1,
-    "sentence": "The record is new: it begins today, 15:55. There is no older fingerprint to compare it with yet.",
+    "records": 2,
+    "sentence": "The record is new: it begins today, 00:57. There is no older fingerprint to compare it with yet.",
     "state": "new",
     "to_seq": null
    }
@@ -313,7 +314,7 @@
     "checks": [
      "Claude Code was found on this PC.",
      "AgentWarden's check is in C:\\Users\\sam\\.claude\\settings.json.",
-     "The check program is in place.",
+     "AgentWarden's helper program is in place.",
      "The safety skill is installed.",
      "AgentWarden could not tell which version of Claude Code is installed. The check needs version 2.1.139 or newer, and commands that a skill runs while it loads are not checked."
     ],
@@ -321,6 +322,7 @@
      "C:\\Users\\sam\\.claude\\settings.json",
      "C:\\Users\\sam\\.claude\\skills\\agentwarden-safety\\SKILL.md"
     ],
+    "gap": null,
     "icon": "terminal",
     "id": "claude-code",
     "installed": true,
@@ -328,7 +330,9 @@
     "limits": [
      "A file you mention with @ goes into the conversation without a check.",
      "In a folder you have not marked as trusted in Claude Code, Claude Code runs no checks at all.",
-     "A project's own settings can switch all hooks off, and so does starting Claude Code with --bare.",
+     "A project's own settings can switch all checks off. The light says so once AgentWarden knows the project: after a first start in a new folder that can take a moment.",
+     "One wrong value in its settings file makes Claude Code ignore the whole file, with AgentWarden's check in it. AgentWarden notices the usual mistakes, but not every one.",
+     "Started with --bare or --safe-mode, Claude Code works without AgentWarden. Other start options that leave your own settings out, and an organization's settings, can do the same.",
      "If the check itself fails or takes too long, Claude Code goes on without it (the Strict profile makes it stop instead).",
      "An installed mod can approve a step that AgentWarden refused.",
      "Sessions that run in Anthropic's cloud, and ordinary chats in the Claude desktop app, are not covered.",
@@ -339,6 +343,13 @@
     "restart_hint": "Claude Code normally picks the change up at once. Type /hooks in Claude Code to see AgentWarden's entries.",
     "skill": true,
     "status": "protected",
+    "tested_on": [
+     "Windows",
+     "Linux",
+     "macOS"
+    ],
+    "too_old": null,
+    "unchecked": [],
     "update": null
    },
    {
@@ -351,6 +362,7 @@
      "C:\\Users\\sam\\.codex\\hooks.json",
      "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
     ],
+    "gap": null,
     "icon": "terminal",
     "id": "codex",
     "installed": false,
@@ -376,6 +388,11 @@
     "restart_hint": "If Codex is open, close it and start it again: it then asks you to review AgentWarden's hooks. Until you approve them, Codex skips the check.",
     "skill": false,
     "status": "not_installed",
+    "tested_on": [
+     "Windows"
+    ],
+    "too_old": null,
+    "unchecked": [],
     "update": null
    },
    {
@@ -388,13 +405,14 @@
      "C:\\Users\\sam\\.copilot\\hooks\\agentwarden.json",
      "C:\\Users\\sam\\.copilot\\skills\\agentwarden-safety\\SKILL.md"
     ],
+    "gap": null,
     "icon": "terminal",
     "id": "copilot",
     "installed": false,
     "level": "none",
     "limits": [
      "If the check takes longer than Copilot waits, Copilot goes on without it.",
-     "If the check program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
+     "If AgentWarden's helper program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
      "VS Code's older \"Local\" session type runs no checks in a folder you have not marked as trusted, and it cannot hide what a tool returned; AgentWarden can only add a warning there.",
      "A repository's own settings can switch all hooks off for work in that repository (in the terminal: once you have trusted its folder in Copilot).",
      "Copilot does not show AgentWarden's questions. While it only says \"Working\", look in AgentWarden: a question may be waiting there.",
@@ -407,6 +425,11 @@
     "restart_hint": "Start a new Copilot session (in VS Code: a new chat) so it picks up the change. Copilot does not show AgentWarden's questions: while it only says \"Working\", look in AgentWarden.",
     "skill": false,
     "status": "not_installed",
+    "tested_on": [
+     "Windows"
+    ],
+    "too_old": null,
+    "unchecked": [],
     "update": null
    },
    {
@@ -419,6 +442,7 @@
      "C:\\Users\\sam\\.gemini\\settings.json",
      "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
     ],
+    "gap": null,
     "icon": "terminal",
     "id": "gemini",
     "installed": false,
@@ -440,6 +464,11 @@
     "restart_hint": "Close Gemini CLI and start it again so it reads the changed settings. If it asks whether you trust the folder: after \"Don't trust\" it runs none of AgentWarden's checks there.",
     "skill": false,
     "status": "not_installed",
+    "tested_on": [
+     "Windows"
+    ],
+    "too_old": null,
+    "unchecked": [],
     "update": null
    },
    {
@@ -453,6 +482,7 @@
      "C:\\Users\\sam\\.cursor\\hooks.json",
      "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
     ],
+    "gap": null,
     "icon": "terminal",
     "id": "cursor",
     "installed": false,
@@ -460,7 +490,7 @@
     "limits": [
      "After an action AgentWarden can warn the AI about what it just read, but Cursor does not let it take the text back (only results of connected tools can be replaced).",
      "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",
-     "If the check program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
+     "If AgentWarden's helper program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
      "Cursor on Windows hands AgentWarden the action with letters outside plain English garbled (ü, é, 日本). A file or folder with such a name is checked under the garbled name, so a rule for it may not match.",
      "cursor-agent started from Git Bash blocks every checked action or skips the checks; start it from PowerShell or the command prompt.",
      "cursor-agent on Windows can take many seconds for each check, and has been seen to drop a refusal that arrived late.",
@@ -473,6 +503,9 @@
     "restart_hint": "Cursor reads the changed file by itself. Start a new chat to be sure.",
     "skill": false,
     "status": "not_installed",
+    "tested_on": [],
+    "too_old": null,
+    "unchecked": [],
     "update": null
    },
    {
@@ -486,6 +519,7 @@
      "C:\\Users\\sam\\.gemini\\config\\hooks.json",
      "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
     ],
+    "gap": null,
     "icon": "terminal",
     "id": "antigravity",
     "installed": false,
@@ -505,6 +539,9 @@
     "restart_hint": "Close Antigravity and start it again so it reads the changed settings.",
     "skill": false,
     "status": "not_installed",
+    "tested_on": [],
+    "too_old": null,
+    "unchecked": [],
     "update": null
    },
    {
@@ -518,6 +555,7 @@
      "C:\\Users\\sam\\.grok\\hooks\\agentwarden.json",
      "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
     ],
+    "gap": null,
     "icon": "terminal",
     "id": "grok",
     "installed": false,
@@ -535,6 +573,9 @@
     "restart_hint": "Close grok and start it again so it reads the new file.",
     "skill": false,
     "status": "not_installed",
+    "tested_on": [],
+    "too_old": null,
+    "unchecked": [],
     "update": null
    },
    {
@@ -544,6 +585,7 @@
      "Not found on this PC."
     ],
     "files": [],
+    "gap": null,
     "icon": "globe",
     "id": "chatgpt",
     "installed": false,
@@ -557,6 +599,8 @@
     "restart_hint": "",
     "skill": false,
     "status": "not_supported",
+    "tested_on": [],
+    "unchecked": [],
     "update": null
    },
    {
@@ -566,6 +610,7 @@
      "Not found on this PC."
     ],
     "files": [],
+    "gap": null,
     "icon": "globe",
     "id": "claude-desktop",
     "installed": false,
@@ -579,6 +624,8 @@
     "restart_hint": "",
     "skill": false,
     "status": "not_supported",
+    "tested_on": [],
+    "unchecked": [],
     "update": null
    }
   ],
@@ -613,7 +660,7 @@
    "agents": [],
    "dropped_agents": 0,
    "every_s": 3,
-   "last_look": "2026-12-23T14:56:00.640Z",
+   "last_look": "2026-12-23T23:57:58.361Z",
    "not_attributed": 0,
    "problems": [],
    "watching": true,
@@ -710,7 +757,7 @@
   },
   "/api/setup/profiles": {
    "ai_available": false,
-   "ai_model": "claude-opus-5-5",
+   "ai_model": "claude-opus-5-6",
    "low_impact": {
     "cpu_percent": 15,
     "max_processes": 32,
@@ -769,7 +816,26 @@
        "localhost.run",
        "duckdns.org",
        "no-ip.com",
-       "temp.sh"
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
       ],
       "block_private": true,
       "connected": true,
@@ -857,7 +923,26 @@
        "localhost.run",
        "duckdns.org",
        "no-ip.com",
-       "temp.sh"
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
       ],
       "block_private": true,
       "connected": true,
@@ -898,9 +983,11 @@
      "folder_access": "read",
      "gateway": {
       "allowed_models": [
+       "claude-opus-5-6",
+       "claude-sonnet-5-6",
+       "claude-haiku-5-5",
        "claude-opus-5-5",
-       "claude-sonnet-5-5",
-       "claude-haiku-5-5"
+       "claude-sonnet-5-5"
       ],
       "budget_usd": 1,
       "enabled": true,
@@ -941,7 +1028,26 @@
        "localhost.run",
        "duckdns.org",
        "no-ip.com",
-       "temp.sh"
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
       ],
       "block_private": true,
       "connected": true,
@@ -1021,7 +1127,26 @@
        "localhost.run",
        "duckdns.org",
        "no-ip.com",
-       "temp.sh"
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
       ],
       "block_private": true,
       "connected": true,
@@ -1121,7 +1246,7 @@
   "/api/update": {
    "can_install": false,
    "checked": null,
-   "current": "0.2.1",
+   "current": "0.3.0",
    "error": null,
    "latest": null,
    "message": "Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.",
