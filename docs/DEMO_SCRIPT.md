@@ -63,6 +63,16 @@ What the one command shows, where it differs from the plan for filming by hand:
 - With `--no-captions` there is no text under the picture. Then write three things next to the video that the captions say otherwise: the
   AI's replies are scripted, Claude Code's own prompts are off, and a script answers for the human in part 2.
 
+## Make the pictures of the README
+
+```powershell
+node demo\make-pictures.mjs --bin bin --opinion gemma4:12b
+```
+
+It records part 1 once more and picks its pictures out of that recording: a delete with its question and Undo, the red light, and
+lockdown. With `--opinion` it makes a second recording: the scripted AI obeys the hidden instructions, and a real local AI in Ollama
+gives its [second opinion](features/second-opinion.md) on that step.
+
 ## Record only the sandbox part
 
 You need Microsoft Edge, ffmpeg, Node.js 22 or newer, and **two PowerShell windows**, both in the AgentWarden folder. Run the demo once

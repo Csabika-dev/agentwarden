@@ -493,6 +493,26 @@ async fn the_closing_fingerprint_ends_an_alarm_about_nothing() {
     }
 }
 
+/// Only the small file cannot be written: every entry is there, and nobody says that one was changed.
+#[tokio::test]
+async fn a_small_file_that_cannot_be_written_is_said_everywhere_alike() {
+    let (data, log) = earlier_run("ac-nohead", 34, 5);
+    let path = record_of(&data);
+    let last = lines(&path).pop().unwrap();
+    // A folder has its name, with something in it.
+    std::fs::remove_file(path.with_extension("head")).unwrap();
+    std::fs::create_dir_all(path.with_extension("head").join("x")).unwrap();
+    log.lines.lock().unwrap().push((core::anchor_text("shutdown", 34, &last.hash, &core::log_id(&data)), Utc::now()));
+    let app = open(&data, &log);
+    app.record(Draft::new("control", "daemon.start", "daemon"));
+    let v = started(&app, &log);
+    let (colour, reason) = light(&app).await;
+    assert_eq!((state(&v).0, colour.as_str(), standing(&app).await.0.as_str()), ("intact", "yellow", "unclear"), "{v}");
+    assert!(reason.starts_with("AgentWarden cannot write the small file that remembers where its activity record ends (audit.head). No entry is missing."), "{reason}");
+    everywhere(&app).await.say(false, "needs_a_look", "needs a look", "fit together and none is missing, but AgentWarden cannot write the small file that remembers where the record ends (audit.head: ");
+    done(app);
+}
+
 /// Whoever finds it, a page, a file or a report: light, card and an entry follow, once.
 #[tokio::test]
 async fn what_is_found_while_it_runs_reaches_the_light_and_the_record() {

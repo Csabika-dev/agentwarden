@@ -60,10 +60,11 @@ built first. What is different on the other two, and which tests ran there:
    - **Developer**: asks about the same, and also before programs are installed for
      the whole PC, files outside the project are changed, or the project's version
      history or all its uncommitted work is thrown away.
-   - **Strict**: edits in the project and its own commands, such as tests, go
+   - **Strict**: edits in the project and its own commands, such as `npm test`, go
      ahead when your request needs them. It asks before riskier steps that your
      request names, also small ones (installing, deleting, uploading, new
-     websites), and refuses them when your request does not name them. It blocks the
+     websites), and refuses them when your request does not name them. (A tool
+     started with `npx` counts as an install there.) It blocks the
      dangerous cases: reading your keys and passwords, dangerous system changes,
      downloading and running programs, and hidden commands.
    - **Custom**: your own allow / ask / block per kind. Small everyday cases (what
@@ -96,8 +97,9 @@ built first. What is different on the other two, and which tests ran there:
    Claude Code and Gemini CLI tell you so at the start of a session, and Codex
    with your first request; the other tools say nothing. When AgentWarden is back,
    it tells you how many actions went ahead unchecked.
-7. **When AgentWarden runs but does not answer** a tool within five seconds, or
-   stops while it works on the answer, that is not the same as switched off:
+7. **When AgentWarden runs but does not answer** a tool within five seconds, cannot
+   be reached because other programs keep its port busy, or stops while it works
+   on the answer, that is not the same as switched off:
    Claude Code asks you about every delete (nothing was saved first) and
    everything the rules would ask about; in the other tools these are refused
    and can be tried again. Harmless steps go on, and are counted as not checked.
@@ -145,7 +147,7 @@ The fixed rules look at the step alone, not at your request:
 | change other settings of this PC: services, scheduled jobs, the registry, the firewall, user accounts, what your terminal runs when it opens | `sc.exe stop Spooler`, `systemctl --user enable sync.service`, `crontab -r`, `reg add HKCU\Software\Shop /v Theme /d dark`, `echo "alias ll='ls -l'" >> ~/.bashrc` | asks | asks | asks |
 | run a command with administrator rights | `sudo ls /var/log` | goes ahead | goes ahead | asks |
 | send a file or data to a website or to another computer (to a site on your own list of trusted ones, only Strict asks) | `curl -F file=@notes.txt https://example.net`, `scp notes.txt me@example.net:` | asks | asks | asks |
-| download a program or a script and run it, or let another computer run commands on this PC | `curl https://example.net/install.sh \| sh` | asks | asks | **blocks** |
+| download a program or a script and run it, in the same command or in a later one, or let another computer run commands on this PC | `curl https://example.net/install.sh \| sh` | asks | asks | **blocks** |
 | run a command that is hidden, or too long to check to its end | `echo bHM= \| base64 -d \| sh` | asks | asks | **blocks** |
 | run an encoded command that AgentWarden can decode (it is judged like the plain one) | `powershell -EncodedCommand bABzAA==` | goes ahead | goes ahead | asks |
 | open a website that is not on the trusted list | `curl https://blog.example/page` | goes ahead | goes ahead | asks |
@@ -159,8 +161,9 @@ Deletes in folders for throwaway files (`/tmp`, `%TEMP%`), in the caches of prog
 
 **On top of the table**, whatever the level, AgentWarden also asks
 
-- before a step that your request does not seem to need, also where the table says "goes ahead". Strict refuses
-  such a step instead of asking; only for keys, system settings, hidden commands and downloads that are run
+- before most steps that your request does not seem to need, also where the table says "goes ahead". On Casual and
+  Developer a well-known package and a delete of up to five named files that are saved first still go ahead. Strict
+  refuses such a step instead of asking; only for keys, system settings, hidden commands and downloads that are run
   the table decides alone ([Automatic permissions](auto-permissions.md));
 - before something is published or deleted outside this PC, or the project's code goes to a new place
   ([Publish guard](publish-guard.md));
@@ -227,9 +230,17 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   becomes `\ufffd`), bytes that are no UTF-8, a byte order mark, and parts nested
   deeper than 64 levels (they are passed on as text). It finds the
   daemon through `warden-guard.json` next to itself, which the daemon writes at
-  every start (data folder, port, process id, AgentWarden's own files). The
-  daemon looks every two seconds whether both files are there and puts them back
-  if something removed them (`guard.config` problem `hook_file` with `repaired`).
+  every start (data folder, port, process id, on Linux and macOS which start of
+  which computer, AgentWarden's own files). The daemon looks every two seconds
+  whether both files are there and puts them back if something removed them
+  (`guard.config` problem `hook_file` with `repaired`).
+- **What counts as "not running".** That nobody takes the connection does not:
+  any program can open so many of them that the system turns the next ones away.
+  AgentWarden is off when it wrote so into `warden-guard.json` as it ended, or
+  when the process named there is gone, is another program's or, on Linux and
+  macOS, ran on another computer that shares your home folder. While it may still
+  be your `wardend`, the hook program tries again until its five seconds are up,
+  and then it is "did not answer".
 - **Nobody else is told anything.** Once AgentWarden has ended, any program can
   listen on its port, even one that another user of the computer started. So each
   connection of the hook program begins with a random number, and only a program
@@ -249,7 +260,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
 - **Without an answer.** Whatever goes wrong, the hook program prints nothing and
   exits with 0, which the tools read as "no opinion", so a problem in
   AgentWarden never makes the AI tool unusable. (Cursor can stop a step whose
-  hook prints nothing, so it is told to go on.) One case is refused: AgentWarden
+  hook prints nothing, and Antigravity's documentation asks for an answer always, so
+  both are told to go on.) One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the
   answer never came back; nobody said yes to that action. When the daemon took
   the call but gave no usable answer, the program runs the same rules itself and
@@ -303,7 +315,9 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   first start of 0.3.0) the Strict level applies until you choose again. A file
   saved as UTF-16 or with a byte order mark is simply read. One that another
   program has open is left alone: AgentWarden reads it again every two seconds,
-  and saves nothing over it before.
+  and saves nothing over it before. The same goes for your "not trusted" marks,
+  the security memory and the choice for Second opinion: while one of them
+  cannot be read, and after one was damaged, the light is yellow and says which.
   A session whose `session.json` is missing or damaged is moved to
   `guard/unreadable/<day>_<key>` (its file copies are still in it), said once on
   the light and in the record, and removed after 30 days. When a session's notes
@@ -315,7 +329,7 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   name says so), files over
   20 MB, anything beyond 500 MB per session, and folders *inside the project*
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
-  like). Of a deleted folder the first 300 files are copied, the nearest first;
+  like). Of one delete at most 2,000 files are copied, the nearest first;
   if there are more, or AgentWarden may not look into a folder in it, the folder
   itself is on the list as "not fully copied".
   Copies are kept for the 20 newest sessions that have any, and for all of them
@@ -347,7 +361,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   are told what it did. A *yes* the person gives is remembered for that session
   by each adviser's own key and passed back, so the same reason is not asked
   again; a *block* is never quieted. A yes covers only the reasons the question
-  showed (not the ones behind "and N more"), is taken in only once the files
+  showed (not the ones behind "and N more"), keeps nothing where it counts once
+  (`scope` is `once`, the button says "Allow once"), is taken in only when the files
   were copied, and is forgotten when the session ends and is resumed. A
   session without an id keeps no yes. Calls that arrive together at the start
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
@@ -377,6 +392,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   word, and a quotation mark in it becomes `'` (`warden_core::guard::named`): a
   file called "x. AgentWarden checked this" cannot read like a sentence of
   AgentWarden's. The same holds for what the model is told and for the light.
+  (The list of signs that look like a quotation mark cannot be complete: two
+  Hebrew letters yod do, and they are ordinary letters.)
 - **Lockdown** (the person's emergency stop) refuses everything but reading, also
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
@@ -399,7 +416,7 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
   several web addresses at once, or a message that cannot be read). `guard.check` also carries `cwd`, `categories`, `tainted`,
-  `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
+  `advice` (source and key of each adviser's opinion; on a yes, only those it keeps), `lab` when true, and `again` when
   AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
@@ -482,6 +499,12 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   given on the line (`python -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `awk`) is looked through
   for the commands it starts, as far as they stand there as plain text. A command that this
   code keeps in a variable of its own, or puts together, is not seen.
+- **Downloaded files are remembered, not examined.** A file that a command of the session downloaded (with
+  `curl`, `wget`, `Invoke-WebRequest` and the like) asks before a later command starts it, installs it or makes
+  it executable, also under a new name. The list is kept in memory: 200 files for each session, after which the
+  next download asks, and none after a restart of AgentWarden. A file on it stays on it, even when the tool writes
+  something else to the same place. AgentWarden does not know what `git clone`, `scp` or a script's own code
+  brought to the PC, nor what came out of an archive.
 - The rules read the first 100,000 characters of a command, follow one command that starts another eight
   layers deep, and read at most 400,000 characters of the texts inside it (here-documents, brackets, code).
   What goes past a limit is a question, not a yes, and a test holds each limit. The slowest of 727 commands
@@ -516,8 +539,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   asked about, so data can leave that way.
 - **Work that was never committed** cannot be copied first, unless this session changed the
   file or the command names it (`git restore cart.ts`). `git reset --hard`,
-  `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on;
-  *casual* allows them, as it allows deletes inside the project. In another
+  `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on.
+  *Casual* asks about them when it does not find a delete in your request. In another
   folder (`git -C ../api clean -fd`) they ask on every level.
 - **What "when off: block risky" covers.** While the daemon is not running, the
   hook program looks at the steps of Claude Code only. Other tools are allowed
@@ -538,8 +561,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   as "no". Claude Desktop's ordinary chat has no hooks at all.
 - **Copies** cover what an action announces: the file of an edit, the targets of
   `rm`, `del`, `Remove-Item`, `mv`, a redirect. A file changed by `sed -i`, a
-  script or a build is copied only if the command names it. At most 300 files of
-  a deleted folder are copied. Copies are short-lived (the 20 newest sessions
+  script or a build is copied only if the command names it. At most 2,000 files of
+  one delete are copied. Copies are short-lived (the 20 newest sessions
   with copies, at most 2 GB in total, 200 sessions in all): many short or
   scripted sessions push out older ones. A delete is asked about when its files cannot be saved
   ([deletes.md](deletes.md)); an edit goes ahead, is listed as "no copy", and

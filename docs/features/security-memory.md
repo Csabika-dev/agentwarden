@@ -95,11 +95,11 @@ the list is empty.
   hidden text itself is never stored.
 - **Where it is kept.** In `memory\memory.json` in AgentWarden's data folder,
   on this PC only. A damaged file is set aside (renamed `.bad-<time>`) and
-  memory starts empty; that is recorded. If another program (antivirus, a
-  backup) holds the file at the moment AgentWarden starts, memory also starts
-  empty, but the file is not written over: before the first save it is moved
-  to `memory.json.unread-<time>` in the same folder, and the activity list
-  says so. To get it back, stop AgentWarden and rename it to `memory.json`.
+  memory starts empty; that is recorded, and the light is yellow until you
+  have seen it. If another program (antivirus, a backup) holds the file at the
+  moment AgentWarden starts, the light says so, nothing is written over it,
+  and AgentWarden reads it again every two seconds. Then what is in it counts,
+  and so does what was learned meanwhile.
   If a change cannot be written (disk full, file locked), the dashboard says
   so instead of "done", the activity list gets one record, and AgentWarden
   tries again every 30 seconds; until it succeeds the change lives only as

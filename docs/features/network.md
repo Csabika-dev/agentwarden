@@ -90,7 +90,8 @@ Before a protected AI tool (Guard mode) makes a web call, runs a command or call
 | The cloud metadata address. It hands out the keys of a cloud account. | `169.254.169.254`, `metadata.google.internal` | every profile |
 | A link-local address: it only exists on your own cable or Wi-Fi. | `169.254.7.7`, `fe80::1` | every profile |
 | An address written so that programs read it differently, which is a common way to hide where a request goes. | `http://999.1.1.1/`, a host with a hidden `@` or `/`, a number with a curl range (`169.254.169.[250-255]`) | every profile |
-| AgentWarden's own port on this computer. | `http://127.0.0.1:7878/api/...` | every profile |
+| AgentWarden's dashboard on this computer. | `http://127.0.0.1:7878/api/...` | blocked in every profile |
+| Another port that AgentWarden listens on. | the port of its proxy or its AI gateway | every profile |
 | A device on your home or company network. | `192.168.1.1`, `10.0.0.5` | the **strict** profile only |
 
 Private addresses do not ask in the casual and developer profiles: routers, company servers,
@@ -122,8 +123,8 @@ asks; it does not claim a contact that may not happen.
 
 **What a yes covers.** It is one question per action: this check hands its reason to Guard mode,
 which puts every reason into a single question. A yes covers **that address** for the rest of the
-session, whatever the path or port. For AgentWarden's own port, a yes covers **that one port**: the
-question names the port, and another of AgentWarden's ports asks again.
+session, whatever the path or port. For a port of AgentWarden's, a yes covers **that one port**: the
+question names the port, and another of them asks again. The dashboard's port is blocked, so no yes covers it.
 **This check can only make an answer stricter.** The strongest thing it says is "ask". It never
 allows something the fixed rules would ask about or block, and it never blocks by itself.
 
@@ -147,7 +148,8 @@ that connects (`curl`, `wget`, `ping`, `nc`, `ssh`, `Invoke-WebRequest` and the 
 | The page | `crates/wardend/static/ui-netwatch.js` |
 
 **Sandboxes.** The proxy already records the connections and refusals of a sandbox in the audit
-log. A refused connection costs a program nothing, so it can cause thousands in a second. The first
+log. A refused connection costs a program nothing, and neither does a name that leads nowhere, so it
+can cause thousands in a second. The first
 20 are recorded one by one. Those that follow become one record every ten seconds with their number
 (`repeated`), and the list counts it as that many. If they went to different addresses, the record
 names the last one (`other_addresses`), and the list counts the others without a name. Addresses that

@@ -513,38 +513,7 @@ fn part_names(part: &str, name: &str) -> bool {
             _ => {}
         }
     }
-    letters >= GLOB_LETTERS && glob(part.as_bytes(), name.as_bytes())
-}
-
-/// A shell wildcard match: `*` any run, `?` one character, `[abc]`, `[a-z]` and `[!a]`/`[^a]`.
-fn glob(p: &[u8], s: &[u8]) -> bool {
-    match p.first() {
-        None => s.is_empty(),
-        Some(b'*') => (0..=s.len()).any(|i| glob(&p[1..], &s[i..])),
-        Some(b'?') => !s.is_empty() && glob(&p[1..], &s[1..]),
-        Some(b'[') => {
-            let Some(end) = p.iter().skip(2).position(|c| *c == b']').map(|i| i + 2) else { return !s.is_empty() && s[0] == b'[' && glob(&p[1..], &s[1..]) };
-            let Some(&c) = s.first() else { return false };
-            let mut set = &p[1..end];
-            let negate = matches!(set.first(), Some(b'!' | b'^'));
-            if negate {
-                set = &set[1..];
-            }
-            let mut hit = false;
-            let mut i = 0;
-            while i < set.len() {
-                if i + 2 < set.len() && set[i + 1] == b'-' {
-                    hit |= set[i] <= c && c <= set[i + 2];
-                    i += 3;
-                } else {
-                    hit |= set[i] == c;
-                    i += 1;
-                }
-            }
-            hit != negate && glob(&p[end + 1..], &s[1..])
-        }
-        Some(&c) => s.first() == Some(&c) && glob(&p[1..], &s[1..]),
-    }
+    letters >= GLOB_LETTERS && crate::guard::paths::glob(part, name)
 }
 
 /// A shell's brace lists (`a{b,c}d` is `abd acd`), the first few only, one level deep.
@@ -800,6 +769,27 @@ mod tests {
         // otherwise every listing would be stopped. Output that holds a value is still caught.
         for text in ["ls *", "rm *.tmp", "cat ~/.*/x", "ls -la ~/*", "cat ~/.a*", "find . -name '*.bak'", "cat ~/.aws/cred*", "echo {a,b}", "cat .ssh/*"] {
             assert_eq!(names_place(text), None, "{text}");
+        }
+    }
+
+    /// Each star made the comparison three times slower: with 25 of them it took weeks, and no
+    /// other check was answered meanwhile.
+    #[test]
+    fn a_pattern_with_many_stars_takes_no_time() {
+        let stars = "*".repeat(40);
+        let texts = [
+            (format!("cat {stars}zzz"), None),
+            (format!("cat ~/{}zzz", "*a*b".repeat(40)), None),
+            (format!("cat ~/.secrets-backup/{stars}zzz"), Some("github")),
+            (format!("cat ~/.aws{stars}backup/{stars}zzz"), Some("aws")),
+            (format!("cat ~/{stars}b?ck[a-z]p{stars}/credentials"), Some("aws")),
+        ];
+        let many = texts.len();
+        let (tell, hear) = std::sync::mpsc::channel();
+        std::thread::spawn(move || texts.into_iter().for_each(|(text, id)| drop(tell.send((names_place(&text), id, text)))));
+        for _ in 0..many {
+            let (found, id, text) = hear.recv_timeout(std::time::Duration::from_secs(2)).expect("still comparing after two seconds");
+            assert_eq!(found, id, "{text}");
         }
     }
 }

@@ -30,6 +30,10 @@ pub const SYSTEM_READ: &[&str] = &[
     "/Library/Perl",
     "/Library/Developer/CommandLineTools",
     "/Applications/Xcode.app",
+    // Xcode's settings for the whole Mac, which every user can read: the version of the licence that
+    // was agreed to, and on GitHub's Mac nothing else. Where the full Xcode is installed, `cc` and
+    // `make` refuse to work when they cannot read it.
+    "/Library/Preferences/com.apple.dt.Xcode.plist",
     "/opt/homebrew",
     "/opt/local",
     "/private/etc",

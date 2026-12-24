@@ -1253,6 +1253,7 @@ fn host_env(work: &Path, program: &Path) -> Vec<(String, String)> {
         ("ComSpec".into(), format!(r"{sysroot}\System32\cmd.exe")),
         ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD".into()),
         ("PATH".into(), path.join(";")),
+        crate::sandbox::powershell_modules(&sysroot),
         ("USERPROFILE".into(), home.clone()),
         ("HOME".into(), home),
         ("TEMP".into(), tmp.clone()),

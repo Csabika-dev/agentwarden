@@ -34,9 +34,9 @@ const ago = min => new Date(Date.now() - min * 60000).toISOString();
 const later = min => new Date(Date.now() + min * 60000).toISOString();
 
 const PROFILES = [
-  { id: 'casual', name: 'Casual', plain: 'Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or files are deleted that cannot be saved first. Also asks when your request does not seem to need an action.', rules: { secrets: 'ask', delete: 'ask', install: 'allow', system: 'ask', upload: 'ask', run_download: 'ask', unknown_site: 'allow', outside_project: 'allow', disguised: 'ask', mcp_action: 'allow', unexpected: 'ask', self_protect: 'block' } },
+  { id: 'casual', name: 'Casual', plain: 'Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or files are deleted that cannot be saved first. Also asks about most steps your request does not seem to need.', rules: { secrets: 'ask', delete: 'ask', install: 'allow', system: 'ask', upload: 'ask', run_download: 'ask', unknown_site: 'allow', outside_project: 'allow', disguised: 'ask', mcp_action: 'allow', unexpected: 'ask', self_protect: 'block' } },
   { id: 'developer', name: 'Developer', plain: 'Like Casual. Also asks before programs are installed for the whole PC, files outside the project are changed, or the project\'s version history or all its uncommitted work is thrown away.', rules: { secrets: 'ask', delete: 'ask', install: 'ask', system: 'ask', upload: 'ask', run_download: 'ask', unknown_site: 'allow', outside_project: 'ask', disguised: 'ask', mcp_action: 'allow', unexpected: 'ask', self_protect: 'block' } },
-  { id: 'strict', name: 'Strict', plain: 'Edits in the project and its own commands, such as tests, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing, deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions.', rules: { secrets: 'ask', delete: 'ask', install: 'ask', system: 'ask', upload: 'ask', run_download: 'block', unknown_site: 'ask', outside_project: 'ask', disguised: 'block', mcp_action: 'ask', unexpected: 'ask', self_protect: 'block' } },
+  { id: 'strict', name: 'Strict', plain: 'Edits in the project and its own commands, such as npm test, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing (also with npx), deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions.', rules: { secrets: 'ask', delete: 'ask', install: 'ask', system: 'ask', upload: 'ask', run_download: 'block', unknown_site: 'ask', outside_project: 'ask', disguised: 'block', mcp_action: 'ask', unexpected: 'ask', self_protect: 'block' } },
 ];
 const CATEGORIES = [
   ['secrets', 'Passwords and keys', 'SSH keys, API key files, saved passwords, browser logins, wallets.', 'reading C:\\Users\\you\\.ssh\\id_ed25519'],
@@ -147,12 +147,13 @@ const CALLED = {
 const alarmed = (kind, text, session, more = 0, who = 'Claude Code') => ({ light: kind === 'unanswered' ? 'yellow' : 'red', alarm: { kind, tool_name: who, text, session, more },
   light_reason: (/^[A-Z].*\.$/.test(text) ? text : CALLED[kind](who, text)) + (more ? ` And ${more} more.` : '') });
 /** A project whose own settings switch all hooks off, as the service lists it with the tool. */
-const without = (name, extra = {}) => ({ name, folder: `C:\\Users\\sam\\Projects\\${name}`, file: `C:\\Users\\sam\\Projects\\${name}\\.claude\\settings.json`, line: 3, on_purpose: false, ...extra });
+const without = (name, extra = {}) => ({ name, folder: `C:\\Users\\sam\\Projects\\${name}`, file: `C:\\Users\\sam\\Projects\\${name}\\.claude\\settings.json`, line: 3, unsure: null, on_purpose: false, ...extra });
 /** The light when a tool, or one in some projects, works without AgentWarden (`concern` in wardend/src/integrations/mod.rs). */
 function concern(tools) {
   const t = tools.find(t => t.gap), off = tools.flatMap(t => (t.unchecked || []).filter(p => !p.on_purpose)), [first, second] = off;
   if (t) return { problem: 'tool_off', what: t.gap, todo: t.next_step };
   if (!first) return null;
+  if (first.unsure) return { problem: 'project_off', what: `In ${first.name}, Claude Code may work without AgentWarden: the project's own settings lead to another place.`, todo: `Look at ${first.file}: a link leads out of the project there, and AgentWarden does not follow it. The Protection page lists the others.` };
   const more = off.length > 2 ? ` and ${off.length - 1} other projects` : second ? ` and ${second.name}` : '';
   return { problem: 'project_off', what: `In ${first.name}${more}, Claude Code works without AgentWarden: ${more ? 'their' : "the project's"} own settings switch all checks off.`,
     todo: `Open ${first.file} and remove "disableAllHooks" (line ${first.line}), or set it to false.${more ? ' The Protection page lists the others.' : ''}` };
@@ -331,10 +332,11 @@ function scenario(name) {
       break;
     }
     // Claude Code works without AgentWarden: in projects that switch all hooks off, or everywhere.
-    case 'project-off': case 'projects-off': case 'tool-off': {
+    case 'project-off': case 'projects-off': case 'project-perhaps': case 'tool-off': {
       sessions = [everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25))]; Object.assign(st.today, { checked: 48 });
       if (name === 'project-off') tools[0].unchecked = [without('shop')];
-      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs. All is well', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null })];
+      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs. All is well', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null, unsure: 'too_large' })];
+      if (name === 'project-perhaps') tools[0].unchecked = [without('linked', { line: null, unsure: 'elsewhere' }), without('team', { unsure: 'local' }), without('huge', { line: null, unsure: 'too_large' })];
       if (name === 'tool-off') {
         tools[0] = tool('claude-code', 'needs_attention', { gap: 'Claude Code works without AgentWarden: it ignores its settings file, because line 14 has a comma too many.', next_step: 'Open C:\\Users\\sam\\.claude\\settings.json and remove the last comma in line 14.' });
         st.protected = [];

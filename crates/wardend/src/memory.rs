@@ -239,6 +239,13 @@ impl Shared {
     /// Writes the store. False when that failed: the change is then only in memory, the
     /// background thread tries again, and the person is told once.
     fn save(&self, app: &AppRef) -> bool {
+        // Another program had the file open at the start. What is in it comes first: written now,
+        // everything from before would be gone.
+        crate::follow::read_again(app);
+        if crate::follow::waits(&self.file) {
+            self.dirty.store(true, Ordering::Relaxed);
+            return false;
+        }
         let mut saving = self.saving.lock().unwrap();
         // Cleared before the copy is taken: a change that comes after it sets it again.
         self.dirty.store(false, Ordering::Relaxed);
@@ -364,18 +371,43 @@ fn locked_file_aside(file: &Path) -> Option<PathBuf> {
     Some(file.with_file_name(format!("memory.json.unread-{}", Utc::now().format("%Y%m%d-%H%M%S"))))
 }
 
+/// The file could be read after all. What was learned meanwhile stays, and the sessions that began
+/// without it are looked up again.
+fn read_later(app: &AppRef, mut old: Store) -> bool {
+    let Some(sh) = shared(app) else { return false };
+    if old.version < 2 {
+        old.only_what_was_listed();
+    }
+    old.version = 2;
+    {
+        let mut store = sh.store.lock().unwrap();
+        old.catch_up(std::mem::take(&mut store.entries), Utc::now());
+        *store = old;
+    }
+    sh.dirty.store(true, Ordering::Relaxed);
+    let mut g = sh.sessions.lock().unwrap();
+    let begun: Vec<String> = g.map.iter().filter(|(_, s)| s.check == Check::Done && s.hit.is_none() && s.root.is_some()).map(|(key, _)| key.clone()).collect();
+    for key in begun {
+        if let Some(s) = g.map.get_mut(&key) {
+            s.check = Check::Wanted;
+        }
+        sh.queue_check(&mut g, &key);
+    }
+    true
+}
+
 /// Loads the store and registers the adviser. The background work is started by [`start`].
 fn open(app: &AppRef, settle: Duration) -> (Arc<Shared>, Receiver<(Instant, Job)>) {
     let file = app.data.join("memory").join("memory.json");
     let aside = locked_file_aside(&file);
-    let mut store: Store = crate::follow::load(app, &file);
+    let mut store: Store = crate::follow::load_or_say(app, &file, "memory", read_later);
     if store.version < 2 {
         store.only_what_was_listed();
     }
     store.version = 2;
-    // Read after all (the lock went away in between), or moved out of the way as a file that
-    // cannot be used (Linux and macOS let that be done): nothing to set aside.
-    let aside = aside.filter(|_| store.entries.is_empty() && file.exists());
+    // Read after all (the lock went away in between), still read again, or moved out of the way as
+    // a file that cannot be used (Linux and macOS let that be done): nothing to set aside.
+    let aside = aside.filter(|_| store.entries.is_empty() && file.exists() && !crate::follow::waits(&file));
     if let Some(kept) = aside.as_ref().and_then(|p| p.file_name()) {
         app.record(Draft::new("memory", "memory.unreadable", "daemon").resource("memory.json").severity(Severity::Medium).details(json!({ "kept_as": kept.to_string_lossy() })));
     }
@@ -919,9 +951,9 @@ pub fn is_false_alarm(app: &AppRef, path: &str, named: &[String], answer: &str) 
     };
     let Some(bytes) = here() else { return false };
     let known = sh.store.lock().unwrap().is_false_alarm(&mem::sha256_hex(&bytes), Utc::now());
-    // Tools write the path next to the text. What a file is called is not something it says.
-    let answer = named.iter().map(String::as_str).chain([path]).filter(|n| !n.is_empty()).fold(answer.to_string(), |a, n| a.replace(n, ""));
-    known && !warden_core::inject::signs_beyond(&answer, &String::from_utf8_lossy(&bytes))
+    // Tools write the path next to the text.
+    let names: Vec<&str> = named.iter().map(String::as_str).chain([path]).collect();
+    known && !warden_core::inject::signs_beyond(answer, &String::from_utf8_lossy(&bytes), &names)
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -1026,6 +1058,11 @@ async fn forget_all(State(app): State<AppRef>, Json(b): Json<ConfirmReq>) -> Api
     let sh = running(&app)?;
     if !b.confirm {
         return Err(refuse(StatusCode::BAD_REQUEST, "Forgetting everything needs {\"confirm\": true}."));
+    }
+    // What another program still has open is not known here yet, and would come back later.
+    crate::follow::read_again(&app);
+    if crate::follow::waits(&sh.file) {
+        return Err(refuse(StatusCode::CONFLICT, "Another program has the security memory open (memory.json), so nothing was forgotten. Close a program that may have it open, such as an editor or a backup, and try again."));
     }
     let removed = sh.store.lock().unwrap().forget_all();
     sh.drop_hits(None);

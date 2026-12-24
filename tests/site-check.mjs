@@ -212,6 +212,8 @@ const shape = bin && new Promise(ok => {
 });
 for (const screen of SCREENS) await visit(screen);
 check(!missing.length, 'every file the page asks for is there', missing);
+const card = /property="og:image" content="[^"]*\/([^"/]+)"/.exec(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'))?.[1];
+check(card && fs.existsSync(path.join(dist, card)) && fs.statSync(path.join(dist, card)).size < 600_000, 'the picture that goes with a link to the page is there', card);
 if (shape) { const { code, text } = await shape; process.stdout.write(text); if (code) failed++; }
 server.close();
 for (let i = 0; i < 20; i++) { try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await sleep(200); } }

@@ -112,7 +112,11 @@ fn shared(app: &AppRef) -> Arc<Shared> {
     if let Some((_, s)) = all.iter().find(|(data, _)| *data == app.data) {
         return s.clone();
     }
-    let cfg: Config = crate::follow::load(app, &config_file(&app.data));
+    // Another program can have the file open at the start: then the choice counts as soon as it is read.
+    let cfg: Config = crate::follow::load_or_say(app, &config_file(&app.data), "review", |app, cfg: Config| {
+        *shared(app).mode.write().unwrap() = cfg.mode;
+        true
+    });
     let s = Arc::new(Shared { mode: RwLock::new(cfg.mode), ..Default::default() });
     all.push((app.data.clone(), s.clone()));
     s
@@ -504,10 +508,15 @@ async fn set_config(State(app): State<AppRef>, Extension(c): Extension<Caller>, 
     let Some(mode) = Mode::ALL.into_iter().find(|m| m.id() == req.mode) else {
         return Err(refuse(StatusCode::BAD_REQUEST, "Choose off, advise or refuse."));
     };
-    let st = shared(&app);
-    if let Err(e) = crate::follow::save(&config_file(&app.data), &Config { mode }) {
+    let (st, file) = (shared(&app), config_file(&app.data));
+    crate::follow::read_again(&app);
+    if crate::follow::waits(&file) {
+        return Err(refuse(StatusCode::CONFLICT, "Another program has this setting open (config.json), so nothing was saved. Close a program that may have it open, such as an editor or a backup, and try again."));
+    }
+    if let Err(e) = crate::follow::save(&file, &Config { mode }) {
         return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("The setting could not be saved: {e}")));
     }
+    crate::guard::regained(&app, "review");
     let before = std::mem::replace(&mut *st.mode.write().unwrap(), mode);
     if before != mode {
         app.record(Draft::new("review", "review.config", "user").details(json!({ "mode": mode.id(), "before": before.id() })));

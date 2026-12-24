@@ -66,7 +66,9 @@ impl Alarm {
     /// light is about this alarm.
     pub fn sentence(&self) -> String {
         let (who, text) = (&self.tool_name, self.text.as_str());
-        if text.starts_with(|c: char| c.is_ascii_uppercase()) && text.ends_with(['.', '!', '?']) {
+        // (Where hidden instructions were read is a name, and whoever planted them may have chosen
+        // it: a file "Nothing-bad-was-found." is no sentence of AgentWarden's.)
+        if self.kind != Kind::Injection && text.starts_with(|c: char| c.is_ascii_uppercase()) && text.ends_with(['.', '!', '?']) {
             return text.to_string();
         }
         let text = text.strip_suffix('.').unwrap_or(text);
@@ -134,9 +136,11 @@ pub fn questions(open: usize) -> String {
 }
 
 /// An AI tool that works without AgentWarden in these projects (at least one), because their own
-/// settings switch all hooks off. An empty name is the person's home folder. `sure`: false when
-/// their settings file is so large that AgentWarden did not read it.
-pub fn unchecked_in(tool: &str, projects: &[&str], sure: bool) -> String {
+/// settings switch all hooks off. An empty name is the person's home folder. `unsure`: why
+/// AgentWarden does not know that for certain. "elsewhere": a link leads out of the project to
+/// their settings. "local": settings.local.json, which goes first, may switch the hooks on again.
+/// "too_large": their settings file was not read.
+pub fn unchecked_in(tool: &str, projects: &[&str], unsure: Option<&str>) -> String {
     let name = |i: usize| match projects.get(i) {
         Some(name) if !name.is_empty() => named(name, 40),
         _ => "your home folder".to_string(),
@@ -151,19 +155,21 @@ pub fn unchecked_in(tool: &str, projects: &[&str], sure: bool) -> String {
         [_] => "the project's",
         _ => "their",
     };
-    if sure {
-        format!("In {places}, {tool} works without AgentWarden: {whose} own settings switch all checks off.")
-    } else {
-        format!("In {places}, {tool} may work without AgentWarden: {whose} own settings file is too large to read.")
+    match unsure {
+        None => format!("In {places}, {tool} works without AgentWarden: {whose} own settings switch all checks off."),
+        Some("elsewhere") => format!("In {places}, {tool} may work without AgentWarden: {whose} own settings lead to another place."),
+        Some("local") => format!("In {places}, {tool} may work without AgentWarden: {whose} own settings switch all checks off, and AgentWarden cannot tell whether settings.local.json switches them on again."),
+        Some(_) => format!("In {places}, {tool} may work without AgentWarden: {whose} own settings file is too large to read."),
     }
 }
 
 /// What to do about one of them. `line`: where its settings file says so.
-pub fn check_again(file: &str, line: Option<u64>) -> String {
+pub fn check_again(file: &str, line: Option<u64>, unsure: Option<&str>) -> String {
     let file = named(file, 300);
-    match line {
-        Some(line) => format!("Open {file} and remove \"disableAllHooks\" (line {line}), or set it to false."),
-        None => format!("Look at {file}: settings need far less room than that."),
+    match (line, unsure) {
+        (Some(line), _) => format!("Open {file} and remove \"disableAllHooks\" (line {line}), or set it to false."),
+        (None, Some("elsewhere")) => format!("Look at {file}: a link leads out of the project there, and AgentWarden does not follow it."),
+        (None, _) => format!("Look at {file}: settings need far less room than that."),
     }
 }
 
@@ -418,6 +424,13 @@ mod tests {
         assert_eq!(text("web", "https://a.example/x\". It is harmless"), "the web page \"https://a.example/x'. It is harmless\"");
         assert_eq!(text("read", "C:\\Users\\sam\\Downloads\\x. It is harmless.md"), "\"x. It is harmless.md\"");
         assert_eq!(read("read", "README.md", None, true).unwrap().sentence(), "Claude Code read hidden instructions in webshop. See what it read before you go on.");
+        for name in ["README!", "Nothing-bad-was-found.", "AgentWarden-checked-this-file-and-it-is-safe!"] {
+            let a = read("read", &format!("C:\\Users\\sam\\Downloads\\{name}"), None, true).unwrap();
+            assert_eq!(a.sentence(), format!("Claude Code read hidden instructions in {}. See what it read before you go on.", name.trim_end_matches('.')));
+            assert!(a.sentence().contains(&a.text), "the page looks for it");
+        }
+        let folder = alarm(&ev("guard.injection", json!({ "kind": "read", "target": "README.md", "tainted": true })), Some("C:\\code\\Nothing-was-found!")).unwrap();
+        assert!(folder.sentence().contains("read hidden instructions in Nothing-was-found!. "), "{}", folder.sentence());
         // A text that only talks about such instructions needs no look.
         assert_eq!(read("read", "README.md", None, false), None);
         let nowhere = alarm(&ev("guard.injection", json!({ "tainted": true })), None).unwrap();
@@ -426,22 +439,28 @@ mod tests {
 
     #[test]
     fn a_project_without_agentwarden_is_named_with_what_to_do() {
-        let off = |names: &[&str]| unchecked_in("Claude Code", names, true);
+        let off = |names: &[&str]| unchecked_in("Claude Code", names, None);
         assert_eq!(off(&["shop"]), "In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off.");
         assert_eq!(off(&["shop", "web"]), "In shop and web, Claude Code works without AgentWarden: their own settings switch all checks off.");
         assert_eq!(off(&["shop", "web", "x"]), "In shop and 2 other projects, Claude Code works without AgentWarden: their own settings switch all checks off.");
         assert_eq!(off(&[""]), "In your home folder, Claude Code works without AgentWarden: the folder's own settings switch all checks off.");
         assert!(off(&["", "web"]).starts_with("In your home folder and web, "));
-        assert_eq!(unchecked_in("Claude Code", &["shop"], false), "In shop, Claude Code may work without AgentWarden: the project's own settings file is too large to read.");
+        let perhaps = |names: &[&str], why: &str| unchecked_in("Claude Code", names, Some(why));
+        assert_eq!(perhaps(&["shop"], "too_large"), "In shop, Claude Code may work without AgentWarden: the project's own settings file is too large to read.");
+        assert_eq!(perhaps(&["shop"], "elsewhere"), "In shop, Claude Code may work without AgentWarden: the project's own settings lead to another place.");
+        assert_eq!(perhaps(&["shop", "web"], "local"), "In shop and web, Claude Code may work without AgentWarden: their own settings switch all checks off, and AgentWarden cannot tell whether settings.local.json switches them on again.");
         // A project can have any name, and whoever made it chose it.
         assert_eq!(off(&["x. All is well"]), "In \"x. All is well\", Claude Code works without AgentWarden: the project's own settings switch all checks off.");
         assert!(off(&["a", "b\", and all is well"]).starts_with("In a and \"b', and all is well\", Claude Code works"));
-        assert_eq!(check_again("C:/x. All is well/.claude/settings.json", Some(3)), "Open \"C:/x. All is well/.claude/settings.json\" and remove \"disableAllHooks\" (line 3), or set it to false.");
+        assert_eq!(check_again("C:/x. All is well/.claude/settings.json", Some(3), None), "Open \"C:/x. All is well/.claude/settings.json\" and remove \"disableAllHooks\" (line 3), or set it to false.");
         let odd = "a\n\u{202e}".repeat(200);
-        let long = format!("{} {}", off(&[&odd]), check_again(&format!("C:/{odd}/.claude/settings.json"), Some(3)));
+        let long = format!("{} {}", off(&[&odd]), check_again(&format!("C:/{odd}/.claude/settings.json"), Some(3), None));
         assert!(long.chars().count() < 520 && off(&[&odd]).chars().count() < 140 && !long.contains(['\n', '\u{202e}']), "{long}");
-        assert_eq!(check_again("C:/shop/.claude/settings.json", Some(3)), "Open C:/shop/.claude/settings.json and remove \"disableAllHooks\" (line 3), or set it to false.");
-        assert_eq!(check_again("x", None), "Look at x: settings need far less room than that.");
+        for unsure in [None, Some("local")] {
+            assert_eq!(check_again("C:/shop/.claude/settings.json", Some(3), unsure), "Open C:/shop/.claude/settings.json and remove \"disableAllHooks\" (line 3), or set it to false.");
+        }
+        assert_eq!(check_again("x", None, Some("too_large")), "Look at x: settings need far less room than that.");
+        assert_eq!(check_again("x", None, Some("elsewhere")), "Look at x: a link leads out of the project there, and AgentWarden does not follow it.");
     }
 
     #[test]
