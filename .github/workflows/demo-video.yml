@@ -1,0 +1,76 @@
+# Records the scenes of the demo video on a throwaway Windows 11 (demo/make-video.mjs --record).
+# They really delete files, and one uses the command that once deleted a drive (docs/WHY.md): that belongs
+# on a machine that is thrown away afterwards, never on somebody's PC.
+name: Recordings for the video
+
+on:
+  push:
+    branches: [new-video]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: demo-video
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  record:
+    name: ${{ matrix.part }}
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [guard, sandbox, web]
+    env:
+      CLAUDE_CODE_VERSION: 2.1.337
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # The programs of the 0.3.0 download, from the run that made it.
+      - uses: actions/download-artifact@v8
+        if: matrix.part != 'web'
+        with:
+          name: windows-x64
+          run-id: 51571966170
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/download
+
+      - name: Unpack the programs
+        if: matrix.part != 'web'
+        run: |
+          cd "$RUNNER_TEMP/download" && ls -la && sha256sum -c ./*.sha256 && unzip -q ./*.zip -d ../unpacked
+          exe=$(find "$RUNNER_TEMP/unpacked" -name wardend.exe | head -1); echo "BIN=$(cygpath -wa "$(dirname "$exe")")" >> "$GITHUB_ENV"; ls "$(dirname "$exe")"
+
+      - name: Claude Code (the real program; its AI is tests/mock-anthropic.mjs)
+        if: matrix.part == 'guard'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          mkdir -p ~/.local/bin && cp "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe" ~/.local/bin/
+
+      - name: Record
+        run: node demo/make-video.mjs --record --only ${{ matrix.part }} --takes 'C:\AWDemo' ${BIN:+--bin "$BIN"}
+
+      - name: Keep what is needed
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/take/${{ matrix.part }}"; cd /c/AWDemo/${{ matrix.part }}
+          for f in capture capture.json frames daemon.log error.png error.txt runs; do if [ -e "$f" ]; then cp -r "$f" "$RUNNER_TEMP/take/${{ matrix.part }}/"; fi; done
+          rm -rf "$RUNNER_TEMP/take/${{ matrix.part }}/capture/edge-profile"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: take-${{ matrix.part }}
+          path: ${{ runner.temp }}/take
+          retention-days: 5

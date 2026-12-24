@@ -124,3 +124,24 @@ export function leakProbe(user) {
   return null;
 })()`;
 }
+
+// A drawn mouse pointer: the clicks themselves are real mouse events at that spot.
+export const POINTER = `(() => {
+  const make = () => {
+    if (window.__ptr || !document.body) return;
+    const p = document.createElement('div');
+    p.setAttribute('popover', 'manual');
+    p.style.cssText = 'position:fixed;inset:auto;left:0;top:0;margin:0;padding:0;border:0;background:transparent;overflow:visible;pointer-events:none;width:34px;height:34px;transform:translate(640px,520px);transition:transform 0ms;z-index:2147483647';
+    p.innerHTML = '<svg width="30" height="34" viewBox="0 0 30 34"><path d="M3 2 L3 27 L9.5 21 L14 31 L18.5 29 L14 19.5 L23 19.5 Z" fill="#fff" stroke="#111" stroke-width="2" stroke-linejoin="round"/></svg>';
+    const ring = document.createElement('div');
+    ring.style.cssText = 'position:absolute;left:-17px;top:-17px;width:34px;height:34px;border-radius:50%;border:3px solid #f5c542;opacity:0;transform:scale(.4)';
+    p.prepend(ring);
+    document.body.append(p);
+    p.showPopover();
+    window.__ptr = { p, ring, x: 640, y: 520 };
+  };
+  window.__front = () => { make(); const q = window.__ptr; if (!q) return; try { q.p.hidePopover(); q.p.showPopover(); } catch (_) {} };
+  window.__move = (x, y, ms) => { window.__front(); const q = window.__ptr; q.p.style.transition = 'transform ' + ms + 'ms cubic-bezier(.3,.7,.3,1)'; q.p.style.transform = 'translate(' + x + 'px,' + y + 'px)'; q.x = x; q.y = y; };
+  window.__ring = () => { const r = window.__ptr.ring; r.animate([{ opacity: .95, transform: 'scale(.4)' }, { opacity: 0, transform: 'scale(1.6)' }], { duration: 550, easing: 'ease-out' }); };
+  document.addEventListener('DOMContentLoaded', make);
+})();`;

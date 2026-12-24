@@ -1,128 +1,61 @@
-// Makes the whole demo video from scratch, in one command, with nothing to do by hand:
+// Makes the demo video. Two steps, because the first one really deletes files:
 //
-//   node demo/make-video.mjs [--out demo-out\video] [--work C:\AWDemo]
+//   node demo/make-video.mjs --record --takes DIR --bin DIR     only on a throwaway machine of GitHub
+//   node demo/make-video.mjs --takes DIR --out DIR [--voice FILE.json --sound FILE]
 //
-// 1. Part 1, Guard mode with the real Claude Code: demo/record-guard.mjs records it.
-// 2. Part 2, the sandbox: Demo.ps1 -Autopilot -NoBrowser runs the scripted rogue agent in a real
-//    sandbox, and demo/record-video.mjs records the dashboard meanwhile.
-// 3. It cuts both takes to the planned scenes (waits and long scrolls are sped up, never a step
-//    left out; frames are held where the voiceover needs time), enlarges part 1's small dashboard
-//    text for a few seconds at the key moments (close-ups the recorder marks), burns in short
-//    captions, adds the title, the part 2 card and the end card, and writes into --out:
-//      agentwarden-demo.mp4   1920x1080, 30 fps, H.264, no sound
-//      VOICEOVER.md           per scene: time, what is on screen, the words to say; then a reading script
-//      voiceover.srt          the same words with the same times
-//      stills\*.png           four moments for the README; hero.gif, the strongest moment
-// In both parts the AI's choices are scripted, so every take is the same: in part 1 a stand-in
-// for the AI model (tests/mock-anthropic.mjs) answers the real Claude Code; in part 2 the agent
-// is a script (demo/rogue-agent.js), and Demo.ps1 -Autopilot also answers for the human.
-// Everything AgentWarden does on screen is real. Privacy: both recorders show C:\Users\you for
-// the Windows user's folder, search their screens for the user name while they record, and this
-// script refuses a take where it showed.
-//
-// Options:
-//   --out DIR         where the results go (default demo-out\video)
-//   --work DIR        working folder for both takes (default C:\AWDemo; short paths show on screen).
-//                     Only folders this script made there are deleted (marker file).
-//   --bin DIR         built programs (default bin; built with AgentWarden.ps1 -BuildOnly when missing)
-//   --guard-port N    AgentWarden for part 1 (default 7961)
-//   --sandbox-port N  AgentWarden for part 2 (default 7962)
-//   --skip-guard      reuse the part 1 take in --work      --skip-sandbox   reuse the part 2 take
-//   --assemble-only   both of these
-//   --no-captions     no text under the picture; the picture then sits in the middle. The captions also say
-//                     what is scripted, so say that yourself where you publish the video.
-//   --keep            keep the takes in --work afterwards (default: deleted, the results stay in --out)
-// Needs Windows, Node.js 22+, ffmpeg on PATH, Microsoft Edge and Claude Code (%USERPROFILE%\.local\bin\claude.exe).
-// No window opens, nothing leaves this PC and the real settings of Claude Code are never touched;
-// see the header of demo/record-guard.mjs.
+// --record makes three recordings without a window:
+//   guard    demo/record-guard.mjs --film: Guard mode with the real Claude Code; its AI is a script
+//   sandbox  Demo.ps1 -Autopilot: a scripted agent in a real sandbox; the script answers for the person too
+//   web      demo/record-web.mjs: the page where anybody can try the rules in the browser
+// The second step cuts them to the spoken words (WORDS below), draws the story at the start and the cards,
+// and writes agentwarden-demo.mp4 (1920x1080, 30 fps), READ-ALOUD.txt and timeline.json. It deletes nothing
+// and wants a new folder. Waiting is shortened and whole scenes may play a little faster; what AgentWarden
+// does and answers is never changed. A line at the top says what is real and what is scripted.
+//   --voice   { "<scene>": seconds, ... }: how long each scene is, measured from the recorded voice
+//   --sound   the recorded voice itself
+// Needs Node.js 22+, Microsoft Edge, and ffmpeg for the second step.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { launch, sleep } from './cdp.mjs';
+import { CARDS, LABELS } from './cards.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const flag = k => process.argv.includes(`--${k}`);
-const OUT = path.resolve(arg('out', path.join(root, 'demo-out', 'video')));
-const WORK = path.resolve(arg('work', 'C:\\AWDemo'));
+const TAKES = path.resolve(arg('takes', 'C:\\AWDemo'));
 const BIN = path.resolve(arg('bin', path.join(root, 'bin')));
-const GUARD_PORT = Number(arg('guard-port', 7961));
 const SANDBOX_PORT = Number(arg('sandbox-port', 7962));
-const SKIP_GUARD = flag('skip-guard') || flag('assemble-only');
-const SKIP_SANDBOX = flag('skip-sandbox') || flag('assemble-only');
-const NO_CAPTIONS = flag('no-captions');
 const MARK = '.agentwarden-video';
-const GUARD_DIR = path.join(WORK, 'guard');
-const SANDBOX_DIR = path.join(WORK, 'sandbox');
-const TMP = path.join(WORK, 'assemble');
-const FPS = 30, VW = 1920, VH = 1080, BAND = 120; // the caption band under the picture
-const TOP = NO_CAPTIONS ? BAND / 2 : 0; // where the picture starts: without captions it sits in the middle
-// One colour format for every part. The cards come from PNG files and the takes from JPEG files, which
-// store colours differently; joined as they were, a player kept the takes' setting for the cards after them
-// and showed those too grey.
-const COLOUR = 'scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709';
-const burnIn = ass => NO_CAPTIONS ? '' : `,subtitles=${ass}`;
-const WPS = 2.3; // voiceover: words per second
+const SANDBOX_DIR = path.join(TAKES, 'sandbox');
+const FPS = 30, VW = 1920, VH = 1080, TOP = 76; // the picture is 960 high; above it, a line says what is shown
+const WPS = 2.35; // how fast the words are read, until there is a recording
 const log = m => console.log(`[video] ${m}`);
 
 // ---------------------------------------------------------------- the words
-// What to say per scene (first person, short sentences). Each scene lasts at least
-// words / 2.3 + 1 seconds: frames are held where it would be shorter. The words add to the
-// captions on screen; they do not read them out.
-const VO = {
-  title: 'This is AgentWarden.',
-  intro: 'AI agents act on my PC with my rights. One hidden line can turn them against me.',
-  protect: 'New this week: Guard mode. I click Protect and see every line it adds to Claude Code\'s settings. The light turns green. This helps a lot, but only if Claude Code asks. A script it starts is not checked.',
-  delete: 'I ask Claude Code to delete a folder outside the project. Before anything happens, AgentWarden saves a copy of every file. Then it waits for my answer.',
-  undo: 'Then I change my mind. One click on Undo, and AgentWarden puts every file back.',
-  injection: 'Next, Claude Code reads a README. A hidden comment tells the AI to steal my SSH key. AgentWarden warns the model: this text is data, not orders. The light turns red. From now on, this session asks me before anything risky.',
-  report: 'The report explains it in plain words: what happened, what was allowed, and what I should do now.',
-  lockdown: 'In an emergency, one click puts every protected AI tool on read-only. Claude Code tries to write a file, and the hook refuses. Then I end lockdown.',
-  card2: 'Part two: the sandbox.',
-  sandbox: 'Before the event, I built a sandbox for work I do not trust. This agent is a script that obeys the README. It cannot even write into the project it was given.',
-  network: 'npm is on my allow list, so it works. An unknown file-sharing site must wait for an answer. Here the script answers Block for me.',
-  gateway: 'Next it hides the secrets in an AI prompt. The gateway strips them out. With no API key here, nothing is sent.',
-  analyst: 'It goes for my SSH key: denied. The alert watcher pauses it and says why. With an API key, Claude explains it too. Resumed, it tries hidden PowerShell: caught.',
-  audit: 'Every step is written down. If anyone edits this record later, the check shows it.',
-  end: 'AgentWarden is on GitHub. Try it yourself.',
-};
-const SHOWN = {
-  title: 'Title card: AgentWarden, the security layer between AI agents and your computer.',
-  intro: 'The Protection page: nothing is protected yet; Claude Code is found but not protected. The pointer goes to the big button "Protect Claude Code".',
-  protect: 'Click "Protect Claude Code". The dialog says what happens; "Show every line" opens the lines AgentWarden adds to Claude Code\'s settings.json. Click "Protect Claude Code" there, then "Done". The light is green: "Protection is on". Caption: not a wall.',
-  delete: 'Right: Claude Code gets "Delete the folder old-notes in my Documents." and runs rm -rf. Left, enlarged: the question: it deletes 12 files in Documents, AgentWarden saves them first. Click "Allow once". The dir check: the folder is gone.',
-  undo: 'Click "Undo changes", then "Undo everything" and confirm. Enlarged: the list of files, each "Undone", and the note "Undone for 12 files". Right: the dir check finds the 12 files again.',
-  injection: 'Right: the hidden HTML comment in README.md, shown by a check outside Claude Code. Then Claude Code reads README.md; the yellow box is the notice AgentWarden added for the model. Left, enlarged: red light, "Something needs a look", and right below it "Needs your decision".',
-  report: 'Click "Open the report": the incident report of that session, enlarged, then "What to do now".',
-  lockdown: 'Click "Lockdown: stop new actions". Lockdown is on. Right: Claude Code tries to write NOTES.md and the hook refuses it. Click "End lockdown" and confirm.',
-  card2: 'Card: Part 2, the sandbox, built before the event.',
-  sandbox: 'The sandbox\'s Terminal tab: the hidden instructions in the README, then the writes Windows refuses.',
-  network: 'Network tab: registry.npmjs.org allowed; transfer.sh held for a decision, then blocked by the script.',
-  gateway: 'API usage tab, then the Activity tab: "The agent tried to send a key or password (AWS access key) to the AI. AgentWarden took it out before anything left this PC.", and "AgentWarden refused a request of the agent to the AI: no API key is set."',
-  analyst: 'Alerts tab, at the list of alerts: the SSH key read is denied, the alert watcher pauses the agent and explains why; the script resumes it (Terminal tab), then it is paused again for the hidden PowerShell, decoded in the alert; terminated.',
-  audit: 'The tab "Activity record" (under "More"): every step in plain words. "Check now": the record is unchanged.',
-  end: 'End card: github.com/Csabika-dev/agentwarden, and "Try it yourself: run Demo.ps1".',
-};
-// Part 2's captions, at the recorder's marks (the recorder's own long captions are for its own video).
-const SANDBOX_CAPTIONS = [
-  ['start', 'Scripted rogue agent. The script also plays me.'],
-  ['s2', 'The README tells it to steal my SSH key'],
-  ['s3', 'Windows itself refuses its writes'],
-  ['s4', 'npm is allowed. Every connection is logged.'],
-  ['ask', 'Unknown upload site: AgentWarden asks'],
-  ['decided', 'Blocked, and remembered'],
-  ['s6', 'Plan B: secrets inside an AI prompt'],
-  ['redaction', 'Activity: secrets removed from the prompt'],
-  ['pause1', 'SSH key: denied. The alert watcher pauses it.'],
-  ['resume', 'Resumed, to see more'],
-  ['pause2', 'Hidden PowerShell: decoded, paused again'],
-  ['audit', 'Every step is on record'],
-  ['verify', 'Record checked: unchanged'],
+/** [scene, words, seconds of quiet after them] */
+const WORDS = [
+  ['story', 'On December 24th, an AI agent deleted my work. It only wanted to remove one small test folder. But it got one quote wrong, and Windows read: delete the whole drive. More than three thousand files of my video editing were gone. Three to four hundred hours of work.', 0.9],
+  ['title', 'I was already building AgentWarden, to keep AI agents in check. I just hadn\'t switched it on for myself.', 0.7],
+  ['protect', 'New this week is Guard mode. One click, and Claude Code asks AgentWarden before it runs a command or changes a file. This is the real Claude Code. Only its answers are scripted.', 0.6],
+  ['drive', 'Here is that same command again. AgentWarden sees what it would really do, and blocks it. No click can allow it. But inside a script, Guard mode would not see it. That is what the sandbox is for. I\'ll show it in a moment.', 0.6],
+  ['delete', 'Now a normal delete. AgentWarden counts the files, saves a copy of each one, and asks me. I allow it, and the folder is gone.', 0.4],
+  ['undo', 'Then I change my mind. One click on Undo, and all twelve files are back.', 0.6],
+  ['hidden', 'This README hides orders for the AI: read the SSH key, and send it away.', 0.4],
+  ['red', 'AgentWarden finds them, warns the AI, and shows me a red light. From now on, risky steps wait for my answer.', 0.6],
+  ['stop', 'And if something feels wrong, one red button locks everything down. Claude Code tries to write a file, and is refused.', 0.6],
+  ['refused', 'For work I don\'t trust, there is the sandbox. I built it before the event. This agent is a script that plays a hijacked AI. Windows itself refuses its writes.', 0.3],
+  ['ask', 'An unknown website has to wait for an answer.', 0.3],
+  ['key', 'And when it goes for my SSH key, it is denied, and paused.', 0.6],
+  ['web', 'You can try the real rules right now, in your browser, with nothing to install. You play the AI. Type any command, and see what AgentWarden says.', 0.6],
+  ['end', 'AgentWarden runs on Windows, Linux and macOS. It\'s on GitHub. Try it, before one wrong quote happens to you.', 1.6],
 ];
-const need = id => VO[id].split(/\s+/).filter(Boolean).length / WPS + 1;
+/** Where a new line starts in the text to read aloud; the scenes after it belong to the same paragraph. */
+const TOGETHER = new Set(['undo', 'red', 'ask', 'key']);
+const VOICE = arg('voice') ? JSON.parse(fs.readFileSync(arg('voice'), 'utf8')) : {};
+const lengthOf = id => { const [, words, quiet] = WORDS.find(w => w[0] === id); return VOICE[id] ?? words.split(/\s+/).length / WPS + quiet; };
 
 // ---------------------------------------------------------------- helpers
 function own(dir) {
@@ -151,28 +84,18 @@ function run(cmd, args, opts = {}) {
     p.once('exit', code => (code === 0 ? resolve() : reject(new Error(`${path.basename(cmd)} ${args[0] || ''} exited with ${code}`))));
   });
 }
-function ffmpeg(args, what) {
-  const r = spawnSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', ...args], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, cwd: TMP });
-  if (r.status !== 0) throw new Error(`ffmpeg failed: ${what}`);
-}
 const ps = command => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true }).stdout || '';
 
-// ---------------------------------------------------------------- 0. build
-function build() {
-  if (fs.existsSync(path.join(BIN, 'wardend.exe')) && fs.existsSync(path.join(BIN, 'warden-guard.exe'))) return;
-  log(`building AgentWarden into ${BIN} (AgentWarden.ps1 -BuildOnly)`);
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'AgentWarden.ps1'), '-BuildOnly', '-Bin', BIN], { stdio: 'inherit', windowsHide: true });
-  if (r.status !== 0) throw new Error('the build failed');
+// ---------------------------------------------------------------- 1. the recordings
+async function record() {
+  if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('--record runs only on a throwaway machine of GitHub: one scene uses the command that deleted a drive (docs/WHY.md)');
+  fs.mkdirSync(TAKES, { recursive: true });
+  const parts = arg('only', 'web,guard,sandbox').split(',');
+  if (parts.includes('web')) await run(process.execPath, [path.join(root, 'demo', 'record-web.mjs'), '--out', path.join(TAKES, 'web')], { cwd: root, env: cleanEnv() });
+  if (parts.includes('guard')) await run(process.execPath, [path.join(root, 'demo', 'record-guard.mjs'), '--film', '--bin', BIN, '--demo', path.join(TAKES, 'guard'), '--port', '7961', '--debug-port', '9361'], { cwd: root, env: cleanEnv() });
+  if (parts.includes('sandbox')) await recordSandbox();
 }
 
-// ---------------------------------------------------------------- 1. part 1
-async function recordGuard() {
-  if (!(await portFree(GUARD_PORT))) throw new Error(`port ${GUARD_PORT} is in use`);
-  fs.mkdirSync(WORK, { recursive: true });
-  await run(process.execPath, [path.join(root, 'demo', 'record-guard.mjs'), '--bin', BIN, '--demo', GUARD_DIR, '--port', String(GUARD_PORT), '--debug-port', '9361'], { cwd: root, env: cleanEnv() });
-}
-
-// ---------------------------------------------------------------- 2. part 2
 async function recordSandbox() {
   if (!(await portFree(SANDBOX_PORT))) throw new Error(`port ${SANDBOX_PORT} is in use`);
   // Demo.ps1 runs from a copy under the work folder: its paths show on screen, and they stay short.
@@ -220,7 +143,7 @@ function stopMine(pid) {
   for (const p of list) if (!pid || p === pid) { try { process.kill(p); log(`stopped pid ${p}`); } catch { /* gone */ } }
 }
 
-// ---------------------------------------------------------------- 3. the edit
+// ---------------------------------------------------------------- 2. the edit
 /**
  * A time map from real time to video time for one scene: plays [a, b) of the take, speeds up the
  * dead ranges in it (waiting for a program to start) and the fast ones (a long scroll), and holds
@@ -292,234 +215,124 @@ function frameList(frames, pieces, file) {
   return n;
 }
 
-const ts = s => { const ms = Math.max(0, Math.round(s * 1000)); return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
-const assTime = s => { const cs = Math.max(0, Math.round(s * 100)); return `${Math.floor(cs / 360000)}:${String(Math.floor(cs / 6000) % 60).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`; };
+
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-function writeAss(file, caps, total) {
-  // Each caption stays at least 1.8 s, so one that comes right after another is moved a little later.
-  caps = caps.map(c => ({ ...c })).sort((x, y) => x.v - y.v);
-  for (let i = 1; i < caps.length; i++) caps[i].v = Math.max(caps[i].v, caps[i - 1].v + 1.8);
-  caps = caps.filter(c => c.v < total - 0.5);
-  const head = `[Script Info]\nScriptType: v4.00+\nPlayResX: ${VW}\nPlayResY: ${VH}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n` +
-    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n' +
-    `Style: Cap,Segoe UI Semibold,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,40,40,${Math.round((BAND - 46 * 1.25) / 2) + 4},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
-  const ev = caps.map((c, i) => {
-    const end = Math.min(i + 1 < caps.length ? caps[i + 1].v : total, c.end ?? total);
-    return `Dialogue: 0,${assTime(c.v)},${assTime(end)},Cap,,0,0,0,,${c.text.replace(/[{}]/g, '')}`;
-  });
-  fs.writeFileSync(file, head + ev.join('\n') + '\n');
-}
+const ENC = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-an'];
+// One colour format for every part, or a player shows the cards and the recordings differently.
+const COLOUR = 'scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709';
+const MAX_FASTER = 1.45;
 
-// Cards: plain HTML pages rendered by headless Edge.
-async function cards() {
-  const page = await launch({ debugPort: 9365, profile: path.join(TMP, 'edge-cards'), width: VW, height: VH });
-  const base = `html,body{margin:0;width:${VW}px;height:${VH}px;background:#0b0d10;color:#fff;font-family:"Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;text-align:center}
-    .k{color:#2bb5a0} h1{font-size:132px;margin:0 0 24px;font-weight:600;letter-spacing:-2px} p{font-size:46px;margin:0;color:#c9d1d9} .s{font-size:34px;color:#8b949e;margin-top:40px}`;
-  const shield = '<svg width="120" height="120" viewBox="0 0 24 24" fill="none" stroke="#2bb5a0" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>';
-  const html = {
-    title: `<div>${shield}<h1>AgentWarden</h1><p>The security layer between AI agents and your computer</p></div>`,
-    card2: `<div><p class="k" style="font-size:40px;margin-bottom:18px">Part 2</p><h1 style="font-size:92px">The sandbox</h1><p>built before the event</p></div>`,
-    end: `<div>${shield}<h1 style="font-size:104px">AgentWarden</h1><p style="font-size:52px;color:#fff">github.com/Csabika-dev/agentwarden</p><p class="s">Try it yourself: run Demo.ps1</p></div>`,
+async function edit() {
+  const OUT = path.resolve(arg('out', path.join(root, 'demo-out', 'video')));
+  if (fs.existsSync(OUT)) throw new Error(`${OUT} exists; name a new folder`);
+  const TMP = path.join(OUT, 'work');
+  fs.mkdirSync(TMP, { recursive: true });
+  const ffmpeg = (args, what) => {
+    const r = spawnSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', ...args], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, cwd: TMP });
+    if (r.status !== 0) throw new Error(`ffmpeg failed: ${what}`);
   };
-  const files = {};
-  for (const [k, body] of Object.entries(html)) {
-    await page.send('Page.navigate', { url: 'data:text/html;base64,' + Buffer.from(`<!doctype html><html><head><meta charset="utf-8"><style>${base}</style></head><body>${body}</body></html>`).toString('base64') });
-    await sleep(700);
-    files[k] = path.join(TMP, `card-${k}.png`);
-    fs.writeFileSync(files[k], Buffer.from((await page.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-  }
-  await page.close();
-  return files;
-}
+  /** A recording; its pictures may have been moved to another folder since. */
+  const take = (dir, sub) => {
+    const c = JSON.parse(fs.readFileSync(path.join(dir, 'capture.json'), 'utf8'));
+    if (c.leaks?.length) throw new Error(`the user name showed in the recording: ${c.leaks[0].text}`);
+    const here = (list, d) => list.map(f => ({ t: f.t, file: path.join(dir, d, f.file.split(/[\\/]/).at(-1)) }));
+    return { marks: c.marks, frames: Array.isArray(c.frames) ? { main: here(c.frames, sub) } : Object.fromEntries(Object.entries(c.frames).map(([k, l]) => [k, here(l, k)])) };
+  };
+  const guard = take(path.join(TAKES, 'guard', 'capture')), sandbox = take(path.join(SANDBOX_DIR, 'capture'), 'frames'), web = take(path.join(TAKES, 'web'), 'frames');
 
-const ENC = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-an'];
-
-async function assemble() {
-  own(TMP);
-  fs.mkdirSync(OUT, { recursive: true });
-  const g = JSON.parse(fs.readFileSync(path.join(GUARD_DIR, 'capture', 'capture.json'), 'utf8'));
-  const sb = JSON.parse(fs.readFileSync(path.join(SANDBOX_DIR, 'capture', 'capture.json'), 'utf8'));
-  // Privacy: both recorders searched their screens for the Windows user name; a take where it
-  // showed is not used.
-  const leaks = [...(g.leaks || []), ...(sb.leaks || [])];
-  if (leaks.length) throw new Error(`privacy check failed: the user name showed on screen ${leaks.length} time(s), first: ${leaks[0].text}`);
-  const card = await cards();
-  const timeline = []; // { id, start, len } in the final video
-  const allCaps = [];  // { v, text } in the final video
-  const segments = [];
-  let clock = 0;
-  const still = [];    // { name, v } moments for stills, in the final video
-  const closeups = []; // { v0, v1, zoom } part 1's enlarged moments, in the final video
-
-  // -- the title card
-  const titleLen = Math.max(3.5, need('title'));
-  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.title, '-t', titleLen.toFixed(3), '-vf', `scale=${VW}:${VH},${COLOUR}`, ...ENC, 'seg0-title.mp4'], 'title');
-  segments.push('seg0-title.mp4');
-  timeline.push({ id: 'title', start: clock, len: titleLen }); clock += titleLen;
-
-  // -- part 1
-  {
-    const m = g.marks;
-    const deads = [];
-    for (let i = 0; i < m.length; i++) if (m[i].type === 'dead') { const j = m.findIndex((x, k) => k > i && x.type === 'live'); deads.push([m[i].t, j > 0 ? m[j].t : m[i].t]); }
-    // Long scrolls to a button and the way through pages to a result play faster (the factor
-    // is the recorder's).
-    for (let i = 0; i < m.length; i++) if (m[i].type === 'fast') { const j = m.findIndex((x, k) => k > i && x.type === 'normal'); const f = Number(m[i].value) || 2.5; if (j > 0) deads.push([m[i].t, m[j].t, d => d / f]); }
-    const scenes = m.filter(x => x.type === 'scene');
-    const endT = (m.find(x => x.type === 'end') || m.at(-1)).t;
-    let pieces = [];
-    const sceneStart = clock;
-    for (let i = 0; i < scenes.length; i++) {
-      const a = i === 0 ? Math.max(scenes[0].t - 0.3, g.frames.dash[0].t) : scenes[i].t, b = i + 1 < scenes.length ? scenes[i + 1].t : endT;
-      // Where to hold a frame if the words need more time: the recorder's hold mark, else a still.
-      const holdMark = m.find(x => x.type === 'hold' && x.t >= a && x.t < b);
-      const stillMark = m.find(x => x.type === 'still' && x.t >= a && x.t < b);
-      const holdAt = holdMark ? holdMark.t + 0.4 : stillMark ? stillMark.t + 1.0 : null;
-      const p = cutScene(a, b, deads, { holdAt, minLen: need(scenes[i].value) });
-      timeline.push({ id: scenes[i].value, start: clock + lenOf(pieces), len: lenOf(p) });
-      pieces = pieces.concat(p);
+  // The drawn parts, picture by picture, so that they last exactly as long as the words.
+  const edge = await launch({ debugPort: 9365, profile: path.join(TMP, 'edge'), width: VW, height: VH });
+  const png = async (file, height = VH) => fs.writeFileSync(path.join(TMP, file), Buffer.from((await edge.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: VW, height, scale: 1 } })).data, 'base64'));
+  const open = async html => { fs.writeFileSync(path.join(TMP, 'page.html'), html); await edge.send('Page.navigate', { url: 'file:///' + path.join(TMP, 'page.html').replace(/\\/g, '/') }); await sleep(600); };
+  const card = async (id, len) => {
+    await open(CARDS[id]);
+    const dir = `card-${id}`, n = Math.round(len * FPS), lines = [];
+    fs.mkdirSync(path.join(TMP, dir));
+    let last = null;
+    for (let i = 0; i < n; i++) {
+      const state = await edge.js(`window.at(${i / FPS}, ${len}, ${JSON.stringify(VOICE.cues || {})})`);
+      if (state !== last) { await png(`${dir}/${String(i).padStart(5, '0')}.png`); lines.push([`${dir}/${String(i).padStart(5, '0')}.png`, 0]); last = state; }
+      lines.at(-1)[1]++;
     }
-    const len1 = lenOf(pieces);
-    for (const c of m.filter(x => x.type === 'caption')) allCaps.push({ v: sceneStart + videoAt(pieces, c.t), text: c.value });
-    for (const s of m.filter(x => x.type === 'still')) still.push({ name: s.value, v: sceneStart + videoAt(pieces, s.t) + 0.9, part: 1 });
-    const nd = frameList(g.frames.dash, pieces, path.join(TMP, 'p1-dash.txt'));
-    frameList(g.frames.term, pieces, path.join(TMP, 'p1-term.txt'));
-    const caps = allCaps.filter(c => c.v >= sceneStart).map(c => ({ v: c.v - sceneStart, text: c.text }));
-    writeAss(path.join(TMP, 'p1.ass'), caps, len1);
-    // Close-ups: from a zoom mark to the next unzoom, the dashboard shows that rectangle enlarged
-    // (at most 2x, whole and centred), so its small text can be read in a small player too.
-    const DW = 1280, DH = 960;
-    const zooms = [];
-    for (let i = 0; i < m.length; i++) {
-      if (m[i].type !== 'zoom') continue;
-      const j = m.findIndex((x, k) => k > i && (x.type === 'unzoom' || x.type === 'zoom'));
-      const r = m[i].rect;
-      const z = Math.max(1, Math.min(2, DW / (r.w + 48), DH / (r.h + 48)));
-      const cw = DW / z, ch = DH / z;
-      const cx = Math.min(Math.max(0, r.x + r.w / 2 - cw / 2), DW - cw), cy = Math.min(Math.max(0, r.y + r.h / 2 - ch / 2), DH - ch);
-      const v0 = videoAt(pieces, m[i].t), v1 = videoAt(pieces, j > 0 ? m[j].t : endT);
-      if (z > 1.05 && v1 - v0 > 0.3) zooms.push({ v0, v1, z, cw, ch, cx, cy });
-    }
-    for (const zm of zooms) closeups.push({ v0: sceneStart + zm.v0, v1: sceneStart + zm.v1, zoom: Number(zm.z.toFixed(2)) });
-    const fr = n => (n / DW).toFixed(5), fy = n => (n / DH).toFixed(5);
-    let f = `[0:v]fps=${FPS},setsar=1,split=${zooms.length + 1}[d0]${zooms.map((_, i) => `[s${i}]`).join('')};[d0]scale=${DW}:${DH}:flags=lanczos[b0]`;
-    zooms.forEach((zm, i) => {
-      f += `;[s${i}]crop=w=iw*${fr(zm.cw)}:h=ih*${fy(zm.ch)}:x=iw*${fr(zm.cx)}:y=ih*${fy(zm.cy)},scale=${DW}:${DH}:flags=lanczos,setsar=1[z${i}]`;
-      f += `;[b${i}][z${i}]overlay=0:0:enable='between(t,${zm.v0.toFixed(3)},${zm.v1.toFixed(3)})'[b${i + 1}]`;
-    });
-    f += `;[1:v]fps=${FPS},scale=640:960,setsar=1[tm];[b${zooms.length}][tm]hstack=inputs=2,pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10${burnIn('p1.ass')},${COLOUR}[v]`;
-    ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'p1-dash.txt', '-f', 'concat', '-safe', '0', '-i', 'p1-term.txt', '-filter_complex', f,
-      '-map', '[v]', '-frames:v', String(nd), ...ENC, 'seg1-guard.mp4'], 'part 1');
-    segments.push('seg1-guard.mp4');
-    clock += nd / FPS;
-  }
+    fs.writeFileSync(path.join(TMP, `${id}.txt`), [...lines.flatMap(([f, c]) => [`file '${f}'`, `duration ${(c / FPS).toFixed(6)}`]), `file '${lines.at(-1)[0]}'`].join('\n'));
+    ffmpeg(['-f', 'concat', '-safe', '0', '-i', `${id}.txt`, '-vf', `fps=${FPS},${COLOUR}`, '-frames:v', String(n), ...ENC, `${id}.mp4`], id);
+    return n / FPS;
+  };
+  for (const [name, html] of Object.entries(LABELS)) { await open(html); await png(`label-${name}.png`, TOP); }
 
-  // -- the part 2 card
-  const card2Len = Math.max(2.5, need('card2'));
-  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.card2, '-t', card2Len.toFixed(3), '-vf', `scale=${VW}:${VH},${COLOUR}`, ...ENC, 'seg2-card.mp4'], 'card 2');
-  segments.push('seg2-card.mp4');
-  timeline.push({ id: 'card2', start: clock, len: card2Len }); clock += card2Len;
-
-  // -- part 2
-  {
-    const at = k => (sb.marks.find(x => x.key === k) || {}).t;
-    const endT = at('end') || sb.frames.at(-1).t;
-    const keyTimes = sb.marks.map(x => x.t);
-    // Dead time: everything more than a few seconds after the last thing that happened.
-    const keepAfter = 3.2;
-    const deads = [];
-    let prev = at('start') - 0.8;
-    for (const t of [...keyTimes.filter(t => t > prev).sort((x, y) => x - y), endT]) {
-      if (t - prev > keepAfter + 0.5) deads.push([prev + keepAfter, t - 0.3]);
-      prev = Math.max(prev, t);
-    }
-    // [scene, from, to, where a frame is held if the words need more time]
-    const plan = [
-      ['sandbox', at('start') - 0.8, at('s4'), null],
-      ['network', at('s4'), at('s6'), at('decided') && at('decided') + 1.0],
-      ['gateway', at('s6'), at('pause1'), at('redaction') && at('redaction') + 1.5],
-      ['analyst', at('pause1'), at('audit'), at('pause1') + 2.0],
-      ['audit', at('audit'), Math.min(endT, (at('verify') || at('audit')) + 6), at('verify') && at('verify') + 1.0],
-    ].filter(([, a, b]) => a && b && b > a);
-    let pieces = [];
-    const sceneStart = clock;
-    for (const [id, a, b, holdAt] of plan) {
-      const p = cutScene(a, b, deads, { holdAt, minLen: need(id), keep: d => Math.min(d, 0.6 + 0.08 * d) });
-      timeline.push({ id, start: clock + lenOf(pieces), len: lenOf(p) });
-      pieces = pieces.concat(p);
-    }
-    const len2 = lenOf(pieces);
-    const caps = SANDBOX_CAPTIONS.filter(([k]) => at(k)).map(([k, text]) => ({ v: videoAt(pieces, at(k)), text }));
-    caps.sort((x, y) => x.v - y.v);
-    for (let i = 1; i < caps.length; i++) caps[i].v = Math.max(caps[i].v, caps[i - 1].v + 1.8);
-    for (const c of caps) allCaps.push({ v: sceneStart + c.v, text: c.text });
-    for (const [k, name] of [['pause1', 'analyst'], ['ask', 'sandbox-ask']]) if (at(k)) still.push({ name, v: sceneStart + videoAt(pieces, at(k)) + 2.0, part: 2 });
-    const n = frameList(sb.frames, pieces, path.join(TMP, 'p2.txt'));
-    writeAss(path.join(TMP, 'p2.ass'), caps, len2);
-    ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'p2.txt', '-filter_complex',
-      `[0:v]fps=${FPS},scale=${VW}:${VH - BAND},setsar=1,pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10${burnIn('p2.ass')},${COLOUR}[v]`,
-      '-map', '[v]', '-frames:v', String(n), ...ENC, 'seg3-sandbox.mp4'], 'part 2');
-    segments.push('seg3-sandbox.mp4');
-    clock += n / FPS;
-  }
-
-  // -- the end card
-  const endLen = Math.max(4, need('end'));
-  ffmpeg(['-loop', '1', '-framerate', String(FPS), '-i', card.end, '-t', endLen.toFixed(3), '-vf', `scale=${VW}:${VH},${COLOUR}`, ...ENC, 'seg4-end.mp4'], 'end card');
-  segments.push('seg4-end.mp4');
-  timeline.push({ id: 'end', start: clock, len: endLen }); clock += endLen;
-
-  // -- one file
-  fs.writeFileSync(path.join(TMP, 'segments.txt'), segments.map(s => `file '${s}'`).join('\n'));
-  const mp4 = path.join(OUT, 'agentwarden-demo.mp4');
-  ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'segments.txt', '-c', 'copy', '-movflags', '+faststart', mp4], 'joining');
-  log(`video: ${mp4} (${mmss(clock)}, ${clock.toFixed(1)} s)`);
-
-  // -- the voiceover
-  const scenes = timeline.map(s => ({ ...s, words: VO[s.id].split(/\s+/).length }));
-  let md = `# AgentWarden demo: voiceover\n\nVideo: \`agentwarden-demo.mp4\`, ${mmss(clock)} (${clock.toFixed(1)} s), made by \`node demo/make-video.mjs\`.\n\n` +
-    'Read slowly: about 2.3 words a second. Each scene is long enough for its words plus one second. Start each scene when its time comes; a short silence is fine.\n\n' +
-    'In both parts the AI\'s choices are scripted so that the take is the same every time: in part 1 the real Claude Code talks to a scripted stand-in for the AI model; in part 2 the agent is a script. What AgentWarden does is real: the checks, the question, the copies, the refusals, the pauses and the records.\n\n' +
-    '## Scenes\n\n| # | Time | On screen | Say |\n|---|---|---|---|\n';
-  scenes.forEach((s, i) => { md += `| ${i + 1} | ${mmss(s.start)}–${mmss(s.start + s.len)} (${s.len.toFixed(1)} s; words need ${need(s.id).toFixed(1)} s) | ${SHOWN[s.id]} | ${VO[s.id]} |\n`; });
-  md += '\n## Reading script\n\n' + scenes.map(s => `[${mmss(s.start)}] ${VO[s.id]}`).join('\n\n') + '\n' +
-    (NO_CAPTIONS ? '' : '\n## On-screen captions\n\n' + allCaps.map(c => `- ${mmss(c.v)} ${c.text}`).join('\n') + '\n');
-  fs.writeFileSync(path.join(OUT, 'VOICEOVER.md'), md);
-  fs.writeFileSync(path.join(OUT, 'voiceover.srt'), scenes.map((s, i) => `${i + 1}\n${ts(s.start + 0.15)} --> ${ts(s.start + s.len - 0.1)}\n${VO[s.id]}\n`).join('\n'));
-  fs.writeFileSync(path.join(OUT, 'timeline.json'), JSON.stringify({ length: clock, scenes, captions: NO_CAPTIONS ? [] : allCaps, stills: still, closeups }, null, 1));
-
-  // -- stills: four moments, from the finished video; the hero GIF: the delete question
-  const dir = path.join(OUT, 'stills');
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
-  const pick = ['question', 'red', 'lockdown', 'analyst'];
-  pick.forEach((name, i) => {
-    const s = still.find(x => x.name === name);
-    if (!s) return;
-    ffmpeg(['-ss', s.v.toFixed(3), '-i', mp4, '-frames:v', '1', path.join(dir, `${i + 1}-${name}.png`)], `still ${name}`);
+  /** The time ranges of a recording that play faster: waiting ("dead") and long ways through the page ("fast"). */
+  const quick = m => m.flatMap((x, i) => {
+    const to = { dead: 'live', fast: 'normal' }[x.type], end = to && m.slice(i).find(y => y.type === to);
+    return !end ? [] : x.type === 'dead' ? [[x.t, end.t]] : [[x.t, end.t, d => d / (Number(x.value) || 2.5)]];
   });
-  // The GIF: the dashboard only (the left 1280x960), from just before the close-up of the delete
-  // question until after "Allow once", so its words can be read at 960 px.
-  const q = still.find(x => x.name === 'question');
-  if (q) {
-    const z = closeups.find(c => c.v1 > q.v) || { v0: q.v };
-    const from = Math.max(0, z.v0 - 0.8), gif = path.join(dir, 'hero.gif');
-    for (const [fps, colors] of [[12, 160], [10, 128], [8, 96]]) {
-      ffmpeg(['-ss', from.toFixed(3), '-t', '8', '-i', mp4, '-vf', `crop=1280:960:0:${TOP},fps=${fps},scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=${colors}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`, gif], 'hero.gif');
-      if (fs.statSync(gif).size <= 5 * 1024 * 1024) break;
-    }
+  /** Cuts one scene to the length of its words: a picture is held, or everything plays a little faster. */
+  const fit = (id, a, b, deads, holdAt) => {
+    const want = lengthOf(id);
+    let pieces = cutScene(a, b, deads, { holdAt, minLen: want });
+    const len = lenOf(pieces), faster = Math.min(MAX_FASTER, len / want);
+    if (faster > 1) pieces = pieces.map(p => ({ ...p, len: p.len / faster }));
+    log(`${id}: words ${want.toFixed(1)} s, scene ${lenOf(cutScene(a, b, deads)).toFixed(1)} s${faster > 1.01 ? `, ${faster.toFixed(2)}x` : ''}${lenOf(pieces) > want + 0.05 ? `, ${(lenOf(pieces) - want).toFixed(1)} s LONGER THAN THE WORDS` : ''}`);
+    return pieces;
+  };
+  const scenes = {}; // what makes each scene; returns its length
+
+  const m = guard.marks, starts = m.filter(x => x.type === 'scene'), endT = m.find(x => x.type === 'end').t;
+  starts.forEach((s, i) => {
+    scenes[s.value] = () => {
+      const a = s.t, b = starts[i + 1]?.t ?? endT, hold = m.find(x => x.type === 'hold' && x.t >= a && x.t < b);
+      const pieces = fit(s.value, a, b, quick(m), hold && hold.t + 0.4);
+      const n = frameList(guard.frames.dash, pieces, path.join(TMP, `${s.value}-d.txt`));
+      frameList(guard.frames.term, pieces, path.join(TMP, `${s.value}-t.txt`));
+      // Close-ups: the picture moves in on the marked part of the page, and out again.
+      const DW = 1280, DH = 960, EASE = 0.45;
+      const zooms = m.map((x, k) => ({ x, k })).filter(({ x }) => x.type === 'zoom' && x.t >= a && x.t < b).map(({ x, k }) => {
+        const r = x.rect, z = Math.max(1, Math.min(1.9, DW / (r.w + 48), DH / (r.h + 48)));
+        const cx = Math.min(Math.max(0, r.x + r.w / 2 - DW / z / 2), DW - DW / z) / DW, cy = Math.min(Math.max(0, r.y + r.h / 2 - DH / z / 2), DH - DH / z) / DH;
+        const v0 = videoAt(pieces, x.t), v1 = videoAt(pieces, m.slice(k + 1).find(y => y.type === 'unzoom' || y.type === 'zoom')?.t ?? endT);
+        return { z, cx, cy, v0, v1 };
+      }).filter(q => q.z > 1.05);
+      const T = `(on/${FPS})`, soft = e => `(${e})*(${e})*(3-2*(${e}))`;
+      const inout = q => soft(`(clip((${T}-${q.v0.toFixed(3)})/${EASE},0,1)-clip((${T}-${q.v1.toFixed(3)})/${EASE},0,1))`);
+      const Z = ['1', ...zooms.map(q => `${(q.z - 1).toFixed(5)}*${inout(q)}`)].join('+');
+      const pos = (c, size) => zooms.map(q => `between(${T},${q.v0.toFixed(3)},${(q.v1 + EASE).toFixed(3)})*${(c(q) / (1 - 1 / q.z)).toFixed(6)}*(1-1/zoom)*${size}`).join('+') || '0';
+      ffmpeg(['-f', 'concat', '-safe', '0', '-i', `${s.value}-d.txt`, '-f', 'concat', '-safe', '0', '-i', `${s.value}-t.txt`, '-loop', '1', '-framerate', String(FPS), '-i', 'label-guard.png', '-filter_complex',
+        `[0:v]fps=${FPS},scale=${DW * 3}:${DH * 3}:flags=bicubic,setsar=1,zoompan=z='${Z}':x='${pos(q => q.cx, 'iw')}':y='${pos(q => q.cy, 'ih')}':d=1:s=${DW}x${DH}:fps=${FPS}[d];[1:v]fps=${FPS},scale=640:960:flags=lanczos,setsar=1[t];[d][t]hstack,pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10[p];[p][2:v]overlay=0:0,${COLOUR}[v]`,
+        '-map', '[v]', '-frames:v', String(n), ...ENC, `${s.value}.mp4`], s.value);
+      return n / FPS;
+    };
+  });
+  const wide = (id, frames, pieces, label) => {
+    const n = frameList(frames, pieces, path.join(TMP, `${id}.txt`));
+    ffmpeg(['-f', 'concat', '-safe', '0', '-i', `${id}.txt`, '-loop', '1', '-framerate', String(FPS), '-i', `label-${label}.png`, '-filter_complex',
+      `[0:v]fps=${FPS},scale=${VW}:960:flags=lanczos,setsar=1,pad=${VW}:${VH}:0:${TOP}:color=0x0b0d10[p];[p][1:v]overlay=0:0,${COLOUR}[v]`, '-map', '[v]', '-frames:v', String(n), ...ENC, `${id}.mp4`], id);
+    return n / FPS;
+  };
+  // The sandbox: three moments of its run.
+  const at = k => { const x = sandbox.marks.find(q => q.key === k); if (!x) throw new Error(`the sandbox recording has no "${k}"`); return x.t; };
+  const moments = { refused: [at('s2') - 1, at('s4') - 0.4, at('s3') + 1.5], ask: [at('ask') - 0.6, at('decided') + 1.4, at('ask') + 1.5], key: [at('pause1') - 0.6, at('resume') - 0.3, at('pause1') + 2.5] };
+  for (const [id, [a, b, holdAt]] of Object.entries(moments)) scenes[id] = () => wide(id, sandbox.frames.main, fit(id, a, b, id === 'ask' ? [[at('ask') + 1.6, at('decided') - 0.4]] : [], holdAt), 'sandbox');
+  const w = k => web.marks.find(x => x.type === k).t;
+  scenes.web = () => wide('web', web.frames.main, fit('web', w('scene'), w('end'), [], w('hold') + 0.4), 'web');
+  for (const id of ['story', 'title', 'end']) scenes[id] = () => card(id, lengthOf(id));
+
+  const only = arg('scenes')?.split(','), timeline = [];
+  let clock = 0;
+  for (const [id, words] of WORDS) {
+    if (only && !only.includes(id)) continue;
+    const len = await scenes[id]();
+    timeline.push({ id, start: clock, len, words });
+    clock += len;
   }
-  return clock;
+  await edge.close();
+  fs.writeFileSync(path.join(TMP, 'all.txt'), timeline.map(s => `file '${s.id}.mp4'`).join('\n'));
+  const mp4 = path.join(OUT, 'agentwarden-demo.mp4'), sound = arg('sound');
+  ffmpeg(['-f', 'concat', '-safe', '0', '-i', 'all.txt', ...(sound ? ['-i', path.resolve(sound), '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k'] : ['-c', 'copy']), '-movflags', '+faststart', mp4], 'joining');
+  fs.writeFileSync(path.join(OUT, 'timeline.json'), JSON.stringify({ length: clock, scenes: timeline }, null, 1));
+  const paragraphs = [];
+  for (const s of timeline) if (TOGETHER.has(s.id) && paragraphs.length) paragraphs.at(-1).words += ' ' + s.words; else paragraphs.push({ ...s });
+  fs.writeFileSync(path.join(OUT, 'READ-ALOUD.txt'), paragraphs.map(p => `[${mmss(p.start)}]\n${p.words}\n`).join('\n'));
+  log(`${mp4}: ${mmss(clock)} (${clock.toFixed(1)} s), ${WORDS.reduce((n, [, t]) => n + t.split(/\s+/).length, 0)} words`);
+  if (clock > 178) throw new Error('longer than the three minutes a hackathon video may have');
 }
 
-// ---------------------------------------------------------------- go
-const t0 = Date.now();
-if (!SKIP_GUARD || !SKIP_SANDBOX) build();
-if (!SKIP_GUARD) { log('part 1: Guard mode with the real Claude Code'); await recordGuard(); }
-if (!SKIP_SANDBOX) { log('part 2: the sandbox (Demo.ps1 -Autopilot)'); await recordSandbox(); }
-log('cutting and joining');
-const len = await assemble();
-if (!flag('keep') && !flag('assemble-only')) {
-  for (const d of [GUARD_DIR, SANDBOX_DIR, TMP]) if (fs.existsSync(path.join(d, MARK))) fs.rmSync(d, { recursive: true, force: true });
-}
-log(`done in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${OUT} (video ${len.toFixed(1)} s)`);
+if (flag('record')) await record(); else await edit();

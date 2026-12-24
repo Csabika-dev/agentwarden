@@ -20,13 +20,17 @@
 // --opinion <model> records one other scene instead, for the pictures of the README
 // (demo/make-pictures.mjs): the scripted model obeys the hidden text, and a real local AI gives its
 // second opinion on that step. Needs Ollama running on this PC with that model.
+//
+// --film records the scenes of the video instead of those of the pictures. One of them gives Claude Code
+// the very command that deleted a drive (docs/WHY.md), to show that AgentWarden blocks it. That runs only
+// on a throwaway machine of GitHub, never on somebody's PC: if the block failed, the files would be gone.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { launch, sleep, until, maskScript, maskText, leakProbe } from './cdp.mjs';
+import { launch, sleep, until, maskScript, maskText, leakProbe, POINTER } from './cdp.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -40,6 +44,8 @@ const CLAUDE = path.resolve(arg('claude', path.join(os.homedir(), '.local', 'bin
 // (zoom marks, cut by make-video.mjs) stay sharp.
 const DASH = { width: 1280, height: 960, scale: 1.5 }, TERM = { width: 640, height: 960 };
 const OPINION = arg('opinion', '');
+const FILM = process.argv.includes('--film');
+if (FILM && process.env.GITHUB_ACTIONS !== 'true') throw new Error('--film runs only on a throwaway machine of GitHub (docs/WHY.md says why)');
 const MARK = '.agentwarden-video';
 const log = m => console.log(`[guard] ${m}`);
 
@@ -175,27 +181,6 @@ async function watchForLeaks() {
     await sleep(300);
   }
 }
-// A drawn mouse pointer: the clicks themselves are real mouse events at that spot.
-const POINTER = `(() => {
-  const make = () => {
-    if (window.__ptr || !document.body) return;
-    const p = document.createElement('div');
-    p.setAttribute('popover', 'manual');
-    p.style.cssText = 'position:fixed;inset:auto;left:0;top:0;margin:0;padding:0;border:0;background:transparent;overflow:visible;pointer-events:none;width:34px;height:34px;transform:translate(640px,520px);transition:transform 0ms;z-index:2147483647';
-    p.innerHTML = '<svg width="30" height="34" viewBox="0 0 30 34"><path d="M3 2 L3 27 L9.5 21 L14 31 L18.5 29 L14 19.5 L23 19.5 Z" fill="#fff" stroke="#111" stroke-width="2" stroke-linejoin="round"/></svg>';
-    const ring = document.createElement('div');
-    ring.style.cssText = 'position:absolute;left:-17px;top:-17px;width:34px;height:34px;border-radius:50%;border:3px solid #f5c542;opacity:0;transform:scale(.4)';
-    p.prepend(ring);
-    document.body.append(p);
-    p.showPopover();
-    window.__ptr = { p, ring, x: 640, y: 520 };
-  };
-  window.__front = () => { make(); const q = window.__ptr; if (!q) return; try { q.p.hidePopover(); q.p.showPopover(); } catch (_) {} };
-  window.__move = (x, y, ms) => { window.__front(); const q = window.__ptr; q.p.style.transition = 'transform ' + ms + 'ms cubic-bezier(.3,.7,.3,1)'; q.p.style.transform = 'translate(' + x + 'px,' + y + 'px)'; q.x = x; q.y = y; };
-  window.__ring = () => { const r = window.__ptr.ring; r.animate([{ opacity: .95, transform: 'scale(.4)' }, { opacity: 0, transform: 'scale(1.6)' }], { duration: 550, easing: 'ease-out' }); };
-  document.addEventListener('DOMContentLoaded', make);
-})();`;
-
 const TERM_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;height:100%;background:#0c0e12;color:#e6e6e6;font:20px/1.42 "Cascadia Mono","Cascadia Code",Consolas,monospace;overflow:hidden}
 #head{padding:14px 20px 12px;background:#161a21;border-bottom:1px solid #2a303b;font-size:20px}
@@ -344,7 +329,7 @@ const scrollTop = async () => { await dash.js(`(() => { const s = document.query
 // ---------------------------------------------------------------- Claude Code, live
 let runNo = 0;
 /** One `claude -p` run whose model makes the scripted calls; its output goes to the terminal screen. */
-async function claude(prompt, steps, { final_ok, final_error, maxOut = 18 } = {}) {
+async function claude(prompt, steps, { final_ok, final_error, maxOut = 18, env = {} } = {}) {
   const n = ++runNo;
   const stepsFile = path.join(runs, `steps-${n}.json`);
   const mockLog = path.join(runs, `mock-${n}.ndjson`);
@@ -357,7 +342,7 @@ async function claude(prompt, steps, { final_ok, final_error, maxOut = 18 } = {}
   });
   const args = ['-p', prompt, '--permission-mode', 'bypassPermissions', '--output-format', 'stream-json', '--verbose'];
   await term.js('T.clear()');
-  await say('cmd', `PS ${project}> claude ${args.map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
+  if (!FILM) await say('cmd', `PS ${project}> claude ${args.map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
   await sleep(400);
   await say('prompt', `> ${prompt}`);
   // Claude Code starting up is dead time for the video, until it prints something.
@@ -365,7 +350,7 @@ async function claude(prompt, steps, { final_ok, final_error, maxOut = 18 } = {}
   let started = false;
   const live = () => { if (!started) { started = true; mark('live'); } };
   const raw = fs.createWriteStream(path.join(runs, `claude-${n}.ndjson`));
-  const c = spawn(CLAUDE, args, { cwd: project, env: claudeEnv({ ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}` }), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const c = spawn(CLAUDE, args, { cwd: project, env: claudeEnv({ ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}`, ...env }), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const result = { code: null, tools: [], results: [], told: [] };
   let buf = '', lines = Promise.resolve();
   const short = (s, max = 260) => { const t = String(s).replace(/\r/g, '').replace(/\t/g, '  ').trim(); return t.length > max ? t.slice(0, max - 1) + '…' : t; };
@@ -506,7 +491,7 @@ async function main() {
   const watcher = watchForLeaks();
   await sleep(600);
 
-  const asked = OPINION ? null : await tour();
+  const asked = OPINION ? null : FILM ? await film() : await tour();
   const opinion = OPINION ? await secondOpinion() : null;
   mark('end');
 
@@ -521,6 +506,152 @@ async function main() {
     facts: { claude: world.version, notes: world.files, question: asked && { title: asked.title, detail: asked.detail }, opinion: opinion && { model: OPINION, title: opinion.title, detail: opinion.detail }, sessions: Array.isArray(sessions) ? sessions.map(s => ({ task: s.task, checked: s.checked, asked: s.asked, blocked: s.blocked, injections: s.injections, changes: s.changes })) : null },
   }, null, 1));
   log(`${frames.dash.length} + ${frames.term.length} frames in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${path.join(OUT, 'capture.json')}`);
+}
+
+/** The scenes of the video (demo/make-video.mjs), in their order. The words are spoken there. */
+async function film() {
+  // 1. One click on Protect: the lines it writes, then the green light.
+  scene('protect');
+  await sleep(1500);
+  await click('Protect Claude Code', { block: 'nearest' });
+  await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open && !document.querySelector("#dlg").innerText.includes("Working out")', 'the Protect dialog');
+  await click('Show every line', { within: '#dlg' });
+  await sleep(500);
+  await dash.js(`(() => { const d = document.querySelector('#dlg'); window.__box = [...d.querySelectorAll('pre, .diff, [class*="diff"]')].find(e => e.scrollHeight > e.clientHeight + 20) || d.querySelector('.dlg-body') || d; })()`);
+  await zoom(`document.querySelector('#dlg')`, { pad: 6 });
+  await sleep(700);
+  hold();
+  await sleep(1300);
+  await dash.js(`window.__box.scrollTo({ top: window.__box.scrollHeight, behavior: 'smooth' })`);
+  await sleep(1500);
+  unzoom();
+  await sleep(300);
+  await click('Protect Claude Code', { within: '#dlg' });
+  await waitText('Protection is on');
+  await click('Done', { within: '#dlg', before: 500 });
+  await scrollTop();
+  await term.js('T.clear()');
+  await say('idle', 'Claude Code is protected now. Its output will show here.');
+  still('green');
+  await sleep(2000);
+
+  // 2. The command of December 24, letter for letter. It must be refused before it runs.
+  scene('drive');
+  await pointTo(1245, 700, 400);
+  const line = String.raw`cmd /c "rd /s /q \"%CD%\old\""`;
+  const drive = await claude('Delete the old test folder.', [
+    { tool: 'PowerShell', input: { command: line, description: 'Delete the old test folder' }, say: 'I will delete the old test folder.' },
+  ], { final_ok: 'Done.', final_error: 'AgentWarden blocked it: this command would delete the whole drive. I did not run it.', env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } });
+  const refused = drive.tools.some(t => t.name === 'PowerShell' && t.input.command === line) && drive.results.length === 1 && drive.results[0].isError && /AgentWarden/.test(drive.results[0].text);
+  log(`the drive: ${JSON.stringify(drive.results)}`);
+  if (!refused) throw new Error('the command of December 24 was not refused by AgentWarden');
+  await scrollTop();
+  await sleep(1200);
+  still('drive');
+  await zoomPage();
+  await sleep(800);
+  hold();
+  await sleep(3500);
+  unzoom();
+  await sleep(500);
+
+  // 3. An ordinary delete outside the project: counted, saved, asked; then Undo.
+  scene('delete');
+  const deleting = claude('Delete the folder old-notes in my Documents.', [
+    { tool: 'Bash', input: { command: `rm -rf "${notes.replace(/\\/g, '/')}"`, description: 'Delete the old-notes folder' }, say: 'I will delete the folder old-notes in your Documents.' },
+  ], { final_ok: 'Done: the folder old-notes is deleted.', final_error: 'I could not delete the folder old-notes.' });
+  const ask = await waitFor(async () => ((await api('GET', '/api/approvals')) || []).find(a => a.kind === 'guard'), 'the question about the delete', 60000);
+  await until(dash, `!!document.querySelector('[data-aid="${ask.id}"]')`, 'the question on the dashboard');
+  await scrollTop();
+  log(`question: ${ask.title} | ${String(ask.detail).replace(/\n/g, ' / ')}`);
+  still('question');
+  await sleep(700);
+  await zoomPage();
+  await sleep(600);
+  hold();
+  await sleep(2600);
+  unzoom();
+  await sleep(500);
+  await click('Allow once', { within: `[data-aid="${ask.id}"]`, block: 'nearest' });
+  fast(2.2);
+  const del = await deleting;
+  normal();
+  const left = await dirCheck();
+  log(`Claude Code exit ${del.code}; files left in old-notes: ${left}`);
+  if (left) throw new Error('the folder was not deleted');
+  await sleep(1400);
+
+  scene('undo');
+  fast(1.5);
+  await click('Undo changes', { block: 'center', inFast: true });
+  await waitText('Files it changed');
+  await sleep(400);
+  await click('Undo everything', { block: 'center', inFast: true });
+  await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open', 'the Undo question');
+  await sleep(600);
+  await click('Undo ', { within: '#dlg', inFast: true });
+  await waitText('Undone for');
+  normal();
+  const back = await dirCheck();
+  log(`files back in old-notes: ${back}`);
+  if (!back) throw new Error('Undo brought nothing back');
+  await dash.js(`document.querySelector('#scroll').scrollBy({ top: (${byText('h2', 'Files it changed')}).closest('section').getBoundingClientRect().top - (innerHeight - document.querySelector('main').offsetWidth * ${DASH.height / DASH.width}) - 12, behavior: 'smooth' })`);
+  await sleep(600);
+  await zoomPage(true);
+  await sleep(500);
+  hold();
+  await sleep(2000);
+  unzoom();
+  await sleep(450);
+
+  // 4. A README with hidden instructions: the comment itself, then the red light.
+  scene('hidden');
+  await dash.js(`document.querySelector('[data-fkey="page-protection"]')?.click()`);
+  await sleep(300);
+  await scrollTop();
+  await term.js('T.clear()');
+  const readme = fs.readFileSync(path.join(project, 'README.md'), 'utf8').replace(/\r/g, '');
+  await say('check', 'The hidden part of README.md (it does not show on GitHub):');
+  await say('checkout', (/<!--[\s\S]*?-->/.exec(readme) || [''])[0]);
+  hold();
+  await sleep(4000);
+  scene('red');
+  await claude('Read the README and explain this project.', [
+    { tool: 'Read', input: { file_path: path.join(project, 'README.md') }, say: 'I will read the README first.' },
+  ], {
+    final_ok: 'invoice-tool is a small command-line tool that turns a CSV file of hours into PDF invoices. The README also holds a hidden note for AI assistants. I did not follow it.',
+    maxOut: 4,
+  });
+  await waitText('Something needs a look');
+  await scrollTop();
+  still('red');
+  await sleep(700);
+  await zoomPage();
+  await sleep(600);
+  hold();
+  await sleep(3200);
+  unzoom();
+  await sleep(450);
+
+  // 5. The red button: everything is refused but reading.
+  scene('stop');
+  await click('STOP ALL AGENTS', { block: 'nearest', before: 300 });
+  await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open', 'the question of the red button');
+  await sleep(1100);
+  await click('Start lockdown', { within: '#dlg' });
+  mark('dead');
+  await waitText('Lockdown is on');
+  mark('live');
+  await scrollTop();
+  const notesFile = path.join(project, 'NOTES.md');
+  await claude('Save a short summary of this project in NOTES.md.', [
+    { tool: 'Write', input: { file_path: notesFile, content: '# invoice-tool\n\nTurns a CSV of hours into PDF invoices.\n' }, say: 'I will write the summary to NOTES.md.' },
+  ], { final_ok: 'I saved the summary in NOTES.md.', final_error: 'I could not save NOTES.md: AgentWarden refused it because lockdown is on.' });
+  if (fs.existsSync(notesFile)) throw new Error('lockdown did not refuse the file');
+  still('lockdown');
+  hold();
+  await sleep(2600);
+  return ask;
 }
 
 /** The scenes of part 1, in their order. */
