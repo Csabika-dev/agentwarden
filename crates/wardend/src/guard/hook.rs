@@ -291,8 +291,7 @@ pub async fn handle(app: &AppRef, body: Value) -> Value {
             if planned.as_ref().is_some_and(|p| p.new_task) {
                 g.session(&key, |s| s.yes.retain(|(source, _)| source != crate::taskplan::SOURCE));
             }
-            // The tool shows the line among its own, so it says whose it is.
-            let line = planned.map(|p| p.line.replacen("For this task:", "AgentWarden's plan for this task:", 1));
+            let line = planned.map(|p| plan_line(app, &g, &tool, &p.line));
             // The local AI (if it is on) works out what this task normally needs. No model is
             // asked for a security test.
             if !g.is_test() {
@@ -1047,6 +1046,20 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
         }
     };
     answer(d.reply(&event, &payload, &outcome))
+}
+
+/// The plan's line for the tool's own window. It comes once for each task and among the tool's own
+/// lines, so it says whose it is, and from when on it counts: during a pause nothing in it is
+/// asked first, and in lockdown nothing in it is allowed.
+fn plan_line(app: &AppRef, g: &Guard, tool: &str, line: &str) -> String {
+    let now = if crate::lockdown::is_on(app) {
+        "Lockdown is on, so AgentWarden refuses everything except reading until you end it.".to_string()
+    } else if let Some(p) = g.paused(app, Some(tool)) {
+        format!("AgentWarden is paused until {}. Until then it asks nothing and stops nothing.", super::store::clock(&p.until))
+    } else {
+        return line.replacen("For this task:", "AgentWarden's plan for this task:", 1);
+    };
+    format!("{now} {}", line.replacen("For this task:", "After that, for this task:", 1))
 }
 
 /// The hook came back for the answer to its question.

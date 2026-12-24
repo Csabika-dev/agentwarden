@@ -138,7 +138,8 @@ fewer downloads than the lists ask for: it was wrong about 8 of 600 on npm, 2 of
 ## Where you see it
 
 - **In Claude Code**: the plan line is shown once per task, under your request (Claude Code's hook
-  message to the person), and begins with "AgentWarden's plan for this task:". It is not passed to the AI.
+  message to the person), and begins with "AgentWarden's plan for this task:". While AgentWarden is paused
+  or in lockdown, the line says that first, and that the plan counts afterwards. It is not passed to the AI.
 - **On the Protection page**: the newest running session in **Recent sessions** says what its task may do
   in one sentence; point at it to see the rest, where the plan came from and what the local AI proposed.
   The page of a session shows the whole plan.
