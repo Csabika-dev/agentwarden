@@ -994,6 +994,7 @@ function describeLocal(e) {
     case 'audit.write_recovered': return `Audit log writes recovered${Number(d.dropped_records) > 0 ? `; ${fmtNum(d.dropped_records)} record${Number(d.dropped_records) === 1 ? ' was' : 's were'} lost` : '; all delayed records were written'}`;
     case 'audit.head_mismatch': return `WARNING: the audit log does not match its saved checkpoint${d.problem ? ': ' + d.problem : ''}`;
     case 'audit.head_missing': return `WARNING: the audit log's saved checkpoint is missing${d.problem ? ': ' + d.problem : ''}`;
+    case 'audit.file_replaced': return `WARNING: a file of the activity record was deleted, moved or replaced while AgentWarden was running. AgentWarden wrote it again. ${d.complete === false ? 'Entries are missing: a part of it had been removed before' : 'No entry is missing'}`;
     default: {
       if (e.action && e.action.startsWith('sandbox.')) {
         const verb = { create: 'Sandbox created', start: 'Agent started', exited: 'Agent exited', pause: 'Sandbox paused', resume: 'Sandbox resumed', terminate: 'Agent terminated', destroy: 'Sandbox destroyed', snapshot: 'Snapshot taken', restore: 'Snapshot restored', revoke: 'Permissions revoked' }[e.action.slice(8)];
@@ -1251,10 +1252,10 @@ function recordState() {
   return { state: { intact: 'unchanged', gap: 'gap', changed: 'changed', unclear: 'unclear', unconfirmed: 'unconfirmed', checking: 'checking' }[a.state] || 'unknown', known: a.known === true, bytes: a.bytes, entries: a.seq, checked: a.checked || null, read: a.checked_seq };
 }
 const RECORD_GAP = 'Unchanged, apart from what you know about';
-/** What the comparison with the fingerprints outside said, when its result was this one: mismatch, unclear, unconfirmed; gone: entries are missing; known: what the person knows about. Else ''. */
+/** What the comparison with the fingerprints outside said, when its result was this one: mismatch, unclear, unconfirmed; gone: entries are missing; away: its file was taken away; known: what the person knows about. Else ''. */
 const recordCompared = state => {
   const C = AW.auditcheck || {};
-  return state === 'known' ? (C.known ? C.known().join(' ') : '') : state === 'gone' ? (C.gone ? C.gone() : '') : C.said ? C.said(state) : '';
+  return state === 'known' ? (C.known ? C.known().join(' ') : '') : state === 'gone' || state === 'away' ? (C[state] ? C[state]() : '') : C.said ? C.said(state) : '';
 };
 /**
  * What is wrong with the record, null while nothing is known to be: { pill, title, text, todo, why }, and tone: 'warn'
@@ -1264,6 +1265,11 @@ const recordCompared = state => {
  */
 function recordProblem() {
   const { state: st, known } = recordState(), told = 'You said that you know about this.';
+  // Red like the light, although the entries are what they were: somebody may have wanted them gone.
+  if (st === 'unclear' && recordCompared('away')) {
+    return { known, pill: 'Activity record needs a look', title: 'The file of the record was taken away', text: recordCompared('away'), why: '',
+      todo: known ? told : 'If you know the reason, say so in Settings. If not, export the record now and keep the file.' };
+  }
   if (st === 'unclear') {
     return { known, tone: 'warn', pill: 'Activity record needs a look', title: 'The record needs a look', why: '',
       text: recordCompared('unclear') || 'It does not fit the fingerprints that AgentWarden keeps outside its folder.', todo: known ? told : 'Settings shows what was compared. If you know the reason, say so there.' };

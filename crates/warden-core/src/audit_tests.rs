@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::mpsc;
 
-const SMALL: Limits = Limits { recent: 20, reach: 100, full_after: Duration::from_secs(3600) };
+const SMALL: Limits = Limits { recent: 20, reach: 100, full_after: Duration::from_secs(3600), again: AGAIN };
 
 struct Dir(PathBuf);
 
@@ -22,7 +22,10 @@ impl Dir {
         self.0.join("audit.head")
     }
     fn open(&self) -> Arc<AuditLog> {
-        AuditLog::open_with(&self.log(), "test", SMALL).unwrap()
+        self.open_as(SMALL)
+    }
+    fn open_as(&self, limits: Limits) -> Arc<AuditLog> {
+        AuditLog::open_with(&self.log(), "test", limits, false).unwrap()
     }
     fn events(&self) -> Vec<Event> {
         std::fs::read_to_string(self.log()).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
@@ -256,7 +259,7 @@ fn a_repeated_check_reads_what_was_added_and_a_full_one_everything() {
 
     // When a full reading is due, the repeated check does it.
     let d = Dir::with(300);
-    let log = AuditLog::open_with(&d.log(), "test", Limits { full_after: Duration::ZERO, ..SMALL }).unwrap();
+    let log = d.open_as(Limits { full_after: Duration::ZERO, ..SMALL });
     assert!(log.check().report.ok);
     d.change(150);
     // Not before a multiple of the time that the last one took: on a busy PC that is long.
@@ -284,8 +287,6 @@ fn a_repeated_check_notices_a_file_that_is_not_as_it_was_left() {
         ("a line added that is no record", Box::new(|d| add(d, "hello\n")), Some(301)),
         ("half a line added", Box::new(|d| add(d, "{\"seq\":301")), Some(301)),
         ("the last record changed", Box::new(|d| d.change(300)), Some(300)),
-        ("the file deleted", Box::new(|d| std::fs::remove_file(d.log()).unwrap()), None),
-        ("the head file deleted", Box::new(|d| std::fs::remove_file(d.head()).unwrap()), None),
         ("the head file of another log", Box::new(|d| std::fs::write(d.head(), format!("{:020} {}\n", 300, "a".repeat(64))).unwrap()), None),
     ];
     for (what, harm, first) in harms {
@@ -412,15 +413,243 @@ fn a_file_that_somebody_else_rewrote_is_still_read() {
 fn a_file_that_cannot_be_read_for_a_moment_is_read_again() {
     let d = Dir::with(300);
     let log = d.open();
+    // It is still the same file, or (Windows) nothing shows that it is not.
+    #[cfg(unix)]
+    let allow = |mode: u32| std::fs::set_permissions(d.log(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    #[cfg(unix)]
+    allow(0);
+    #[cfg(windows)]
     let away = d.0.join("away");
-    std::fs::rename(d.log(), &away).unwrap();
+    #[cfg(windows)]
+    std::fs::rename(d.log(), &away).and_then(|()| std::fs::create_dir(d.log())).unwrap();
+    if File::open(d.log()).is_ok() {
+        return; // the administrator may read everything
+    }
     for _ in 0..2 {
         let c = log.check();
         assert_eq!((c.report.ok, c.full, state(&log)), (false, true, Condition::Changed), "{c:?}");
     }
-    std::fs::rename(&away, d.log()).unwrap();
+    #[cfg(unix)]
+    allow(0o600);
+    #[cfg(windows)]
+    std::fs::remove_dir(d.log()).and_then(|()| std::fs::rename(&away, d.log())).unwrap();
     assert!(log.check().report.ok);
-    assert_eq!(state(&log), Condition::Intact);
+    assert_eq!((state(&log), taken_away(&d).len()), (Condition::Intact, 0));
+}
+
+/// What the log wrote down about files that somebody took away.
+fn taken_away(d: &Dir) -> Vec<Event> {
+    d.events().into_iter().filter(|e| e.action == "audit.file_replaced").collect()
+}
+
+fn names(d: &Dir) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_log_that_is_taken_away_while_it_is_open_is_written_again() {
+    type Take = fn(&Dir);
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut ways: Vec<(&str, Take, &[&str])> = vec![
+        ("deleted", |d| std::fs::remove_file(d.log()).unwrap(), &["audit.jsonl"]),
+        ("moved", |d| std::fs::rename(d.log(), std::env::temp_dir().join(d.0.file_name().unwrap()).with_extension("away")).unwrap(), &["audit.jsonl"]),
+        ("the head file deleted", |d| std::fs::remove_file(d.head()).unwrap(), &["audit.head"]),
+        ("both deleted", |d| std::fs::remove_file(d.log()).and_then(|()| std::fs::remove_file(d.head())).unwrap(), &["audit.jsonl", "audit.head"]),
+    ];
+    // Windows refuses this while a file in it is open.
+    #[cfg(unix)]
+    ways.push(("the folder moved", |d| std::fs::rename(&d.0, d.0.with_extension("away")).unwrap(), &["audit.jsonl", "audit.head"]));
+    for (what, take, files) in ways {
+        for by in ["a record", "a check", "a look"] {
+            let d = Dir::with(60);
+            let log = d.open();
+            log.record(draft(61));
+            let before = d.events();
+            take(&d);
+            match by {
+                "a record" => drop(log.record(draft(62))),
+                "a check" => assert!(log.check().report.ok),
+                _ => assert_eq!(log.look(), 1),
+            }
+            let said = taken_away(&d);
+            assert_eq!(said.len(), 1, "{what}, {by}");
+            assert_eq!((said[0].severity, &said[0].details["files"], &said[0].details["complete"], &said[0].details["kept"]), (Severity::Critical, &json!(files), &json!(true), &json!([])), "{what}, {by}");
+            // Every record is there, also the one that found it, and new ones follow. It is said once.
+            log.record(draft(63));
+            let c = log.check_full();
+            assert!(c.report.ok && c.mark.is_empty() && state(&log) == Condition::Intact && log.write_health().ok, "{what}, {by}: {c:?}");
+            let now = d.events();
+            assert!(now.iter().zip(&before).all(|(a, b)| a.hash == b.hash) && now.len() == before.len() + if by == "a record" { 3 } else { 2 }, "{what}, {by}: {}", now.len());
+            assert_eq!((log.look(), taken_away(&d).len()), (1, 1), "{what}, {by}");
+            drop(log);
+            // The next start finds nothing that does not fit, and nothing else lies around.
+            let log = d.open();
+            assert!(log.snapshot().found.is_none() && log.verify().ok, "{what}, {by}");
+            assert_eq!(names(&d), ["audit.head", "audit.jsonl"], "{what}, {by}");
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&d.0).unwrap().permissions()) & 0o077, if what == "the folder moved" { 0 } else { std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&d.0).unwrap().permissions()) & 0o077 });
+            let away = std::env::temp_dir().join(d.0.file_name().unwrap()).with_extension("away");
+            let _ = std::fs::remove_file(&away).or_else(|_| std::fs::remove_dir_all(&away));
+        }
+    }
+}
+
+/// Nothing but the file itself tells them apart. (On Windows the daemon's files are held.)
+#[cfg(unix)]
+#[test]
+fn another_file_in_its_place_is_noticed_and_kept() {
+    for file in ["audit.jsonl", "audit.head"] {
+        let (d, other) = (Dir::with(60), Dir::with(60));
+        let log = d.open();
+        let theirs = std::fs::read(other.0.join(file)).unwrap();
+        assert_eq!(theirs.len() as u64, std::fs::metadata(d.0.join(file)).unwrap().len());
+        std::fs::rename(other.0.join(file), d.0.join(file)).unwrap();
+        log.record(draft(61));
+        let said = taken_away(&d);
+        assert_eq!((said.len(), &said[0].details["files"], said[0].details["kept"].as_array().unwrap().len()), (1, &json!([file]), 1), "{said:?}");
+        let kept = said[0].details["kept"][0].as_str().unwrap();
+        assert!(kept.starts_with(&format!("{file}.replaced-")) && std::fs::read(d.0.join(kept)).unwrap() == theirs, "{kept}");
+        assert!(log.verify().ok && d.events().len() == 62, "{file}: {:?}", log.verify());
+        assert_eq!(names(&d).len(), 3);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn nobody_can_take_away_what_the_daemon_has_open() {
+    let d = Dir::with(60);
+    let refused = |what: &str| {
+        let other = d.0.join("other");
+        std::fs::write(&other, "x").unwrap();
+        for file in [d.log(), d.head()] {
+            for r in [std::fs::remove_file(&file), std::fs::rename(&file, d.0.join("away")), std::fs::rename(&other, &file)] {
+                let e = r.unwrap_err();
+                // Access is denied, or: it is being used by another process.
+                assert!(matches!(e.raw_os_error(), Some(5 | 32)), "{what}: {}: {e}", file.display());
+            }
+            // Reading and writing is what others may still do.
+            assert!(!std::fs::read(&file).unwrap().is_empty() && OpenOptions::new().write(true).open(&file).is_ok());
+        }
+        assert!(std::fs::rename(&d.0, d.0.with_extension("away")).is_err());
+    };
+    let log = AuditLog::open_held(&d.log(), "test").unwrap();
+    refused("after the start");
+    log.record(draft(61));
+    refused("after a record");
+    assert!(log.verify().ok && log.look() == 0 && d.events().len() == 61);
+    drop(log);
+    // Also a head file that the log had to make itself.
+    std::fs::remove_file(d.head()).unwrap();
+    let log = AuditLog::open_held(&d.log(), "test").unwrap();
+    log.record(draft(62));
+    refused("with a new head file");
+    drop(log);
+    std::fs::remove_file(d.log()).unwrap();
+
+    // Somebody has it open and may delete it: the daemon starts all the same.
+    let d = Dir::with(60);
+    let other = std::os::windows::fs::OpenOptionsExt::access_mode(&mut OpenOptions::new(), 0x0001_0000).open(d.log()).unwrap();
+    let log = AuditLog::open_held(&d.log(), "test").unwrap();
+    drop(other);
+    std::fs::remove_file(d.log()).unwrap();
+    log.record(draft(61));
+    assert_eq!((taken_away(&d).len(), d.events().len()), (1, 62));
+}
+
+#[test]
+fn a_log_that_is_taken_away_all_the_time_is_written_again_now_and_then() {
+    let d = Dir::with(20);
+    let log = d.open_as(Limits { again: Duration::from_millis(500), ..SMALL });
+    let take = || std::fs::remove_file(d.log()).unwrap();
+    take();
+    log.record(draft(21));
+    assert_eq!((log.look(), d.events().len()), (1, 22));
+    take();
+    log.record(draft(23));
+    // Not yet: the record waits, and that is no secret.
+    assert!(!d.log().exists() && log.look() == 1 && log.write_health().pending == 1 && !log.write_health().ok);
+    assert_eq!(log.query(&Filter { limit: Some(1), ..Default::default() })[0].resource.as_deref(), Some("thing-23."));
+    std::thread::sleep(Duration::from_millis(550));
+    assert_eq!((log.look(), d.events().len()), (2, 24));
+    assert!(log.verify().ok && log.write_health().ok);
+    // There is no later time for the last one.
+    take();
+    log.record(draft(25));
+    assert!(!d.log().exists());
+    log.anchor_now("shutdown");
+    drop(log);
+    assert_eq!((d.events().len(), taken_away(&d).len(), verify_file(&d.log()).ok), (26, 3, true));
+}
+
+#[test]
+fn a_log_that_cannot_be_written_again_waits_in_memory() {
+    let d = Dir::with(20);
+    let log = d.open_as(Limits { again: Duration::from_millis(200), ..SMALL });
+    // Something is in the way.
+    std::fs::create_dir(d.0.join("audit.jsonl.new")).unwrap();
+    std::fs::remove_file(d.log()).unwrap();
+    log.record(draft(21));
+    let h = log.write_health();
+    assert_eq!((h.ok, h.pending, h.first_unwritten_seq), (false, 2, Some(21)), "{h:?}");
+    assert!(h.last_error.unwrap().contains("could not be written again"));
+    let c = log.check();
+    assert_eq!((c.report.ok, c.mark.as_str(), state(&log)), (false, "file", Condition::Changed));
+    std::fs::remove_dir(d.0.join("audit.jsonl.new")).unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(log.look(), 1);
+    let new: Vec<String> = d.events()[20..].iter().map(|e| e.action.clone()).collect();
+    assert_eq!(new, ["test.step", "audit.write_failed", "audit.file_replaced", "audit.write_recovered"]);
+    assert!(log.check().report.ok && log.write_health().ok);
+}
+
+#[test]
+fn a_log_that_was_cut_is_seen_without_reading_it() {
+    let d = Dir::with(20);
+    let log = d.open();
+    log.record(draft(21));
+    assert!(!log.cut_short());
+    let all = std::fs::read(d.log()).unwrap();
+    for left in [all.len() - 1, all.len() / 2, 0] {
+        std::fs::write(d.log(), &all[..left]).unwrap();
+        assert!(log.cut_short(), "{left} bytes are left");
+        std::fs::write(d.log(), &all).unwrap();
+        assert!(!log.cut_short());
+    }
+    // New entries do not cover it up.
+    std::fs::write(d.log(), "").unwrap();
+    (22..30).for_each(|i| drop(log.record(draft(i))));
+    assert!(log.cut_short());
+}
+
+/// Then the file that is still open does not have everything either, and that is said.
+#[test]
+fn a_log_that_was_emptied_before_it_was_taken_away_is_not_called_complete() {
+    for (left, lines) in [("", 0), ("half a line", 1)] {
+        let d = Dir::with(20);
+        let log = d.open();
+        std::fs::write(d.log(), left).unwrap();
+        std::fs::remove_file(d.log()).unwrap();
+        log.record(draft(21));
+        let text = std::fs::read_to_string(d.log()).unwrap();
+        assert_eq!((text.lines().count(), d.events().len()), (lines + 2, 2), "{text}");
+        assert_eq!((taken_away(&d)[0].details["complete"].as_bool(), log.verify().ok), (Some(false), false));
+    }
+}
+
+#[test]
+fn a_log_that_was_being_written_again_when_the_daemon_ended_is_used() {
+    let d = Dir::with(20);
+    let new = d.0.join("audit.jsonl.new");
+    // The daemon ended between the copy and its new name.
+    std::fs::rename(d.log(), &new).unwrap();
+    let log = d.open();
+    assert!(log.verify().ok && log.snapshot().found.is_none() && d.events().len() == 20 && !new.exists());
+    drop(log);
+    // Next to a log it is of no use.
+    std::fs::write(&new, "something").unwrap();
+    assert!(d.open().verify().ok && d.events().len() == 20 && !new.exists());
 }
 
 /// Said at the start, before the file has been read.
@@ -433,7 +662,7 @@ fn trouble_that_shows_without_reading_the_file() {
     assert!(log.trouble().unwrap().contains("head file"));
     log.record(draft(301));
     assert_eq!(log.trouble(), None, "every record writes it anew");
-    log.inner.lock().unwrap().file = File::open(d.log()).unwrap();
+    log.inner.lock().unwrap().file = Opened::new(OpenOptions::new().read(true), &d.log(), false).unwrap();
     log.record(draft(302));
     assert!(log.trouble().unwrap().contains("writes have been failing"));
     assert_eq!(log.standing().checked, None, "and none of it was a check");
@@ -444,7 +673,7 @@ fn while_the_disk_refuses_records_memory_keeps_them() {
     let d = Dir::with(50);
     let log = d.open();
     assert!(log.check().report.ok);
-    let good = std::mem::replace(&mut log.inner.lock().unwrap().file, File::open(d.log()).unwrap());
+    let good = std::mem::replace(&mut log.inner.lock().unwrap().file, Opened::new(OpenOptions::new().read(true), &d.log(), false).unwrap());
     for i in 51..=90 {
         log.record(draft(i));
     }
