@@ -75,8 +75,8 @@ pub fn sentence(e: &Event) -> Option<String> {
         }
         // Everywhere else its check goes on.
         "integration.project_off" => {
-            let (name, line) = (ds(e, "project").unwrap_or_default(), e.details.get("line").and_then(|l| l.as_u64()));
-            Some(format!("{} {}", hz_light::unchecked_in(&tool, &[&name], line.is_some()), hz_light::check_again(&ds(e, "file").unwrap_or_default(), line)))
+            let (name, line, unsure) = (ds(e, "project").unwrap_or_default(), e.details.get("line").and_then(|l| l.as_u64()), ds(e, "unsure"));
+            Some(format!("{} {}", hz_light::unchecked_in(&tool, &[&name], unsure.as_deref()), hz_light::check_again(&ds(e, "file").unwrap_or_default(), line, unsure.as_deref())))
         }
         "integration.on_purpose" => {
             let place = ds(e, "project").filter(|p| !p.is_empty()).map_or_else(|| "your home folder".into(), |p| named(&p, 60));
@@ -131,7 +131,8 @@ mod tests {
         let h = off(json!({ "tool_id": "claude-code", "tool": "Claude Code", "project": "shop", "file": "/home/me/shop/.claude/settings.json", "line": 4 }));
         assert_eq!(h.summary, "In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off. Open /home/me/shop/.claude/settings.json and remove \"disableAllHooks\" (line 4), or set it to false.");
         assert_eq!(h.tone, "warning");
-        assert!(off(json!({ "tool": "Claude Code", "project": "", "file": "x", "line": null })).summary.starts_with("In your home folder, Claude Code may work without AgentWarden"));
+        assert!(off(json!({ "tool": "Claude Code", "project": "", "file": "x", "line": null, "unsure": "too_large" })).summary.starts_with("In your home folder, Claude Code may work without AgentWarden"));
+        assert_eq!(off(json!({ "tool": "Claude Code", "project": "shop", "file": "x", "line": null, "unsure": "elsewhere" })).summary, "In shop, Claude Code may work without AgentWarden: the project's own settings lead to another place. Look at x: a link leads out of the project there, and AgentWarden does not follow it.");
         let meant = |source: &str, details: Value| describe(&ev("integration.on_purpose", source, details)).summary;
         assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "shop", "on_purpose": true })), "You said that Claude Code is meant to work without AgentWarden in shop. The light does not warn about it any more.");
         assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "", "on_purpose": false })), "You asked AgentWarden to warn again that Claude Code works without it in your home folder.");

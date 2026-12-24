@@ -1289,8 +1289,8 @@ fn a_file_that_cannot_be_read_when_the_daemon_starts_is_kept_not_overwritten() {
 }
 
 #[cfg(windows)]
-#[test]
-fn a_file_that_is_locked_when_the_daemon_starts_is_kept_not_overwritten() {
+#[tokio::test]
+async fn a_file_that_is_locked_when_the_daemon_starts_counts_as_soon_as_it_is_free() {
     use std::os::windows::fs::OpenOptionsExt;
     let app = test_app_for("memory-locked");
     let base = scratch("locked");
@@ -1309,23 +1309,26 @@ fn a_file_that_is_locked_when_the_daemon_starts_is_kept_not_overwritten() {
     // Another program (antivirus, a backup) holds the file while the daemon starts.
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
     let (sh, rx) = open(&app, Duration::ZERO);
-    assert!(entries(&sh).is_empty(), "nothing could be read");
-    let told = events(&app, "memory.unreadable");
-    assert_eq!(told.len(), 1);
-    let kept = file.with_file_name(told[0].details["kept_as"].as_str().unwrap());
-    // Something new is learned. While the file is held it can be neither moved nor replaced.
+    assert!(entries(&sh).is_empty(), "nothing could be read yet");
+    let health = || app.audit.query(&Filter { category: Some("health".into()), ..Default::default() }).iter().map(|e| e.action.clone()).collect::<Vec<_>>();
+    assert_eq!((health(), events(&app, "memory.unreadable").len()), (vec!["health.file_damaged".to_string()], 0), "said once");
+    // Something new is learned. Nothing is written while the file is held.
     begin(&app, &sh, &rx, "s2", "codex", &p);
     assert_eq!(feed(&app, &sh, &rx, injection("s2", "codex", &p.join("INSTALL.md"))), [Outcome::Recorded(Recorded::New)]);
-    assert_eq!(events(&app, "memory.not_saved").len(), 1);
+    assert!(!sh.save(&app));
+    let (st, v) = send(&app, "DELETE", "/api/memory", Some(&app.tokens.user), Some(json!({ "confirm": true }))).await;
+    assert!(st == StatusCode::CONFLICT && v["error"].as_str().unwrap().contains("so nothing was forgotten"), "what is in the file would come back: {v}");
     drop(held);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "the earlier memory was not written over");
 
-    // Once the file is free, the earlier memory is moved aside whole, and the new one is written.
-    sh.saving.lock().unwrap().retry = Some(Instant::now());
+    // Once the file is free, what is in it counts again, beside what was learned meanwhile.
     sh.tick(&app);
-    assert_eq!(std::fs::read_to_string(&kept).unwrap(), before, "false alarms and all");
     let now: Store = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!((now.entries.len(), now.entries[0].state), (1, EntryState::Flagged));
+    assert_eq!((now.entries.len(), now.entries[0].state, now.entries[0].dismissed.len(), now.entries[0].fps.len()), (1, EntryState::Flagged, 1, 1), "the false alarm is still one");
+    assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "nothing had to be set aside");
+    assert_eq!(health(), ["health.file_read", "health.file_damaged"], "the newest first");
+    // The session that began without it is looked up again.
+    assert!(matches!(rx.try_recv(), Ok((_, Job::Start(key))) if key == "s2"));
     // A file that is simply not there is not "locked": a first start is quiet.
     let fresh = test_app_for("memory-locked-fresh");
     let _ = open(&fresh, Duration::ZERO);

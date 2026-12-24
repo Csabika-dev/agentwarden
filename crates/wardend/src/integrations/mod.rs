@@ -433,14 +433,14 @@ pub fn concern(list: &[Value]) -> Option<Concern> {
     };
     let projects = |t: &Value| {
         let open: Vec<&Value> = t["unchecked"].as_array()?.iter().filter(|p| p["on_purpose"] == false).collect();
-        // Those that were not read come last, and are named only where there is no other.
-        let sure = open.first()?["line"].is_u64();
-        let names: Vec<&str> = open.iter().filter(|p| p["line"].is_u64() == sure).filter_map(|p| p["name"].as_str()).collect();
-        let mut todo = hz_light::check_again(open[0]["file"].as_str()?, open[0]["line"].as_u64());
+        // Those where it is not sure come last, and are named only where there is no other.
+        let unsure = open.first()?["unsure"].as_str();
+        let names: Vec<&str> = open.iter().filter(|p| p["unsure"].as_str() == unsure).filter_map(|p| p["name"].as_str()).collect();
+        let mut todo = hz_light::check_again(open[0]["file"].as_str()?, open[0]["line"].as_u64(), unsure);
         if open.len() > 1 {
             todo.push_str(" The Protection page lists the others.");
         }
-        Some(Concern { kind: Some("project_off"), what: hz_light::unchecked_in(t["name"].as_str()?, &names, sure), todo: Some(todo) })
+        Some(Concern { kind: Some("project_off"), what: hz_light::unchecked_in(t["name"].as_str()?, &names, unsure), todo: Some(todo) })
     };
     hurt(false).map(off).or_else(|| list.iter().find_map(projects)).or_else(|| hurt(true).map(plain))
 }
@@ -763,7 +763,7 @@ fn report_unchecked(app: &App, list: &[Value]) {
                 .resource(p["folder"].as_str().unwrap_or_default())
                 .severity(Severity::Medium)
                 .result("needs_attention")
-                .details(json!({ "tool_id": t["id"], "tool": t["name"], "project": p["name"], "file": p["file"], "line": p["line"] })),
+                .details(json!({ "tool_id": t["id"], "tool": t["name"], "project": p["name"], "file": p["file"], "line": p["line"], "unsure": p["unsure"] })),
         );
     }
 }

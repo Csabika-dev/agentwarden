@@ -794,14 +794,15 @@ fn said(app: &App, action: &str) -> Vec<String> {
 #[test]
 fn the_light_names_first_what_is_not_checked_at_all() {
     let tool = |name: &str, status: &str, level: &str, gap: Option<&str>, off: &[(&str, Option<u64>, bool)]| {
-        let off = off.iter().map(|(name, line, on_purpose)| json!({ "name": name, "file": format!("/{name}"), "line": line, "on_purpose": on_purpose })).collect::<Vec<_>>();
+        let why = |name: &str| ["too_large", "elsewhere", "local"].into_iter().find(|why| name.starts_with(why));
+        let off = off.iter().map(|(name, line, on_purpose)| json!({ "name": name, "file": format!("/{name}"), "line": line, "unsure": why(name), "on_purpose": on_purpose })).collect::<Vec<_>>();
         json!({ "name": name, "status": status, "level": level, "gap": gap, "next_step": "Do this.", "unchecked": off })
     };
     let said = |list: &[&Value]| concern(&list.iter().map(|t| (*t).clone()).collect::<Vec<_>>()).map(|c| (c.kind, c.what, c.todo));
     let plain = |what: &str| Some((None, what.to_string(), None));
     let (fine, old, gone) = (tool("Cursor", "protected", "partial", None, &[]), tool("Codex", "needs_attention", "partial", None, &[]), tool("Gemini CLI", "needs_attention", "none", None, &[]));
     let silent = tool("Claude Code", "needs_attention", "none", Some("Claude Code works without AgentWarden: x."), &[]);
-    let shop = tool("Claude Code", "protected", "full", None, &[("mine", Some(1), true), ("shop", Some(2), false), ("huge", None, false)]);
+    let shop = tool("Claude Code", "protected", "full", None, &[("mine", Some(1), true), ("shop", Some(2), false), ("too_large", None, false)]);
     assert_eq!(said(&[&fine]), None);
     assert_eq!(said(&[&fine, &old]), plain("Codex needs attention."));
     let (what, todo) = ("In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off.", "Open /shop and remove \"disableAllHooks\" (line 2), or set it to false. The Protection page lists the others.");
@@ -810,8 +811,11 @@ fn the_light_names_first_what_is_not_checked_at_all() {
     assert_eq!(said(&[&old, &silent]), Some((Some("tool_off"), "Claude Code works without AgentWarden: x.".into(), Some("Do this.".into()))));
     // Nothing to say about a project where it is meant so, and nothing for sure about a file that was not read.
     assert_eq!(said(&[&tool("Claude Code", "protected", "full", None, &[("mine", Some(1), true)])]), None);
-    let huge = said(&[&tool("Claude Code", "protected", "full", None, &[("huge", None, false)])]).unwrap();
-    assert_eq!((huge.1.as_str(), huge.2.as_deref()), ("In huge, Claude Code may work without AgentWarden: the project's own settings file is too large to read.", Some("Look at /huge: settings need far less room than that.")));
+    let huge = said(&[&tool("Claude Code", "protected", "full", None, &[("too_large", None, false)])]).unwrap();
+    assert_eq!((huge.1.as_str(), huge.2.as_deref()), ("In too_large, Claude Code may work without AgentWarden: the project's own settings file is too large to read.", Some("Look at /too_large: settings need far less room than that.")));
+    // Each reason has a sentence of its own, so only those that share the first one are named in it.
+    let mixed = said(&[&tool("Claude Code", "protected", "full", None, &[("elsewhere", None, false), ("local", Some(4), false), ("elsewhere2", None, false)])]).unwrap();
+    assert_eq!((mixed.1.as_str(), mixed.2.as_deref()), ("In elsewhere and elsewhere2, Claude Code may work without AgentWarden: their own settings lead to another place.", Some("Look at /elsewhere: a link leads out of the project there, and AgentWarden does not follow it. The Protection page lists the others.")));
 }
 
 /// No hook runs there, so nothing would ever tell AgentWarden, and the light stayed green.
@@ -842,7 +846,7 @@ async fn a_project_without_agentwarden_turns_the_light_yellow_until_it_is_mended
     // Its real place: on a Mac, the folder for temporary files is a link.
     let folder = entry["unchecked"][0]["folder"].as_str().unwrap().to_string();
     assert_eq!(std::fs::canonicalize(&folder).unwrap(), std::fs::canonicalize(code.join("shop")).unwrap());
-    assert_eq!(entry["unchecked"], json!([{ "name": "shop", "folder": folder, "file": shop, "line": 3, "on_purpose": false }]));
+    assert_eq!(entry["unchecked"], json!([{ "name": "shop", "folder": folder, "file": shop, "line": 3, "unsure": null, "on_purpose": false }]));
     assert_eq!(yellow["protected"], json!(["claude-code"]));
     // "Mark as seen" does not take that away. It is recorded once, not at every look.
     ask(&app, "POST", "/api/guard/seen", json!({})).await;

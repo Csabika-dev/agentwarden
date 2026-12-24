@@ -443,6 +443,22 @@ impl Store {
         (what, id)
     }
 
+    /// Adds what was learned while the file of this store could not be read, each finding as if it
+    /// came now: what the person called a false alarm before stays one.
+    pub fn catch_up(&mut self, newer: Vec<Entry>, now: DateTime<Utc>) {
+        for e in newer {
+            let Some(i) = self.pos(e.kind, &e.key) else {
+                self.entries.push(e);
+                continue;
+            };
+            let known = &mut self.entries[i].dismissed;
+            known.extend(e.dismissed.iter().filter(|fp| !known.contains(fp)).cloned().collect::<Vec<_>>());
+            for x in e.evidence {
+                self.record(now, Finding { kind: e.kind, key: e.key.clone(), path: x.folder.clone(), name: e.name.clone(), session: String::new(), evidence: x });
+            }
+        }
+    }
+
     /// Whether the person called a file with exactly this content (`fp`: its SHA-256) a false alarm.
     pub fn is_false_alarm(&self, fp: &str, now: DateTime<Utc>) -> bool {
         self.entries.iter().any(|e| !e.ended(now) && e.dismissed.iter().any(|d| d == fp))
