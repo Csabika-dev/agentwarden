@@ -79,13 +79,28 @@
     return 'New sessions are told about it. Nothing asks because of it.';
   }
 
-  async function dismiss(e) {
+  // The question before "This was a false alarm", for this page and the Protection page. A file that
+  // is cleared raises no alarm any more when an AI tool reads it, so the question names each one, and
+  // its answer goes with exactly that list: { seen }, or null for "no". The names stand in a list of
+  // their own and not in a sentence, because the project chose them.
+  async function askFalseAlarm(e, also) {
+    const found = e.evidence || [], files = [...new Set(found.map(x => x.path).filter(Boolean))];
+    const one = files.length === 1, more = e.unlisted || 0;
     const yes = await AW.confirmDialog({
       title: 'Mark as a false alarm?', danger: false, confirm: 'Yes, a false alarm',
-      body: [`AgentWarden stops warning about ${e.label}, and the same finding does not come back for a year.`, 'If something different is found there later, you are told again.'],
+      body: (files.length ? [
+        `Do this only if you looked at ${one ? 'this file' : 'these files'} in ${e.label} and ${one ? 'it is' : 'they are'} harmless:`,
+        h('ul', { class: 'path', style: 'margin:0;padding-left:20px' }, files.map(f => h('li', {}, f))),
+        `AgentWarden then does not warn you about ${one ? 'it' : 'them'} for a year. If ${one ? 'it changes' : 'one of them changes'}, or something else is found there, you are told again.`,
+        more ? `${e.unlisted_or_more ? 'At least ' : ''}${plural(more, 'other finding in this project is', 'other findings in this project are')} not cleared by this.` : null,
+      ] : [`AgentWarden stops warning about ${e.label}, and the same finding does not come back for a year.`, 'If something different is found there later, you are told again.']).concat(also || []).filter(Boolean),
     });
-    if (!yes) return;
-    if (await act('mark this as a false alarm', () => api('POST', `/api/memory/${encodeURIComponent(e.id)}/dismiss`), 'Marked as a false alarm')) load(true);
+    return yes ? { seen: found.map(x => x.seq) } : null;
+  }
+
+  async function dismiss(e) {
+    const shown = await askFalseAlarm(e);
+    if (shown && await act('mark this as a false alarm', () => api('POST', `/api/memory/${encodeURIComponent(e.id)}/dismiss`, shown), 'Marked as a false alarm')) load(true);
   }
 
   async function forget(e) {
@@ -222,6 +237,7 @@
   AW.hooks.events.push(ev => { if (ev && ev.category === 'memory') load(true); });
 
   AW.memory = {
+    askFalseAlarm,
     // A row for "Needs your decision" on the Protection page: only while memory made sessions ask
     // this week and an entry that can still do so is left.
     notice() {

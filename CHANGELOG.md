@@ -103,8 +103,9 @@ What is new in each version, in plain words. The full list of commits is on
   double click or a held Enter key can no longer answer a question you have not read.
 - **Codex and Gemini CLI, too, tell you when a session starts that AgentWarden is off.** Before, only Claude Code did.
 - **One warning is one row.** When several sessions work in a folder where hidden instructions were found before, one
-  click clears the warning in all of them. A second button says that it was a false alarm. That now holds for the file
-  itself: a session that reads it again gets no warning, until something in it changes.
+  click clears the warning in all of them. A second button says that it was a false alarm, and names the files that this
+  covers. When a session reads one of them again, you hear nothing of it until something in it changes. The AI is still
+  told not to follow what it says.
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
   pass otherwise. The same goes for "don't delete anything".
 - **Fewer questions about ordinary work:** of {{DAY_TOTAL}} ordinary actions in our test, the Casual level asks about
