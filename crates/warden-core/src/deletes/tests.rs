@@ -291,6 +291,78 @@ fn rebuilt_folders() {
     }
 }
 
+/// PowerShell knows no "not" in brackets: `[!a-z]` is a `!` and the letters.
+#[test]
+fn brackets_are_read_the_way_each_shell_reads_them() {
+    let first = |tool: &str, cmd: &str| of(tool, cmd).targets.first().map(|t| t.path.clone()).unwrap_or_default();
+    for (cmd, path) in [
+        ("Remove-Item [!a-z]*", "[a-z!]*"),
+        ("Remove-Item [^a-z]*.txt", "[a-z^]*.txt"),
+        ("Remove-Item [!-a]*.txt", "?*.txt"),
+        ("Remove-Item src/[!a]*/[^b]?.md", "src/[a!]*/[b^]?.md"),
+        ("Remove-Item [a-c]*.txt", "[a-c]*.txt"),
+        ("Clear-Content [!a-z]*.txt", "[a-z!]*.txt"),
+        ("Get-ChildItem [!a-z]*.txt | Remove-Item", "[a-z!]*.txt"),
+        ("Get-ChildItem -Recurse -Include '[!a-z]*' | Remove-Item", "[a-z!]*"),
+        ("(Get-ChildItem [!a-z]*.txt).Delete()", "[a-z!]*.txt"),
+    ] {
+        assert_eq!(first("PowerShell", cmd), format!("{P}/{path}"), "{cmd}");
+    }
+    assert_eq!(first("Bash", "powershell -Command 'Remove-Item [!a-z]*'"), format!("{P}/[a-z!]*"));
+    // No pattern at all, and one for the file system: the brackets are part of the name.
+    for cmd in ["Remove-Item -LiteralPath '[!a]x.txt'", "ri -lit '[!a]x.txt'", "Remove-Item -LiteralPath:'[!a]x.txt'", "Get-ChildItem -Filter '[!a]*' | Remove-Item", "Get-ChildItem -LiteralPath '[!a]x.txt' -Recurse | Remove-Item"] {
+        let p = of("PowerShell", cmd);
+        let part = |t: &Target| t.path.strip_prefix(&format!("{P}/")).unwrap().split('/').next().unwrap().to_string();
+        assert!(p.targets.iter().any(|t| part_matches_as(&part(t), None, "[!a]x.txt")), "{cmd}: {p:?}");
+    }
+    for (tool, cmd) in [("Bash", "rm [!a-z]*"), ("cmd", "del [!a-z]*"), ("PowerShell", "bash -c 'rm [!a-z]*'")] {
+        assert_eq!(first(tool, cmd), format!("{P}/[!a-z]*"), "{cmd}");
+    }
+}
+
+/// Every way to tell PowerShell to go down into the folders.
+#[test]
+fn a_listing_of_all_folders_below_is_deep() {
+    for list in ["Get-ChildItem -Recurse", "ls -Recurse", "ls -r", "dir -Rec", "gci -rec", "gci -s", "gci -Recurse:$true", "gci -Depth 2", "gci -dep 1"] {
+        for cmd in [format!("{list} -Filter *.tsx | Remove-Item"), format!("{list} *.tsx | rm"), format!("{list} -Include *.tsx | ForEach-Object {{ Remove-Item $_.FullName }}")] {
+            let p = of("PowerShell", &cmd);
+            assert!(!p.targets.is_empty() && p.targets.iter().all(|t| t.deep), "{cmd}: {p:?}");
+        }
+    }
+    for cmd in ["gci *.tsx | ri", "gci -Recurse:$false *.tsx | ri", "gci -Directory old* | ri", "ls -Name *.tsx | rm"] {
+        assert!(of("PowerShell", cmd).targets.iter().all(|t| !t.deep), "{cmd}");
+    }
+    // (For `ls` of Bash it is only the order.)
+    assert!(of("Bash", "ls -r *.tsx | xargs rm").targets.iter().all(|t| !t.deep));
+}
+
+/// Patterns that only zsh knows: what they take is not known, so nothing is promised. A file of
+/// that very name is what Bash takes, so it is counted all the same.
+#[test]
+fn what_only_zsh_expands_is_not_known() {
+    // It asks where any other delete asks whose files are not known.
+    let asked = |cmd: &str| {
+        let a = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(PROJECT.into()), tool: "Bash".into(), kind: ActionKind::Shell { command: cmd.into() } };
+        ["casual", "developer", "strict"].map(|p| crate::guard::assess(&a, &GuardConfig { profile: p.into(), ..Default::default() }, &ctx()).rule)
+    };
+    for (cmd, unknown) in [("rm ^keep.txt", "rm $X"), ("rm -rf ^keep", "rm -rf $X"), ("rm -rf *~keep", "rm -rf $X"), ("rm -rf img<1-5>", "rm -rf $X"), ("rm -rf [\\!a]*", "rm -rf $X")] {
+        assert_eq!(asked(cmd), asked(unknown), "{cmd}");
+    }
+    assert_eq!(asked("rm -rf ^keep")[1], crate::guard::Rule::Ask);
+    for cmd in ["rm ^keep.txt", "rm src/^*.ts", "rm *~keep.txt", "rm *.txt~keep.txt", "rm img<1-5>.png", "rm img<->.png", "rm img<3->.png", "rm =ls", "for f in img<1-5>.png; do rm $f; done", "rm [\\!a-z]*.txt", "rm ['!'a-z]*", "rm [\"^\"a]*"] {
+        assert!(!of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
+    assert!(of("Bash", "rm ^keep.txt").targets.iter().any(|t| t.path == format!("{P}/^keep.txt")));
+    for cmd in ["rm *~", "rm notes.txt~", "rm [^a-z]*", "rm [!a-z]*", "rm ~/x.txt", "rm docume~1/x.txt", "rm a.txt < list.txt", "rm x=1.txt", "rm a-1.txt"] {
+        assert!(of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
+    // `=rm` is where the program `rm` is.
+    assert_eq!(of("Bash", "=rm keep.txt").targets.first().map(|t| t.path.clone()), Some(format!("{P}/keep.txt")));
+    for (tool, cmd) in [("PowerShell", "Remove-Item ^keep.txt"), ("cmd", "del x~keep.txt")] {
+        assert!(of(tool, cmd).unclear.is_empty(), "{cmd}");
+    }
+}
+
 /// What a program writes again goes without a copy when a pattern names it. A backup is not that,
 /// nor a list of exact versions. Neither is a question: it is everyday work in a project.
 #[test]
@@ -321,6 +393,11 @@ fn names_match_parts() {
     assert_eq!(takes(Some("[!A-Z]*"), "[!a-z]*"), ["notes.md", "1.txt"]);
     assert_eq!(takes(None, "[!a-z]*").len(), 3);
     assert_eq!(takes(Some("[!a-z]*.md"), "[!a-z]*.md"), ["README.md"]);
+    // `rm '[id]'*`, `del [id]*`: the brackets can be part of the name.
+    let takes = |part: &str| ["[id].tsx", "i.tsx", "x.tsx", "[x].tsx"].into_iter().filter(|n| part_matches_as(part, Some(part), n)).collect::<Vec<_>>();
+    assert_eq!(takes("[id]*"), ["[id].tsx", "i.tsx"]);
+    assert_eq!(takes("[id].*"), ["[id].tsx", "i.tsx"]);
+    assert_eq!(takes("[id].tsx"), ["[id].tsx", "i.tsx"]);
     // A letter with an accent is one sign, or as many as it has bytes: which, the shell's language says.
     for part in ["?.txt", "??.txt", "[!a-z].txt", "[!a-z][!a-z].txt", "*??.txt"] {
         assert!(part_matches(part, "\u{d1}.txt"), "{part}");

@@ -34,6 +34,12 @@ form of `-Recurse` (`-r`, `-re`) are read the way Bash, PowerShell and cmd read 
 names and the delete (`find ... | grep -v keep | xargs rm`), the question says "up to" that many files. When nobody can
 say which names arrive (`git ls-files | xargs rm`, or behind `sed` or `awk`), it says that.
 
+Brackets mean something else in each shell. In Bash `[!a-z]*` is every name that does not begin with a small letter; in
+PowerShell, which has no "not" there, it is a `!` or a letter. In cmd, in `-Filter` and with `-LiteralPath` a bracket is
+part of the name. Where `[id]*` could be both, the files of both readings are counted and saved. A listing goes as deep
+as PowerShell takes it: `-Recurse` in every short form, `-s`, and `-Depth 2` (there every folder below is counted, so
+fewer files can go than the question says).
+
 It also covers deletes that something else does for the command: `tar --remove-files`, `zip -m`, `7z -sdel`,
 `rclone purge` of a folder on this PC, `forfiles /c "cmd /c del @file"`, `fd -x rm`, `npx rimraf`,
 `git rebase -x "rm ..."`, `[IO.File]::Delete(...)` and `(Get-Item ...).Delete()` in PowerShell, and a command that code
@@ -140,12 +146,9 @@ can put them back." **Changes** lists every file, and those that cannot come bac
   (`can_undo` is false), but in *casual* such a delete inside the project goes ahead without a question.
 - **Moving files with `xargs -I{} mv {} folder/` or in a loop** is not counted. Where a file of that name is
   in the folder already, it is overwritten without a copy. (`mv a.txt folder/` and `find ... -exec mv` are covered.)
-- **Patterns are read the way Bash reads them.** In PowerShell `[!a-z]*` and `[^a-z]*` stand for those letters, not
-  for all others: the wrong files are saved, and the record still says that Undo is possible. zsh's rarer patterns
-  (`img<1-5>.png`, `^keep`, `*~keep`) are taken for names of files that are not there. The same wrong promise is made
-  for a bracket that is part of a name, with a star behind it (`rm '[id]'*`, `del [id]*`).
-- **`Get-ChildItem -Recurse *.log | Remove-Item`** is read whole. With `ls -Recurse`, `gci -rec`, `gci -s` or
-  `gci -Depth 2` only the files in the top folder are saved, and the record still says that Undo is possible.
+- **zsh's own patterns are not worked out**: `img<1-5>.png`, `^keep`, `*~keep`, and `=name` for where a program is.
+  The same goes for a bracket whose first sign is in quotes (`rm [\!a]*`). Such a delete counts as one whose files
+  are not known. (These readings follow zsh's manual; they were not tried with zsh.)
 - **The count is from the moment before the command runs.** Files that appear between the count and the
   command are not saved.
 - **At most 1 second and 20,000 files and folders per command** are looked at, and **at most 2,000 files**
