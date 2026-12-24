@@ -236,7 +236,7 @@
         tried && t.status !== 'not_supported' ? h('p', {}, tried) : null,
         t.skill ? h('p', {}, 'The safety skill is installed: advice for the AI on working safely. It is not a check.') : null,
         hasHooks(t) && AW.trust ? h('p', {}, AW.trust.badge('tool', t.id)) : null,
-        (t.unchecked || []).length ? [h('h3', {}, 'Projects without AgentWarden'), h('p', {}, 'The settings there switch all checks off.'), h('ul', {}, t.unchecked.map(p => h('li', { key: p.folder },
+        (t.unchecked || []).length ? [h('h3', {}, 'Projects without AgentWarden'), h('p', {}, `The settings there switch all checks off${t.unchecked.some(p => p.unsure) ? ', or may do so' : ''}.`), h('ul', {}, t.unchecked.map(p => h('li', { key: p.folder },
           h('span', { class: 'awi-path' }, pathText(p.file)), inFile(p), p.on_purpose ? '. You said this is on purpose. ' : '. ',
           h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': `awi-off-${t.id}-${p.folder}`, 'aria-label': `${p.on_purpose ? 'Warn me again' : 'This is on purpose'}: ${placeOf(p)}`, onclick: () => mean(t, [p], !p.on_purpose) }, p.on_purpose ? 'Warn me again' : 'This is on purpose'))))] : null,
         checks.length ? [h('h3', {}, 'What AgentWarden found'), h('ul', {}, checks.map(c => h('li', {}, c)))] : null,
