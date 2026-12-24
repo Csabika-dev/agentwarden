@@ -351,7 +351,7 @@ pub fn profiles(cfg: &GuardConfig) -> Vec<ProfileInfo> {
     vec![
         p("casual", "Casual", "Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or anything is deleted that Undo cannot bring back. Also asks when your request does not seem to need an action."),
         p("developer", "Developer", "Like Casual. Also asks before programs are installed for the whole PC, files outside the project are changed, or work in the project that was never committed is thrown away."),
-        p("strict", "Strict", "Asks before almost every change and every new website. Blocks the most dangerous actions."),
+        p("strict", "Strict", "Edits in the project and its own commands, such as tests, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing, deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions."),
         p("custom", "Custom", "You choose allow, ask or block for each kind of action."),
     ]
 }

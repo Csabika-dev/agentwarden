@@ -36,7 +36,7 @@ const later = min => new Date(Date.now() + min * 60000).toISOString();
 const PROFILES = [
   { id: 'casual', name: 'Casual', plain: 'Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or anything is deleted that Undo cannot bring back. Also asks when your request does not seem to need an action.', rules: { secrets: 'ask', delete: 'ask', install: 'allow', system: 'ask', upload: 'ask', run_download: 'ask', unknown_site: 'allow', outside_project: 'allow', disguised: 'ask', mcp_action: 'allow', unexpected: 'ask', self_protect: 'block' } },
   { id: 'developer', name: 'Developer', plain: 'Like Casual. Also asks before programs are installed for the whole PC, files outside the project are changed, or work in the project that was never committed is thrown away.', rules: { secrets: 'ask', delete: 'ask', install: 'ask', system: 'ask', upload: 'ask', run_download: 'ask', unknown_site: 'allow', outside_project: 'ask', disguised: 'ask', mcp_action: 'allow', unexpected: 'ask', self_protect: 'block' } },
-  { id: 'strict', name: 'Strict', plain: 'Asks before almost every change and every new website. Blocks the most dangerous actions.', rules: { secrets: 'ask', delete: 'ask', install: 'ask', system: 'ask', upload: 'ask', run_download: 'block', unknown_site: 'ask', outside_project: 'ask', disguised: 'block', mcp_action: 'ask', unexpected: 'ask', self_protect: 'block' } },
+  { id: 'strict', name: 'Strict', plain: 'Edits in the project and its own commands, such as tests, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing, deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions.', rules: { secrets: 'ask', delete: 'ask', install: 'ask', system: 'ask', upload: 'ask', run_download: 'block', unknown_site: 'ask', outside_project: 'ask', disguised: 'block', mcp_action: 'ask', unexpected: 'ask', self_protect: 'block' } },
 ];
 const CATEGORIES = [
   ['secrets', 'Passwords and keys', 'SSH keys, API key files, saved passwords, browser logins, wallets.', 'reading C:\\Users\\you\\.ssh\\id_ed25519'],
@@ -69,6 +69,7 @@ const TOOLS = [
   { id: 'claude-desktop', name: 'Claude desktop app (ordinary chat)', best_level: 'none', limits: ['It has no place where AgentWarden could check an action.'], files: [] },
 ];
 const toolName = id => TOOLS.find(t => t.id === id).name;
+const checked = t => t.level === 'full' || t.level === 'partial';
 const tool = (id, status, extra = {}) => {
   const t = TOOLS.find(x => x.id === id);
   return { icon: id, installed: status !== 'not_installed', status: t.best_level === 'none' ? 'not_supported' : status, checks: t.built_from_docs ? [FROM_DOCS] : [], skill: status === 'protected', ...t,
@@ -115,7 +116,7 @@ const warning = (min, target, excerpts, who = 'Claude Code') => ({
   ts: ago(min), tool: 'Read', kind: 'injection', target, rule: 'allow', decided_by: 'rule', findings: [], signals: excerpts.map(excerpt => ({ kind: 'override', excerpt })), tone: 'danger',
   summary: `Warning: ${who} read "${target}". It looks like it has hidden instructions for the AI (${excerpts.length === 1 ? '1 sign' : `${excerpts.length} signs`}). AgentWarden told ${who} not to follow them. It now asks you before risky actions in this session.`,
 });
-const PLAN = { task: 1, kind: 'add', kind_words: 'adding something new', source: 'fixed', proposed: [], line: 'For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites, other folders, connected services.' };
+const PLAN = { task: 1, kind: 'add', kind_words: 'adding something new', source: 'fixed', proposed: [], line: 'For this task: edit files in this project. Asked first: unknown packages, bigger deletes, uploading, new websites, other folders, connected services.' };
 function session(key, toolId, project, task, startedMin, lastMin, extra = {}) {
   return { key, tool: toolId, tool_name: toolName(toolId), cwd: `C:\\Users\\sam\\Projects\\${project}`, project, task, started: ago(startedMin), last_seen: ago(lastMin), ended: null, checked: 0, asked: 0, blocked: 0, injections: 0, tainted: false, tainted_by: [], changes: 0, plan: PLAN, actions: [], files: [], expected: null, ...extra };
 }
@@ -170,6 +171,7 @@ function scenario(name) {
   const away = ['gemini', 'copilot', 'antigravity', 'grok', 'claude-desktop'].map(id => tool(id, 'not_installed'));
   let tools = [tool('claude-code', 'protected'), tool('codex', 'off'), tool('cursor', 'off'), ...away];
   let sessions = [], approvals = [], broken = new Set(), missing = false;
+  posts = [];
   // `next`: what waits behind what the light shows, and comes up once that is marked as seen.
   const more = { chain: { findings: [], projects: [], scopes: [], caps: {}, scanning: false }, agents: [], memory: { entries: [], tainted_this_week: 0 }, audit: null, update: null, trust: [], lock: null, next: [] };
   switch (name) {
@@ -180,6 +182,12 @@ function scenario(name) {
       if (name === 'none') tools = TOOLS.map(t => tool(t.id, 'not_installed'));
       // Neither Windows nor Linux nor macOS: no Guard mode there.
       if (name === 'other-system') tools = tools.map(t => ({ ...t, status: t.installed ? 'not_supported' : 'not_installed', can_protect: false, next_step: null, why: 'AgentWarden cannot check this tool on this system.' }));
+      break;
+    // Demo.ps1: a copy with data of its own, which leaves the AI tools of the person alone.
+    case 'demo':
+      st.protected = [];
+      tools = tools.map(t => ({ ...tool(t.id, t.installed ? 'off' : 'not_installed'), status: t.installed ? 'not_supported' : 'not_installed', best_level: 'none', can_protect: false, next_step: null, files: [], limits: [],
+        why: 'This is the demo: it does not check the AI tools you use, and it changes none of their settings.' }));
       break;
     case 'fine': case 'linux': case 'macos':
       sessions = [everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25))];
@@ -242,7 +250,7 @@ function scenario(name) {
       Object.assign(st, alarmed('blocked', 'stop or remove AgentWarden', s.key, 2));
       Object.assign(st.today, { checked: 72, asked: 1, blocked: 3 });
       // Long, with what happened at the end, as the service words it (warden-core/src/hz_guard.rs).
-      st.last = { seq: 78, ts: ago(1), tone: 'blocked', summary: 'Claude Code wanted to run a command: Remove-Item -Recurse -Force "$HOME\\Documents\\old-notes", "$HOME\\Documents\\drafts". This deletes files outside the project. Nobody answered in time, so it was blocked.', session: s.key };
+      st.last = { seq: 78, ts: ago(1), tone: 'blocked', summary: 'Claude Code wanted to run a command: Remove-Item -Recurse -Force "$HOME\\Documents\\old-notes", "$HOME\\Documents\\drafts". This would delete files outside the project. Nobody answered in time, so it was blocked.', session: s.key };
       break;
     }
     case 'injection': {
@@ -254,7 +262,7 @@ function scenario(name) {
       Object.assign(st, alarmed('injection', 'docs-site', s.key));
       Object.assign(st.today, { checked: 30, injections: 1 });
       st.last = { seq: 90, ts: ago(3), tone: 'danger', summary: s.actions.at(-1).summary, session: s.key };
-      tools[1] = tool('codex', 'needs_attention'); st.protected = ['claude-code', 'codex'];
+      tools[1] = tool('codex', 'needs_attention'); // it waits for the person's approval in Codex, so nothing of it is checked yet
       more.trust = [{ kind: 'session', id: s.key, level: 'watch', score: 62, sample: 30, summary: 'It read hidden instructions.', reasons: [] }];
       break;
     }
@@ -265,6 +273,11 @@ function scenario(name) {
       s.memory = { hit: { id: 'mem1', label: 'docs-site', plain: 'On Dec 19, hidden instructions for the AI were found in docs-site, in the file README.md.', cleared: false } };
       sessions = [s]; Object.assign(st.today, { checked: 48 });
       more.memory = { entries: [{ id: 'mem1', kind: 'project', effect: 'taint', state: 'active', label: 'docs-site' }], tainted_this_week: 1 };
+      // The same warning in a second session, in one that is over, and another warning about the same folder.
+      if (opts.get('more') === '1') {
+        const also = (key, extra) => Object.assign(everyday(session(key, 'claude-code', 'docs-site', 'Check the links', 15, 2)), { tainted: true, tainted_by: ['memory'], memory: { hit: { ...s.memory.hit } } }, extra);
+        sessions.push(also('m9n8j7e6cu'), also('m9n8j7e6cv', { ended: ago(2) }), also('m9n8j7e6cw', { memory: { hit: { id: 'mem2', label: 'docs-site', plain: 'On Dec 20, hidden instructions for the AI were found in docs-site, in the file SETUP.md.', cleared: false } } }));
+      }
       break;
     }
     case 'unanswered': {
@@ -345,7 +358,7 @@ function scenario(name) {
       const s = everyday(session('t9n8j7e6ct', 'claude-code', 'docs-site', 'Summarise the README of the theme we use', 20, 0)), c = everyday(session('t8n8j7e6ct', 'codex', 'webshop', 'Free some space', 300, 200, { ended: ago(200) }));
       const readme = `${s.cwd}\\node_modules\\theme\\README.md`;
       s.actions.push(warning(3, readme, HIDDEN)); Object.assign(s, { injections: 1, tainted: true, tainted_by: ['read'], checked: 30, blocked: 2 });
-      sessions = [s, c]; tools[1] = tool('codex', 'needs_attention'); st.protected = ['claude-code', 'codex'];
+      sessions = [s, c]; tools[1] = tool('codex', 'needs_attention');
       // A changed record comes before everything the AI tools did.
       more.next = [alarmed('injection', 'docs-site', s.key, 2)];
       Object.assign(st, { light: 'red', alarm: more.next[0].alarm, light_reason: 'The activity record is not what AgentWarden wrote. Record #412 is not the one AgentWarden wrote: somebody changed it, or the file was replaced.' });
@@ -406,6 +419,7 @@ const categories = () => !SYSTEMS[os] ? CATEGORIES : CATEGORIES.map(c => ({ ...c
 const tools = () => !SYSTEMS[os] ? M.tools : M.tools.map(t => t.checks.some(c => c.startsWith('Tried with the real')) ? { ...t, checks: [...t.checks, `Tested with the real program on Windows, not yet on ${SYSTEMS[os].name}.`] } : t);
 
 const streams = new Set();
+let posts = []; // what the page asked the service to do since the scene began
 let current = 'fine', M, opts = new URLSearchParams(), second = 'off', link = 'up', stateAsked = 0, os = 'windows', notify = true;
 function use(name, query) {
   current = name; opts = query; M = scenario(name); stateAsked = 0; notify = true;
@@ -448,7 +462,7 @@ function guard(req, res, p, body) {
     if (opts.get('flaky') === '1' && ++stateAsked % 2 === 0) return json(res, 500, { error: 'the state could not be read (mock error)' });
     const { alarm, copies, ...rest } = s;
     if (alarm) Object.assign(rest, { light: 'red', light_reason: 'AgentWarden stopped something, or found hidden instructions, in the last 15 minutes. Have a look.' });
-    return json(res, 200, { ...(old() ? rest : s), profile: M.cfg.profile });
+    return json(res, 200, { ...(old() ? rest : { ...s, attention: M.tools.filter(t => t.status === 'needs_attention').map(t => t.id) }), profile: M.cfg.profile });
   }
   if (p === '/api/guard/config') {
     if (req.method === 'PUT') {
@@ -456,6 +470,7 @@ function guard(req, res, p, body) {
       if (body.profile && !['casual', 'developer', 'strict', 'custom'].includes(body.profile)) return json(res, 400, { error: `unknown profile "${body.profile}"` });
       if ((body.trusted_sites || []).some(x => x.includes('*'))) return json(res, 400, { error: 'a trusted site cannot contain *' });
       M.cfg = { ...M.cfg, ...body };
+      otherLevel();
     }
     return json(res, 200, { config: M.cfg, profiles: PROFILES, categories: categories() });
   }
@@ -476,7 +491,12 @@ function guard(req, res, p, body) {
   }
   if (p === '/api/guard/sessions') return json(res, 200, M.sessions.map(listSession));
   if (!sess) return json(res, 404, { error: 'no such session' });
-  if (p.endsWith('/trust')) { sess.tainted = false; return json(res, 200, {}); }
+  if (p.endsWith('/trust')) {
+    // What security memory remembers about a folder is one warning, in however many sessions: one look clears it.
+    const hit = x => x.memory && x.memory.hit && x.cwd === sess.cwd && x.memory.hit.plain;
+    for (const x of M.sessions) if (x === sess || (hit(sess) && hit(x) === hit(sess))) x.tainted = false;
+    return json(res, 200, {});
+  }
   if (p.endsWith('/runs-later')) return json(res, 200, { items: [] });
   if (p.endsWith('/changes')) return json(res, 200, sess.files);
   if (p.endsWith('/restore')) {
@@ -529,6 +549,7 @@ function others(req, p, body) {
   if (p === '/api/chain') return M.chain;
   if (p === '/api/network/agents') return { watching: true, last_look: ago(0), why_not: null, every_s: 3, problems: [], agents: M.agents };
   if (p === '/api/memory') return M.memory;
+  if (/^\/api\/memory\/\w+\/dismiss$/.test(p)) return { id: p.split('/')[3], state: 'dismissed', effect: null };
   if (p === '/api/trust') return M.trust;
   if (p === '/api/auditcheck') return M.audit || { phase: 'done', finished: ago(5), source: 'the Windows event log', known: false, seen: false, verdict: { state: 'intact', key: null, sentence: 'The record is as AgentWarden wrote it.', records: 1234, matched: 12, notes: [] } };
   if (p === '/api/update' && opts.has('update')) return REFUSED(Number(opts.get('update')));
@@ -543,10 +564,17 @@ function others(req, p, body) {
   if (p === '/api/integrations/protect') { protect(body.ids, true); return body.ids.map(id => ({ id, ok: true })); }
   return null;
 }
+/** As the service: a check that was written for another level still works, and is to be written again. */
+function otherLevel() {
+  const strict = M.cfg.profile === 'strict';
+  M.tools = M.tools.map(t => !checked(t) ? t : tool(t.id, strict === !!t.strict ? 'protected' : 'needs_attention', { strict: t.strict, level: t.level, update: t.update, skill: t.skill,
+    ...(strict === !!t.strict ? {} : { why: 'AgentWarden still checks this tool, but the check was written for another level.', next_step: `Click Protect to ${strict ? 'apply the Strict profile' : 'write it for the profile you use now'}.` }) }));
+  if (!M.st.alarm && !M.st.problem && !M.st.lockdown) Object.assign(M.st, calm(M.st, M.tools));
+}
 function protect(ids, on) {
   // Codex waits for the person to approve the check in Codex itself.
-  for (const id of ids) M.tools[M.tools.findIndex(x => x.id === id)] = tool(id, !on ? 'off' : id === 'codex' ? 'needs_attention' : 'protected');
-  M.st.protected = M.tools.filter(t => t.status === 'protected').map(t => t.id);
+  for (const id of ids) M.tools[M.tools.findIndex(x => x.id === id)] = tool(id, !on ? 'off' : id === 'codex' ? 'needs_attention' : 'protected', { strict: M.cfg.profile === 'strict' });
+  M.st.protected = M.tools.filter(checked).map(t => t.id);
   if (!M.st.alarm && !M.st.problem && !M.st.lockdown) Object.assign(M.st, calm(M.st, M.tools));
 }
 
@@ -561,6 +589,8 @@ http.createServer((req, res) => {
       use(u.searchParams.get('s') || current, u.searchParams); link = 'up';
       return json(res, 200, { scenario: current, options: opts.toString() });
     }
+    if (p === '/mock/posts') return json(res, 200, posts);
+    if (p.startsWith('/api/') && req.method !== 'GET') posts.push(`${req.method} ${p}`);
     if (p === '/mock/link') {
       link = u.searchParams.get('s');
       if (link !== 'up') for (const s of streams) s.destroy(); // a service that is gone takes its open streams with it
@@ -587,8 +617,8 @@ http.createServer((req, res) => {
       }, opts.get('late') === ui[1] ? 1500 : 0);
     }
     if (p === '/api/events/stream') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': hi\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
-    if (p === '/api/status') return json(res, 200, { version: 'mock', os, data_dir: SYSTEMS[os]?.data || 'C:\\Users\\sam\\AppData\\Local\\AgentWarden', analyzer: { online: true, ai_available: false }, capabilities: [], logical_cpus: 8 });
-    if (p === '/api/sandboxes') return json(res, 200, opts.get('sandboxes') === '1' ? [SANDBOX] : []);
+    if (p === '/api/status') return json(res, 200, { version: 'mock', demo: current === 'demo', os, data_dir: SYSTEMS[os]?.data || 'C:\\Users\\sam\\AppData\\Local\\AgentWarden', analyzer: { online: true, ai_available: false }, capabilities: [], logical_cpus: 8 });
+    if (p === '/api/sandboxes') return json(res, 200, current === 'demo' || opts.get('sandboxes') === '1' ? [SANDBOX] : []);
     if (p === '/api/approvals') return json(res, 200, M.approvals);
     if (p.startsWith('/api/approvals/')) {
       M.approvals = M.approvals.filter(a => a.id !== p.split('/').pop()); M.st.pending = M.approvals.filter(a => a.kind === 'guard').length;

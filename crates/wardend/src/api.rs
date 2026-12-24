@@ -392,6 +392,9 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
     if let Some(problem) = warden_secrets::key_problem(&app.data) {
         st["api_key_problem"] = json!(problem);
     }
+    if crate::state::is_demo(&app.data) {
+        st["demo"] = json!(true);
+    }
     Json(st)
 }
 

@@ -61,9 +61,13 @@ built first. What is different on the other two, and which tests ran there:
      throwaway files (`/tmp`, `%TEMP%`), caches of programs (`~/.cache/pip`,
      `~/.npm/_cacache`), folders that tools build again whose name says so
      (`../api/node_modules`), and files the session made itself.
-   - **Strict**: asks about every kind of risk, also the small ones, and blocks
-     the dangerous cases: reading your keys and passwords, dangerous system
-     changes, downloading and running programs, and disguised commands.
+   - **Strict**: edits in the project and its own commands, such as tests, go
+     ahead when your request needs them. It asks before riskier steps that your
+     request names, also small ones (installing, deleting, uploading, new
+     websites), and refuses them when your request does not name them (see
+     [Automatic permissions](auto-permissions.md)). It blocks the dangerous
+     cases: reading your keys and passwords, dangerous system changes,
+     downloading and running programs, and disguised commands.
    - **Custom**: your own allow / ask / block per kind. Small everyday cases (a
      file in the project, the project's own packages) stay allowed.
 3. Work as usual. When something needs your answer, the AI tool asks you itself

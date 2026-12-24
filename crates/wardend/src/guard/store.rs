@@ -209,6 +209,20 @@ impl Session {
         self.files.iter().filter(|f| f.made()).map(|f| f.path.clone()).collect()
     }
 
+    /// What makes this session ask, when that is only what security memory remembers of its folder:
+    /// the folder and what was found there. None for one that read something of the kind itself.
+    pub fn remembered_warning(&self) -> Option<(String, String)> {
+        let only = self.tainted && !self.tainted_by.is_empty() && self.tainted_by.iter().all(|by| by == "memory");
+        only.then(|| (self.cwd.as_deref().map_or_else(|| self.key.clone(), super::backup::norm_of), self.memory_note.clone()))
+    }
+
+    /// The person says that the warning was looked at. False: there was none.
+    pub fn clear_warning(&mut self) -> bool {
+        self.memory_note.clear();
+        self.tainted_by.clear();
+        std::mem::take(&mut self.tainted)
+    }
+
     /// Whether its tool is still at work on it, as far as AgentWarden can tell.
     fn running(&self) -> bool {
         !self.ended && parse_time(&self.last_seen).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(RUNNING_MINUTES))
@@ -863,8 +877,7 @@ impl Guard {
     pub fn state(&self, app: &AppRef) -> Value {
         let paused = self.paused(app, None);
         let tools = crate::integrations::list(app);
-        let with_status = |status: &str| tools.iter().filter(|t| t["status"] == status).collect::<Vec<_>>();
-        let protected: Vec<&Value> = with_status("protected").iter().map(|t| &t["id"]).collect();
+        let (protected, attention) = crate::integrations::checked_and_waiting(&tools);
         let pending = self.pending();
         let s = self.saved.lock().unwrap().clone();
         let first = self.first(app, &s, pending);
@@ -876,7 +889,7 @@ impl Guard {
         } else if let Some(p) = &paused {
             let until = parse_time(&p.until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
             ("yellow", hz_light::paused(p.tool.as_deref(), &until))
-        } else if let Some(t) = with_status("needs_attention").first() {
+        } else if let Some(t) = tools.iter().find(|t| attention.contains(&&t["id"])) {
             ("yellow", format!("{} needs attention.", clip(t["name"].as_str().unwrap_or("An AI tool"), 60)))
         } else if protected.is_empty() {
             ("green", hz_light::NONE_PROTECTED.to_string())
@@ -886,7 +899,7 @@ impl Guard {
         let alarm = s.called().map(|(c, more)| c.view(more));
         let today = if s.today_date == chrono::Local::now().format("%Y-%m-%d").to_string() { s.today } else { Today::default() };
         json!({
-            "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected,
+            "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected, "attention": attention,
             "pending": pending, "today": today, "last": s.last, "lockdown": crate::lockdown::is_on(app),
             "problem": problem, "problem_stays": problem.is_some_and(stays), "changes_noted": self.changes_noted.load(Ordering::Relaxed),
             "copies": { "bytes": self.copied(), "limit_bytes": super::backup::max_total(&self.data) },
@@ -1011,6 +1024,26 @@ impl Guard {
         let out = f(ss.all.get_mut(key)?);
         ss.dirty.insert(key.to_string());
         Some(out)
+    }
+
+    /// Clears a warning from security memory in every session that has it. Returns them: key and tool.
+    pub fn clear_same_warning(&self, warning: &(String, String)) -> Vec<(String, String)> {
+        let mut ss = self.sessions.lock().unwrap();
+        let Sessions { all, dirty, .. } = &mut *ss;
+        let same = all.values_mut().filter(|s| s.remembered_warning().as_ref() == Some(warning));
+        same.map(|s| {
+            s.clear_warning();
+            dirty.insert(s.key.clone());
+            (s.key.clone(), s.tool.clone())
+        })
+        .collect()
+    }
+
+    /// The person cleared the warning about what this session read: the light no longer calls it
+    /// out. Whatever else it calls out stays.
+    pub fn not_called_out(&self, key: &str) {
+        self.saved.lock().unwrap().alarms.retain(|c| c.session != key || c.alarm.kind != hz_light::Kind::Injection);
+        self.saved_dirty.store(true, Ordering::Relaxed);
     }
 
     /// The key of a tool's session, if Guard mode has seen it.
