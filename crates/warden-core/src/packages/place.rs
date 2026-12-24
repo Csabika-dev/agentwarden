@@ -1,7 +1,7 @@
 //! Where a package comes from when a command names another place than the registry everybody uses:
 //! an address, another registry, a folder or a file. The name of a package says nothing then:
 //! `zod` from `evil.example` is whatever lies there.
-use super::{asks, plain_program, takes_value, Asks, Registry, Words};
+use super::{asks, option_of, plain_program, takes_value, Asks, Registry, Words};
 use crate::guard::{named, quoted};
 
 /// A place a command brings packages from.
@@ -166,7 +166,8 @@ fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Place>) {
     while let Some(w) = rest.get(k) {
         k += 1;
         if w.starts_with('-') && w.len() > 1 {
-            let (option, joined) = w.split_once('=').map_or((*w, None), |(o, v)| (o, Some(v)));
+            let (option, joined) = option_of(registry, &program, w);
+            let option = option.as_str();
             if SETTINGS.contains(&option) {
                 add(joined.or_else(|| rest.get(k).copied()).and_then(settings), out);
                 k += usize::from(joined.is_none());
