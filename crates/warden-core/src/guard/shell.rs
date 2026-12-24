@@ -56,6 +56,12 @@ const TOO_MANY: &str = "delete more files than AgentWarden can look up";
 pub(super) const LET_GO: [&str; 5] =
     [THE_GIT_FOLDER, EVERY_FILE, "delete the files in the project that git does not track", "throw away every change in the project that is not committed", NOT_KNOWN];
 
+/// Deletes that no level lets go ahead, whatever the person would answer (`super::rule_of_finding`):
+/// nobody needs an AI tool for them, and one tired yes is enough to lose everything.
+pub(super) fn never(what: &str) -> bool {
+    matches!(what, "delete a whole drive" | "delete your whole home folder") || what.starts_with("delete every user's files on this ")
+}
+
 /// How deep one command that starts another is followed, here and in the publish rules.
 pub(crate) const MAX_LAYERS: usize = 8;
 /// Words that start another command of the same line.
@@ -582,7 +588,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
     while i < c.len() {
         let ch = sign(c[i], sh);
         let next = c.get(i + 1).copied();
-        if sh == Sh::Ps && in_word && (ch == '#' || (ch == '<' && next == Some('#'))) && brackets::ends_word(&c, i, &word, &quoted) {
+        if sh == Sh::Ps && in_word && (ch == '#' || (ch == '<' && next == Some('#')) || brackets::next_word(&c, i)) && brackets::ends_word(&c, i, &word, &quoted) {
             end_word!();
         }
         match ch {
