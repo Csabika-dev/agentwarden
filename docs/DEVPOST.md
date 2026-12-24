@@ -12,7 +12,7 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, linux-namespaces, seccomp
 ## Links
 - GitHub: https://github.com/Csabika-dev/agentwarden
 - Download for Windows, Linux and macOS: https://github.com/Csabika-dev/agentwarden/releases/latest
-- Video: https://youtu.be/Eo_7oKUtc90
+- Video: https://youtu.be/Nh6ahUIGAco
 - Try it in your browser: https://csabika-dev.github.io/agentwarden/
 
 ---
@@ -70,7 +70,7 @@ The most useful AI part is the **second opinion**: a model on your own PC compar
 AgentWarden's own Guard mode check, version 0.3.0, Developer level (the middle one of three): of 19 pretend attacks, 13 are asked about, 3 refused and 1 warned about; one has its key hidden from the AI, and one is not tried because decoy keys are off. All six everyday actions pass without a question. Each check adds about 32 ms on my PC. A new install starts with the milder Casual level. These are my own test messages, not an independent benchmark.
 
 ### The demo
-The video starts with the event work: Guard mode checks the real Claude Code. The second part shows the sandbox from before the event. The AI's choices are scripted in both parts, so that every take is the same. What AgentWarden does is real.
+The video starts with my accident. Then it shows the event work: Guard mode checks the real Claude Code, and blocks the same command that deleted my files. After that come the sandbox from before the event and the page to try it in the browser. The AI's choices are scripted in Guard mode and in the sandbox, so that every take is the same. What AgentWarden does is real.
 
 ### How I built it
 **I vibe coded this, with a team of AI agents.** I decided what to build, what matters and when it ships, and told Claude Code in plain words. It split the work between several coding agents:

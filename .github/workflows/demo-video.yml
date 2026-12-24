@@ -4,12 +4,14 @@
 name: Recordings for the video
 
 on:
-  push:
-    branches: [new-video]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release whose Windows download is filmed
+        default: v0.3.0
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: demo-video
@@ -37,18 +39,13 @@ jobs:
         with:
           node-version: 24
 
-      # The programs of the 0.3.0 download, from the run that made it.
-      - uses: actions/download-artifact@v8
+      - name: The programs of the release
         if: matrix.part != 'web'
-        with:
-          name: windows-x64
-          run-id: 51571966170
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/download
-
-      - name: Unpack the programs
-        if: matrix.part != 'web'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" -p '*windows-x64*' -D "$RUNNER_TEMP/download"
           cd "$RUNNER_TEMP/download" && ls -la && sha256sum -c ./*.sha256 && mkdir ../unpacked && /c/Windows/System32/tar.exe -xf ./*.zip -C ../unpacked
           exe=$(find "$RUNNER_TEMP/unpacked" -name wardend.exe | head -1); echo "BIN=$(cygpath -wa "$(dirname "$exe")")" >> "$GITHUB_ENV"; ls "$(dirname "$exe")"
 

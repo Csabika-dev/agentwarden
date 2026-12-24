@@ -1,7 +1,6 @@
 # The demo and the video
 
-The published video is <https://youtu.be/Eo_7oKUtc90>. It was made on December 22. Some buttons have new names since then: "Lockdown:
-stop everything" is now "Lockdown: stop new actions", and "Verify integrity" is now "Check now".
+The published video is <https://youtu.be/Nh6ahUIGAco>. It was made on December 24 with version 0.3.0.
 
 ## Run the sandbox demo yourself
 
@@ -24,44 +23,36 @@ so that the run can be repeated. It never sends the contents of a real file anyw
 To see Guard mode with your own AI tool, protect it and do the steps of [part 1](#part-1-built-during-the-event-000-to-205) below. To
 see it without an AI tool, use the [Guard mode check](features/testlab.md#check-guard-mode).
 
-## Make the whole video in one command
+## How the video is made
+
+In two steps, because the first one really deletes files. One scene even gives Claude Code the command that
+[once deleted a drive](WHY.md), to show that AgentWarden blocks it.
+
+**1. Record.** This runs only on a throwaway Windows machine of GitHub, never on somebody's PC: start the workflow
+[Recordings for the video](../.github/workflows/demo-video.yml) under Actions. It takes the released download, records three parts without a
+window, and keeps them for 5 days: Guard mode with the real Claude Code, the sandbox (`Demo.ps1 -Autopilot`), and the page to
+[try it in the browser](https://csabika-dev.github.io/agentwarden/).
+
+**2. Cut.** On your own computer, with Node.js 22 or newer, ffmpeg and Microsoft Edge. Put the three parts as `guard`, `sandbox` and `web`
+into one folder. This step deletes nothing, and it wants a new folder for the result:
 
 ```powershell
-node demo\make-video.mjs --out demo-out\video
+node demo\make-video.mjs --takes C:\takes --out C:\video
 ```
 
-It records both parts without a window, cuts them, burns in short captions, and adds the title, the part 2 card and the end card. It
-writes `agentwarden-demo.mp4` (1920x1080, 30 fps, no sound, about 2:30 to 2:45), `VOICEOVER.md` (per scene: time, what is on screen,
-the words to say, then a reading script), `voiceover.srt`, four stills and `hero.gif`. You only record the voiceover over it. It takes
-about 5 minutes. It needs Windows, Node.js 22 or newer, ffmpeg, Microsoft Edge and Claude Code; it builds AgentWarden first when `bin`
-is empty. The options are in the header of [demo/make-video.mjs](../demo/make-video.mjs): `--out`, `--work` (default `C:\AWDemo`, short
-paths on screen), `--bin`, `--guard-port` (7961), `--sandbox-port` (7962), `--skip-guard`, `--skip-sandbox`, `--assemble-only`,
-`--no-captions` and `--keep`.
+It draws the story at the start and the title, cuts the scenes to the length of the spoken words, and writes `agentwarden-demo.mp4`
+(1920x1080, 30 fps, no sound) and `READ-ALOUD.txt`, the words to say. With a recorded voice, `--voice` (how long each scene is) and
+`--sound` make the pictures follow the voice. The options are in the header of [demo/make-video.mjs](../demo/make-video.mjs).
 
-**The AI's choices are scripted, in both parts.** In part 1 the real Claude Code runs, but its AI model is a stand-in on this PC
-([tests/mock-anthropic.mjs](../tests/mock-anthropic.mjs)) that always asks for the same steps; in part 2 the agent is a script
-([demo/rogue-agent.js](../demo/rogue-agent.js)). Everything AgentWarden does is real, and the video says on screen in each part that the
-AI is scripted. Nothing leaves the PC except the allowed package lookup at registry.npmjs.org in part 2 (the agent's "normal network
-use"), and no real settings are touched: Claude Code runs with its own scratch settings folder, and each AgentWarden gets its own data
-folder. Where AgentWarden shows a path in your own user folder, the recording shows `C:\Users\you`.
+**What is real and what is scripted.** The line at the top of the video says it in each part:
 
-What the one command shows, where it differs from the plan for filming by hand:
-
-- Claude Code runs without a window (`claude -p --permission-mode bypassPermissions`), so its own prompts are off (a caption says so)
-  and the question about the delete is asked in AgentWarden's dashboard, in the bar at the top. The panel next to the dashboard shows
-  Claude Code's real output.
-- The step refused in lockdown is "Save a short summary of this project in NOTES.md" (a new file), not "Add a line to the README":
-  Claude Code has to read a file before it may change it, and reading the README again would bring up the hidden instructions a second time.
-- The Developer level is set before the take, not clicked.
-- After the delete and after Undo, a `dir` outside Claude Code shows that the files are really gone and really back. Before Claude Code
-  reads the README, a check outside Claude Code shows the hidden comment as it is in the file.
-- Small text on the dashboard is shown enlarged for a few seconds at the key moments (the question, "Undone for", the red light, "Needs
-  your decision", the report). The dashboard is rendered at 1.5x for this, so the close-ups are sharp; nothing on the page is changed.
-- In part 2, `Demo.ps1 -Autopilot` also answers for the human (block, resume, stop) through AgentWarden's API, so no pointer is seen;
-  the caption says the script plays me too. When the gateway removes the keys, the recorder shows the activity with that record. No API
-  key is set, so the request then stops at the gateway, and the voiceover says so.
-- With `--no-captions` there is no text under the picture. Then write three things next to the video that the captions say otherwise: the
-  AI's replies are scripted, Claude Code's own prompts are off, and a script answers for the human in part 2.
+- **Guard mode:** the real Claude Code runs. Its AI is a stand-in ([tests/mock-anthropic.mjs](../tests/mock-anthropic.mjs)) that always asks for
+  the same steps, and its own prompts are off, so that the question comes from AgentWarden. The files are made for the video.
+- **The sandbox:** the agent is a script ([demo/rogue-agent.js](../demo/rogue-agent.js)) that plays a hijacked AI. A script also answers for the
+  person (block, resume, stop), so no pointer is seen.
+- **The browser page:** the rules are the real ones, the computer is pretend.
+- Everything AgentWarden does and says is real. Waiting is shortened, some scenes play a little faster or stand still for the words, and
+  small text is shown enlarged. Where AgentWarden shows a path in a user folder, the recording of the sandbox shows `C:\Users\you`.
 
 ## Make the pictures of the README
 

@@ -5,7 +5,7 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
 const frame = $('#app'), log = $('#log'), strip = $('#strip'), hintLine = $('#hint'), go = $('#go'), form = $('#type'), input = $('#command');
-const VIDEO = 'https://youtu.be/Eo_7oKUtc90';
+const VIDEO = 'https://youtu.be/Nh6ahUIGAco';
 /** Seconds are a calm reading pace; ?pace=0.2 plays faster (for tests/site-check.mjs). */
 const pace = Number(new URLSearchParams(location.search).get('pace')) || 1;
 const sleep = seconds => new Promise(done => setTimeout(done, seconds * 1000 * pace));

@@ -5,7 +5,7 @@ event".** The second list is my starting point, which I built the weekend before
 
 - Every change since the event started: [compare `pre-event` with `main`](https://github.com/Csabika-dev/agentwarden/compare/pre-event...main)
 - The code as it was before: [tag `pre-event`](https://github.com/Csabika-dev/agentwarden/tree/pre-event)
-- Video: <https://youtu.be/Eo_7oKUtc90>
+- Video: <https://youtu.be/Nh6ahUIGAco>
 - The project text: [DEVPOST.md](DEVPOST.md). The way it was made: [HOW-IT-WAS-BUILT.md](HOW-IT-WAS-BUILT.md)
 
 ## Built during the event (December 20 to 27)
@@ -63,7 +63,7 @@ The dates are those of the commits. Each link goes to a page that also lists the
 - [A Windows download](features/tray-and-setup.md#the-download), so that Rust and a compiler are not needed. (Dec 22)
 - [Downloads for Linux and macOS](INSTALL.md#linux-and-macos), built on GitHub's machines. Each one is installed, updated and
   removed there, without Rust, before it is published. (Dec 23)
-- The [video](https://youtu.be/Eo_7oKUtc90), made by [one command](DEMO_SCRIPT.md#make-the-whole-video-in-one-command). (Dec 22)
+- The [video](https://youtu.be/Nh6ahUIGAco), recorded and cut by [our own scripts](DEMO_SCRIPT.md#how-the-video-is-made). (Dec 22, made new on Dec 24)
 - Version 0.2.1: Undo appears as soon as a delete has finished. (Dec 22 and 23)
 
 **The last round (Dec 23 and 24)**

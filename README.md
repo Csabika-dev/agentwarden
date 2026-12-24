@@ -5,7 +5,7 @@ Your AI coding tool can delete your files, read your passwords and obey a senten
 
 ![Claude Code wants to delete a folder outside the project. AgentWarden asks first and says it is 12 files. After a yes they are deleted, and Undo brings all 12 back](docs/images/guard-question.gif)
 
-- **[Watch the video](https://youtu.be/Eo_7oKUtc90)** (2 min 37 s)
+- **[Watch the video](https://youtu.be/Nh6ahUIGAco)** (2 min 16 s)
 - **[Download for Windows, Linux and macOS](https://github.com/Csabika-dev/agentwarden/releases/latest)**, no administrator rights needed ([how to install](#install))
 - **[Try it in your browser](https://csabika-dev.github.io/agentwarden/)**: the real rules on a pretend computer
 

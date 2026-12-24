@@ -86,7 +86,7 @@ if ($trayVersion -ne $version) { throw "warden-tray.exe says version '$trayVersi
 
 # Only files that git knows: never a node_modules, a data folder or notes of this PC.
 # Not the makers of the video and the pictures: they need the test files, which are not in the zip.
-$files = Invoke-Tool $root 'git' @('-c', 'core.quotePath=false', 'ls-files', '--', 'Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'agent', 'skills', 'demo', ':!demo/cdp.mjs', ':!demo/make-video.mjs', ':!demo/make-pictures.mjs', ':!demo/record-guard.mjs', ':!demo/record-video.mjs')
+$files = Invoke-Tool $root 'git' @('-c', 'core.quotePath=false', 'ls-files', '--', 'Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'agent', 'skills', 'demo', ':!demo/cards.mjs', ':!demo/cdp.mjs', ':!demo/make-video.mjs', ':!demo/make-pictures.mjs', ':!demo/record-guard.mjs', ':!demo/record-video.mjs', ':!demo/record-web.mjs')
 foreach ($f in $files) {
     $to = Join-Path $top ($f -replace '/', '\')
     [void][IO.Directory]::CreateDirectory((Split-Path $to))
