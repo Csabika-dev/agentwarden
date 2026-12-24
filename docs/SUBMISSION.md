@@ -66,10 +66,13 @@ The dates are those of the commits. Each link goes to a page that also lists the
 - Version 0.2.1: Undo appears as soon as a delete has finished. (Dec 22 and 23)
 
 <!-- POLISH-ROUND: check against what was really merged -->
-**The last round (Dec 23)**
+**The last round (Dec 23 and 24)**
 
-An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audit-on-december-23)) led to these changes:
+An audit of the finished product, and checks of what was repaired after it ([how it was done](HOW-IT-WAS-BUILT.md#the-audit-on-december-23)), led to
+these changes:
 
+- **Ways past the check are closed** ([the list](../CHANGELOG.md)): half an emoji in a message, settings that cannot be read, a project that
+  switches the checks off, and a strange program on AgentWarden's port. AgentWarden now has to prove who it is before it is told anything.
 - **Rules:** keys and files behind a shell variable are found. Ordinary work causes less than a third of the questions it did before,
   and the list of everyday and risky actions is now a test (`tests/guard-day.mjs`).
 - **Packages:** a name that only looks like a well-known package is always asked about. Well-known packages are not.
@@ -86,6 +89,8 @@ An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audi
 - **The dashboard:** one header message instead of five, decisions right under the light, one page for the local AI, and shorter pages.
   Better contrast, and better use by keyboard and screen reader.
 - **STOP ALL AGENTS** also offers a lockdown when AI tools are protected.
+- **Claude Code in a sandbox** gets through a first task on all three systems. Its own start, `npm`, `git` and `make` no longer look like
+  an attack to the alert watcher.
 - **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer. <!-- TRY-LINK -->
 - **Real programs:** Guard mode was tried with the real Codex, GitHub Copilot and Gemini CLI, with a script in the place of their AI.
 - **Tests:** one command for all end-to-end tests, which run on Ubuntu and on both kinds of Mac, and an upgrade test.
