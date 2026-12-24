@@ -1841,6 +1841,9 @@ pub mod tests {
         odd.details["decision"] = json!("block");
         assert!(engine_that(true).ingest(&odd).is_empty());
         let mut odd = request(7, 0, HIDDEN, "default", true);
+        odd.result = "denied".into();
+        assert!(engine_that(true).ingest(&odd).is_empty());
+        let mut odd = request(7, 0, HIDDEN, "default", true);
         odd.source = "os-monitor".into();
         assert!(engine_that(true).ingest(&odd).is_empty());
         // Ordinary commands, and tools that run none.
