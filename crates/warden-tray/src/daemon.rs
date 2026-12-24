@@ -82,7 +82,7 @@ pub fn port_free(port: u16) -> bool {
 pub fn last_log_line(data: &Path) -> Option<String> {
     let text = std::fs::read(data.join("wardend.log")).ok()?;
     let text = String::from_utf8_lossy(&text[text.len().saturating_sub(4096)..]).to_string();
-    text.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.contains("auth?t=")).map(|l| crate::look::clean(l, 200))
+    text.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.contains("auth?t=")).map(|l| crate::look::clean(l, 300))
 }
 
 pub struct Daemon {
