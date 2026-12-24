@@ -263,7 +263,6 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// The folders AgentWarden makes in its data folder (setup.sh deletes the same ones).
-#[cfg(unix)]
 const DATA_FOLDERS: &[&str] = &[
     "audit", "logs", "sandboxes", "snapshots", "guard", "integrations", "chain", "memory", "netwatch", "publish", "review", "anomaly", "taskplan", "decoy", "runlater", "auditcheck", "testlab", "runtime",
     "helpers", "jobs", "update", "secrets",
@@ -314,11 +313,15 @@ pub fn write_atomic_as_it_was(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 
 /// `mode`: who may do what with the new file, on Linux and macOS.
 fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
+    replace_with(path, mode, |f| f.write_all(bytes))
+}
+
+fn replace_with(path: &Path, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> anyhow::Result<()> {
     // A name of its own for every write: two threads that shared one would put half a file in place.
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-    {
+    let made = (|| {
         #[cfg(not(unix))]
         let mut f = {
             let _ = mode;
@@ -333,8 +336,14 @@ fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
             f.set_permissions(std::fs::Permissions::from_mode(mode))?;
             f
         };
-        f.write_all(bytes)?;
-        f.sync_all()?;
+        write(&mut f)?;
+        f.sync_all()
+    })();
+    if let Err(e) = made {
+        // A full disk still takes the name. Some files are tried again every two seconds, and
+        // each time would leave one.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
     }
     let mut tries = 0;
     loop {
@@ -351,6 +360,35 @@ fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
             }
         }
     }
+}
+
+/// Whether a file has the name that [`replace_file`] gives to one it has not finished:
+/// `.{name}.{process}-{number}.tmp`.
+fn unfinished(name: &str) -> bool {
+    let number = |s: &str| (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let parts = || name.strip_prefix('.')?.strip_suffix(".tmp")?.rsplit_once('.')?.1.split_once('-');
+    parts().is_some_and(|(process, n)| number(process) && number(n)) && !name.starts_with("..")
+}
+
+/// Removes files that an earlier run did not finish: it was ended right then, or the disk was
+/// full. In the data folder and in the folders AgentWarden makes there, but not where it keeps
+/// copies of other people's files, and in `programs` only those of the hook program's small file.
+/// Another AgentWarden with its own data can be about to write that one, so none that is newer
+/// than a few minutes. Answers how many there were.
+pub fn remove_unfinished(data: &Path, programs: Option<&Path>) -> usize {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    // (A link is neither a file nor a folder here: what it leads to may not be AgentWarden's.)
+    let old = |e: &std::fs::DirEntry| e.metadata().is_ok_and(|m| m.is_file() && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > Duration::from_secs(300)));
+    let sweep = |dir: &Path, start: &str| {
+        entries(dir).filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(start) && unfinished(n)) && old(e) && std::fs::remove_file(e.path()).is_ok()).count()
+    };
+    let mut n = sweep(data, ".") + programs.map_or(0, |p| sweep(p, ".warden-guard.json."));
+    let own = DATA_FOLDERS.iter().filter(|name| !["snapshots", "testlab", "runtime", "helpers", "jobs"].contains(name));
+    for dir in own.map(|name| data.join(name)).filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir())) {
+        n += sweep(&dir, ".");
+        n += entries(&dir).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| sweep(&e.path(), ".")).sum::<usize>();
+    }
+    n
 }
 
 /// Takes the per-data-folder instance lock (`<data>/secrets/wardend.lock`).
@@ -635,7 +673,53 @@ mod tests {
         // A folder that is gone is not waited for: its sandbox is being deleted.
         let t = Instant::now();
         assert!(write_atomic(&dir.join("gone").join("x.json"), b"x").is_err() && t.elapsed() < Duration::from_secs(1));
+        // A full disk, in the middle: the old file stays, and nothing else.
+        let old = std::fs::read(&file).unwrap();
+        for _ in 0..3 {
+            let e = replace_with(&file, 0o600, |f| f.write_all(b"half").and(Err(std::io::ErrorKind::StorageFull.into()))).unwrap_err();
+            assert_eq!(e.downcast::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::StorageFull);
+        }
+        assert!(std::fs::read_dir(&dir).unwrap().count() == 1 && std::fs::read(&file).unwrap() == old);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_removes_what_an_earlier_run_did_not_finish() {
+        let base = std::env::temp_dir().join(format!("wardend-unfinished-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (data, programs) = (base.join("data"), base.join("programs"));
+        let put = |p: PathBuf, minutes: u64| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60)).unwrap();
+            p
+        };
+        let tmp = ".sandbox.json.4711-23.tmp";
+        let gone = [
+            put(data.join(".update.json.1-0.tmp"), 6), put(data.join("guard").join(".state.json.35-7.tmp"), 600), put(data.join("guard").join("sessions").join(tmp), 6),
+            put(data.join("sandboxes").join("sb1").join(tmp), 6), put(data.join("secrets").join(".wardend.pid.9-9.tmp"), 6), put(programs.join(".warden-guard.json.15220-4.tmp"), 6),
+        ];
+        let kept = [
+            // Perhaps not finished yet.
+            put(data.join("guard").join(".state.json.35-8.tmp"), 1), put(programs.join(".warden-guard.json.15220-5.tmp"), 1),
+            // Other names, and other folders.
+            put(data.join("guard").join("state.json"), 600), put(data.join("guard").join("state.json.35-7.tmp"), 600), put(data.join(".x.tmp"), 600), put(data.join(".x.1.tmp"), 600),
+            put(data.join(".x.a-1.tmp"), 600), put(data.join(".x.1-.tmp"), 600), put(data.join(".x.1-2.tmp.bak"), 600), put(data.join("..1-2.tmp"), 600), put(programs.join(tmp), 600),
+            put(data.join("my photos").join(tmp), 600), put(data.join("sandboxes").join("sb1").join("home").join(tmp), 600), put(data.join("snapshots").join("sn1").join(tmp), 600),
+        ];
+        std::fs::create_dir(data.join(".y.json.1-1.tmp")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(data.join("my photos"), data.join("memory")).unwrap();
+            std::os::unix::fs::symlink(data.join("my photos"), data.join("sandboxes").join("sb2")).unwrap();
+        }
+        assert_eq!(remove_unfinished(&data, Some(&programs)), gone.len());
+        assert!(gone.iter().all(|p| !p.exists()));
+        for p in kept {
+            assert!(p.exists(), "{}", p.display());
+        }
+        assert_eq!((remove_unfinished(&data, None), remove_unfinished(&base.join("not there"), None)), (0, 0));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Other accounts on the same computer get neither the keys nor the copies of files.

@@ -349,6 +349,8 @@ async fn main() -> anyhow::Result<()> {
         let c = app.audit.check().report;
         (Some(c.ok), Some(c.records), c.reason)
     };
+    let data2 = data.clone();
+    tokio::task::spawn_blocking(move || state::remove_unfinished(&data2, std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent)));
     app.record(Draft::new("control", "daemon.start", "daemon").severity(if ok == Some(false) { Severity::Critical } else { Severity::Info })
         .details(json!({ "version": env!("CARGO_PKG_VERSION"), "audit_chain_ok": ok, "audit_records": records, "audit_problem": problem, "data_dir": data })));
     sandbox::load_all(&app);
