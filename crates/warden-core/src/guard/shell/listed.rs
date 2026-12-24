@@ -23,6 +23,8 @@ pub(crate) struct Worth {
     pub below: bool,
     /// Windows' own file system picked them by a pattern (`-Filter`).
     pub dos: bool,
+    /// Their paths go on as texts, and no longer the files.
+    pub text: bool,
     /// What `ls` was given: of a folder it prints what is in it, without the folder.
     pub opened: Vec<String>,
 }
@@ -36,6 +38,7 @@ impl Worth {
         self.through |= o.through;
         self.below |= o.below;
         self.dos |= o.dos;
+        self.text |= o.text;
         for x in &o.opened {
             if !self.opened.contains(x) {
                 self.opened.push(x.clone());
@@ -156,9 +159,13 @@ impl Seen {
 }
 
 /// What `xargs` reads as more than a part of a name.
-pub(super) const BLANKS: &str = " \t'\"\\";
+pub(super) const BLANKS: &str = " \t\n'\"\\";
 /// The same for a name that a shell reads again, as with `$f` outside quotes.
-pub(super) const READ_AGAIN: &str = " \t'\"\\[*?";
+pub(super) const READ_AGAIN: &str = " \t\n'\"\\[*?";
+/// In every path: how the names are taken apart is not worked out (`xargs -d ,`).
+const ANYWHERE: &str = "/";
+/// The same for a path that PowerShell's delete gets as a text: `a[1].txt` takes a1.txt there.
+pub(super) const AS_A_PATTERN: &str = "[`";
 /// The same for one that stands in quotes in the code a shell gets.
 const IN_QUOTES: &str = "'\"`$\\";
 pub(super) use crate::deletes::FROM_A_LIST;
@@ -177,12 +184,20 @@ pub(super) fn put_back(raw: &str, name: &str) -> Option<String> {
 pub(super) fn cut_by_xargs(words: &[String], sh: Sh) -> &'static str {
     let Some((skip, mark)) = run_with_names(words, sh) else { return "" };
     let (own, rest) = words.split_at(skip.min(words.len()));
-    // With `-0` and `-d` it takes the names as they come.
-    let as_they_come = |a: &String| a == "--null" || a.starts_with("--delim") || a.strip_prefix('-').is_some_and(|a| a.trim_start_matches(['r', 't', 'p', 'x', 'o']).starts_with(['0', 'd']));
-    match () {
-        _ if own.iter().any(as_they_come) => "",
-        // With `-I{}` a line is one name, but for the signs that take a meaning away.
-        _ if rest.iter().any(|a| a.contains(&mark)) => "'\"\\",
+    let short = |a: &String, c: char| a.strip_prefix('-').is_some_and(|a| a.trim_start_matches(['r', 't', 'p', 'x', 'o']).starts_with(c));
+    let at = own.iter().position(|a| a.starts_with("--delim") || short(a, 'd'));
+    let ends = at.map(|k| match own[k].split_once(if own[k].starts_with("--") { '=' } else { 'd' }) {
+        Some((_, sign)) if !sign.is_empty() => sign,
+        _ => own.get(k + 1).map_or("", String::as_str),
+    });
+    match ends {
+        // With `-0` it takes the names as they come, with `-d '\n'` each line is one.
+        _ if own.iter().any(|a| a == "--null" || short(a, '0')) => "",
+        Some("\n" | "\\n") => "\n",
+        Some("\\0") => "",
+        Some(_) => ANYWHERE,
+        // With `-I{}`, too, but for the signs that take a meaning away.
+        _ if rest.iter().any(|a| a.contains(&mark)) => "\n'\"\\",
         _ => BLANKS,
     }
 }
@@ -384,6 +399,7 @@ pub(super) fn get_child_item(args: &[String], ops: &[&str], deep: bool) -> Worth
         through: !here,
         below: deep,
         dos: given(args, "-filter", 3),
+        text: given(args, "-name", 1),
         opened: vec![],
     }
 }
@@ -423,6 +439,12 @@ pub(super) fn hands_on(p: &str, args: &[String], sh: Sh, here: bool) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Whether PowerShell makes texts of the files that come: `select -ExpandProperty FullName`, `% Name`.
+pub(super) fn makes_texts(p: &str, args: &[String]) -> bool {
+    let property = |a: &String| matches!(a.to_ascii_lowercase().rsplit(':').next(), Some("fullname" | "pspath" | "name"));
+    matches!(p, "select" | "select-object" | "foreach-object" | "%" | "foreach") && args.iter().any(property)
 }
 
 /// `grep -v x`, but not `grep -o x`.
@@ -568,6 +590,14 @@ mod tests {
         for (w, name) in [("$_", Text), ("\"$f\"", Text), ("$f[0]", Text), ("$(gci sub)", Text), ("$(gci sub)[0]", Text), ("$_.Name", Name), ("$_.FullName", Whole), ("\"$($f.FullName)\"", Whole), ("$(gci sub).FullName", Whole), ("$(gci sub).Name", Name), ("$(gci sub | ? { $_.FullName })", Text), ("sub", Whole), ("sub.txt", Whole)] {
             assert_eq!(makes_name(w), name, "{w}");
         }
+    }
+
+    #[test]
+    fn xargs_cuts_what_it_gets_at_these_signs() {
+        for (line, signs) in [("xargs rm", BLANKS), ("xargs -n1 rm -f", BLANKS), ("xargs -I{} rm {}", "\n'\"\\"), ("xargs -d \\n rm", "\n"), ("xargs -rd \\n rm", "\n"), ("xargs --delimiter=\\n rm", "\n"), ("xargs -d\\n rm", "\n"), ("xargs -d , rm", ANYWHERE), ("xargs -d, rm", ANYWHERE), ("xargs --delimiter , rm", ANYWHERE), ("xargs -d \\0 rm", ""), ("xargs -0 rm", ""), ("xargs -r0 rm", ""), ("xargs --null rm", "")] {
+            assert_eq!(cut_by_xargs(&words(line), Sh::Bash), signs, "{line}");
+        }
+        assert!(BLANKS.contains('\n') && READ_AGAIN.contains('\n'));
     }
 
     #[test]

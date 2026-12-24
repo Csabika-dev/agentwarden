@@ -57,6 +57,9 @@ is sure. For all others AgentWarden says that it could not work out what goes:
   `Get-ChildItem sub -Name`, and in Windows PowerShell with `Get-ChildItem sub | % { Remove-Item $_ }`.
 - **Names with a blank or a quote in them,** where the command takes them apart: `find ... | xargs rm`, or `rm $f`
   without quotes around it. (`xargs -0`, `xargs -d '\n'` and `"$f"` keep them whole.)
+- **Names with a bracket in them,** where PowerShell gets them as a text: `Get-ChildItem | select -ExpandProperty
+  FullName | Remove-Item` reads `a[1].txt` as a pattern and deletes `a1.txt`. (The files themselves, as in
+  `Get-ChildItem | Remove-Item`, and `-LiteralPath` are taken as they are.)
 - **A search that goes through links to other folders:** `find -L`, `find link/`, and in Windows PowerShell `-Recurse`
   together with `-Include`, `-Exclude` or a pattern. When there is such a link, AgentWarden asks, because nothing
   behind it is saved.
@@ -183,6 +186,7 @@ can put them back." **Changes** lists every file, and those that cannot come bac
   were not committed are lost.
 - **Moving files with `xargs -I{} mv {} folder/` or in a loop** is not counted. Where a file of that name is
   in the folder already, it is overwritten without a copy. (`mv a.txt folder/` and `find ... -exec mv` are covered.)
+  The same goes for what a pattern or a whole folder brings: `mv old/* folder/`, `cp -r old/. folder`.
 - **zsh's own patterns are not worked out**: `img<1-5>.png`, `^keep`, `*~keep`, and `=name` for where a program is.
   The same goes for a bracket whose first sign is in quotes (`rm [\!a]*`). Such a delete counts as one whose files
   are not known. (These readings follow zsh's manual; they were not tried with zsh.)
@@ -197,6 +201,8 @@ can put them back." **Changes** lists every file, and those that cannot come bac
   branches, are not saved.
 - **Undo puts files back as they were when the session first touched them**, the same as for every other
   change in Guard mode. It does not undo what git itself changed (branches, the index, the reflog).
+  Whether a file changed is seen by its size and date: one that was replaced by another with the same size and the
+  same date, as files out of one archive can have, is left as it is.
 - **Links, junctions, secrets, cloud files and network shares are never copied**, and what is behind a
   link is never looked at. Where a link leads is read from the link itself, to name the place on the
   question; how many files are there is not known.

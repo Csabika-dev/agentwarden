@@ -2891,7 +2891,7 @@ impl Look<'_> {
             self.found.deletes.mark_since(from, |t| (t.deep, t.at_most) = (true, t.at_most | part));
         }
         if let Some((worth, _)) = worth.filter(|(_, name)| !name.is_empty() || self.seen.now.piped.is_some() || self.piped) {
-            let breaks = self.seen.now.breaks;
+            let breaks = if worth.text && self.sh == Some(Sh::Ps) { listed::AS_A_PATTERN } else { self.seen.now.breaks };
             // (With the folder it says itself, or the one it is in when it says the whole path.)
             let said = if is_absolute(raw) { raw.to_string() } else if raw.starts_with(['$', '~', '%']) { self.norm(raw).unwrap_or_default() } else { raw.to_string() };
             if said.contains(|c| breaks.contains(c) && !matches!(c, '*' | '?' | '[' | '\\')) {
@@ -4439,6 +4439,7 @@ impl Look<'_> {
             let mut worth = self.seen.now.piped.clone().unwrap_or_default();
             let as_they_are = listed::hands_on(p, &args, sh, !worth.away);
             worth.loose |= !as_they_are;
+            worth.text |= sh == Sh::Ps && listed::makes_texts(p, &args);
             flow.worth.join(&worth);
             // These hand on what comes, but not all of it. (Where it does not arrive as it is, the
             // files it was made of are saved all the same.)
