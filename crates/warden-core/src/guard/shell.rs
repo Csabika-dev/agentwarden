@@ -3956,7 +3956,8 @@ impl Look<'_> {
                 }
                 let from = self.found.deletes.targets.len();
                 let picked = matches!(p, "remove-item" | "ri") && has(&args, &["-include", "-filter"]) || (ops.is_empty() && self.listed_part);
-                let picked = std::mem::replace(&mut self.picked, self.picked || picked);
+                let now = self.picked || picked;
+                let picked = std::mem::replace(&mut self.picked, now);
                 for o in ops.iter().copied().chain(listed.iter().filter(|_| ops.is_empty()).map(String::as_str)) {
                     self.delete_path(o, recursive);
                 }
@@ -3999,7 +4000,8 @@ impl Look<'_> {
                 // By age, size or owner only some of them go. (Not where it may be the others: `! -empty`.)
                 let picked = l_args.iter().any(|a| matches!(a.as_str(), "-mtime" | "-mmin" | "-atime" | "-amin" | "-ctime" | "-cmin" | "-newer" | "-size" | "-empty" | "-user" | "-group"))
                     && !l_args.iter().any(|a| matches!(a.as_str(), "!" | "-not" | "-o" | "-or" | ","));
-                let picked = std::mem::replace(&mut self.picked, self.picked || picked);
+                let now = self.picked || picked;
+                let picked = std::mem::replace(&mut self.picked, now);
                 if has(&args, &["-delete"]) {
                     targets.iter().for_each(|t| self.delete_path(t, true));
                 }
