@@ -35,7 +35,7 @@ on your computer, with a dashboard in your browser that only this computer can o
 ## This is a real problem: it happened to me
 
 On December 24, 2026, during this hackathon, an AI agent that was testing AgentWarden on my PC ran a command with one wrong quote. It was
-meant to delete a small test folder. Windows read it as "delete the whole drive". **3,375 files of my video editing work were gone, at least
+meant to delete a small test folder. Windows read it as "delete the whole drive". **3,375 files of my editing files were gone, at least
 95 GB**, about 300 to 400 hours of work.
 
 I had not switched AgentWarden on for myself. The sandbox is made to keep an agent away from such files. Guard mode alone would not have
