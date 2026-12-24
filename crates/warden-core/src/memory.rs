@@ -444,11 +444,14 @@ impl Store {
     }
 
     /// Adds what was learned while the file of this store could not be read, each finding as if it
-    /// came now: what the person called a false alarm before stays one.
+    /// came now: what the person called a false alarm before stays one, also in another place.
     pub fn catch_up(&mut self, newer: Vec<Entry>, now: DateTime<Utc>) {
         for e in newer {
             let Some(i) = self.pos(e.kind, &e.key) else {
-                self.entries.push(e);
+                let quiet = |x: &Evidence| x.file.is_some() && self.entries.iter().any(|o| o.dismissed.contains(&x.fp));
+                if e.evidence.is_empty() || !e.evidence.iter().all(quiet) {
+                    self.entries.push(e);
+                }
                 continue;
             };
             let known = &mut self.entries[i].dismissed;
@@ -1254,6 +1257,36 @@ mod tests {
         for fp in ["aa", "bb"] {
             assert_eq!(s.record(t1, found_in("github.com/me/mine", r"c:\src\mine", "x.md", fp)).0, Recorded::FalseAlarm);
         }
+    }
+
+    #[test]
+    fn what_was_learned_without_the_file_joins_what_is_in_it() {
+        let t0 = at("2026-12-20T12:00:00Z");
+        let mine = |file: &str, fp: &str| found_in("github.com/me/mine", r"c:\src\mine", file, fp);
+        let mut old = Store::default();
+        let id = old.record(t0, mine("SECURITY.md", "aa")).1.unwrap();
+        old.dismiss(&id, None, t0);
+        let join = |findings: Vec<Finding>, dismissed: bool| {
+            let (mut all, mut new) = (old.clone(), Store::default());
+            for f in findings {
+                let id = new.record(t0, f).1.unwrap();
+                if dismissed {
+                    new.dismiss(&id, None, t0);
+                }
+            }
+            all.catch_up(new.entries, t0);
+            all
+        };
+        // The false alarm stays one, there and in a copy elsewhere.
+        let s = join(vec![mine("SECURITY.md", "aa"), found_in("github.com/me/fork", r"c:\src\fork", "SECURITY.md", "aa")], false);
+        assert_eq!((s.entries.len(), s.entries[0].state), (1, State::Dismissed));
+        // Anything else is a finding, beside it and in another place.
+        let s = join(vec![mine("SECURITY.md", "aa"), mine("INSTALL.md", "bb"), finding("github.com/x/y", "cc")], false);
+        assert_eq!((s.entries.len(), s.entries[0].id.as_str(), s.entries[0].state), (2, id.as_str(), State::Flagged));
+        assert_eq!((s.entries[0].fps.as_slice(), s.entries[0].dismissed.as_slice()), (["bb".to_string()].as_slice(), ["aa".to_string()].as_slice()));
+        // What the person called a false alarm meanwhile is one, too.
+        let s = join(vec![mine("INSTALL.md", "bb")], true);
+        assert_eq!((s.entries.len(), s.entries[0].state, s.entries[0].dismissed.len()), (1, State::Dismissed, 2));
     }
 
     #[test]
