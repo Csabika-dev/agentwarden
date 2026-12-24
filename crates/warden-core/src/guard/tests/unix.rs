@@ -288,7 +288,7 @@ fn a_question_uses_the_words_of_the_persons_system() {
 /// Here a word of Windows fails, and so does a word that no rule stands for.
 #[test]
 fn the_rules_are_described_in_the_words_of_the_persons_system() {
-    use Category::{Delete, Disguised, OutsideProject, Secrets, SelfProtect};
+    use Category::{Delete, Disguised, Install, OutsideProject, RunDownload, Secrets, SelfProtect, UnknownSite, Upload};
     const ONLY_WINDOWS: [&str; 11] = ["Registry", "Windows", "HKCU", "taskkill", "powershell", "PowerShell", ".exe", ":\\", "antivirus", "Setup", "Start menu"];
     let ids = |s| categories_on(s).into_iter().map(|c| (c.id, c.name, c.fixed)).collect::<Vec<_>>();
     let linux: &[(&str, &str)] = &[("Services", "systemctl --user enable x.service"), ("start when you log in", "cp x.desktop ~/.config/autostart/"), ("scheduled jobs", "crontab new.txt"), ("firewall", "ufw disable"), ("system files", "echo x > /etc/x.conf"), ("user accounts", "useradd eve")];
@@ -305,8 +305,9 @@ fn the_rules_are_described_in_the_words_of_the_persons_system() {
                 Secrets => c.example.replace("read ", "cat "),
                 OutsideProject => c.example.replace("write ", "echo x > "),
                 Disguised => c.example.replace("...", "ZWNobyBoaQo="),
-                Category::System | SelfProtect | Delete => c.example.to_string(),
-                _ => continue, // the same on every system
+                UnknownSite => c.example.replace("fetch ", "curl "),
+                Category::System | SelfProtect | Delete | Install | Upload | RunDownload => c.example.to_string(),
+                _ => continue, // no command
             };
             assert!(is(&cmd, c.id), "{system:?}, {:?}: {cmd} -> {:?}", c.id, finds(person.0, person.1, "Bash", &cmd).findings);
         }
