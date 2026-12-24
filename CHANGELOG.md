@@ -32,8 +32,8 @@ What is new in each version, in plain words. The full list of commits is on
   `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
 - **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
   folder, or by asking the program that keeps the login (`gh auth token`). There were also ways to send a file away and
-  to start a downloaded program. Our test holds {{MISS_TOTAL}} risky actions that the documents promise to notice: 0.2.1
-  missed {{MISS_OLD}} of them, this version misses {{MISS_NEW}}.
+  to start a downloaded program. Our test holds 228 risky actions that today's documents promise to notice:
+  0.2.1 missed 83 of them, this version misses none.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end. So are commands inside a longer text (`<<EOF`), behind a comment, or written with
   the curly quotes and long dashes of a web page.
@@ -107,8 +107,8 @@ What is new in each version, in plain words. The full list of commits is on
   itself: a session that reads it again gets no warning, until something in it changes.
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
   pass otherwise. The same goes for "don't delete anything".
-- **Fewer questions about ordinary work:** of {{DAY_TOTAL}} ordinary actions in our test, the Casual level asks about
-  {{DAY_NEW}}. Version 0.2.1 asked about {{DAY_OLD}} of the same ones. One yes to a project's `.env` file counts for the session.
+- **Fewer questions about ordinary work:** of 370 ordinary actions in our test, the Casual level asks about 27.
+  Version 0.2.1 asked about 95 of the same ones. One yes to a project's `.env` file counts for the session.
 - **The Casual level asks before a delete outside the project,** and before one whose files it cannot save first. Taking
   back your changes to single files with `git restore` needs no question: they are saved, and Undo brings them back.
 - **A tool that your project already has** is no longer called an install when an AI tool runs it with `npx`. The question

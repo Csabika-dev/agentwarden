@@ -70,8 +70,8 @@ The dates are those of the commits. Each link goes to a page that also lists the
 
 An audit of the finished product ([how it was done](HOW-IT-WAS-BUILT.md#the-audit-on-december-23)) led to these changes:
 
-- **Rules:** keys and files behind a shell variable are found. Ordinary work causes about a third of the questions, and the list of
-  everyday and risky actions is now a test (`tests/guard-day.mjs`).
+- **Rules:** keys and files behind a shell variable are found. Ordinary work causes less than a third of the questions it did before,
+  and the list of everyday and risky actions is now a test (`tests/guard-day.mjs`).
 - **Packages:** a name that only looks like a well-known package is always asked about. Well-known packages are not.
 - **Only your own words** widen what a task may do. Notes and prompts that the AI tool writes to itself no longer count.
 - **Questions** say the action first and the reasons below. The buttons do nothing for the first 0.7 seconds.
