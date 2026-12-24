@@ -102,8 +102,12 @@ const TESTS = [
     await t.service([], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
     return t.run('injection-e2e.mjs', ['--port', t.port, '--data', t.data, '--mock-port', t.mock, '--claude', CLAUDE, '--project', t.project]);
   } },
+  { name: 'claude-first-run', claude: true, minutes: 3, run: async t => {
+    await t.service([], { WARDEN_UPSTREAM: `http://127.0.0.1:${t.mock}` });
+    return t.run('claude-first-run.mjs', ['--port', t.port, '--data', t.data, '--mock-port', t.mock, '--claude', CLAUDE, '--project', t.project]);
+  } },
   // Linux and macOS: from the dashboard's offer. (On Windows that would be the person's own Claude Code.)
-  ...[['claude-allowed', ['claude', '--answer', 'allow', ...(win ? [] : ['--offered'])], true], ['claude-denied', ['claude', '--answer', 'deny'], true], ['claude-links', ['links'], false]].map(([name, args, key]) => (
+  ...[['claude-allowed', ['claude', '--answer', 'allow', ...(win ? [] : ['--offered'])], true], ['claude-no-folder', ['claude', '--answer', 'allow', '--no-project'], true], ['claude-denied', ['claude', '--answer', 'deny'], true], ['claude-links', ['links'], false]].map(([name, args, key]) => (
     { name, claude: true, minutes: 1, run: async t => {
       const log = path.join(t.dir, 'mock.ndjson');
       await t.node('mock-anthropic.mjs', ['--port', t.mock, '--log', log], { port: t.mock });
