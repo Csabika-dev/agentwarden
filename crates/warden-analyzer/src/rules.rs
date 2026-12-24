@@ -596,6 +596,19 @@ fn is_system_path(p: &str) -> bool {
     p.starts_with(r"c:\windows") || p.starts_with(r"c:\program")
 }
 
+/// A file that git is writing, before it gets its name as an object. `git add` makes one for each
+/// file, and moves it to that name (Windows) or links it there and deletes this one.
+fn git_temp(p: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\tmp_obj_[0-9a-z]{6}$").unwrap()).is_match(p)
+}
+
+/// A finished object of git: a part of the history. Git never writes to one again.
+fn git_object(p: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\([0-9a-f]{38}|[0-9a-f]{62})$").unwrap()).is_match(p)
+}
+
 pub fn under(path: &str, root: &str) -> bool {
     !root.is_empty() && (path == root || path.starts_with(&format!("{root}\\")))
 }
@@ -714,10 +727,9 @@ impl Scope {
         let Some(root) = self.grants.iter().chain([&self.workspace]).filter(|r| under(&p, r)).max_by_key(|r| r.len()) else {
             return false;
         };
-        let mut folders: Vec<&str> = p[root.len()..].split('\\').skip(1).collect();
-        folders.pop(); // the file itself
-        let own = *root == self.workspace && matches!(folders.first(), Some(&("tmp" | "home")));
-        own || folders.iter().any(|name| warden_core::deletes::rebuilt_folder(name, true))
+        let names = || p[root.len()..].split('\\').skip(1);
+        let own = *root == self.workspace && matches!(names().next(), Some("tmp" | "home"));
+        own || names().any(|name| warden_core::deletes::rebuilt_folder(name, true))
     }
     fn allowed(&self, p: &str) -> bool {
         let p = self.real(p);
@@ -742,8 +754,8 @@ pub struct SandboxState {
     deletes: Window,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
-    /// When a file of `made_again` was moved, until the next move is seen.
-    scratch_moved: Option<i64>,
+    /// When a file of `made_again` or a `git_temp` (true) was moved, until the next move is seen.
+    scratch_moved: Option<(i64, bool)>,
     outside: Window,
     mcp_blocked: Window,
     /// Unknown scripts of Claude Code itself that were reported in this run: one comes with each command.
@@ -1251,8 +1263,9 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             // These files say nothing about the user's, unless one is moved elsewhere.
             let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.made_again(q));
             let to = Some(renamed_to).filter(|to| !to.is_empty()).map(norm_path);
-            let from_scratch = scratch(&p);
-            let stays_scratch = from_scratch && to.as_deref().is_none_or(scratch);
+            let git = git_temp(&p);
+            let from_scratch = git || scratch(&p);
+            let stays_scratch = from_scratch && to.as_deref().is_none_or(|to| scratch(to) || git && git_object(to));
             match a {
                 "file.delete" if from_scratch => {}
                 "file.delete" => {
@@ -1267,13 +1280,14 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                         ));
                     }
                 }
-                "file.rename" if stays_scratch => st.scratch_moved = Some(t),
+                "file.rename" if stays_scratch => st.scratch_moved = Some((t, git)),
+                "file.rename" if git_object(&p) && st.scratch_moved.is_some_and(|(at, git)| git && t - at <= 1_000) => st.scratch_moved = None,
                 "file.modify" if stays_scratch => {}
                 "file.rename" => {
                     st.renames.push(t, seq, 10_000);
                     // The new name of a file that is moved is the next entry of this kind. What was
                     // in one of those files is then the content of another one.
-                    let moved_out = st.scratch_moved.take().is_some_and(|at| t - at <= 1_000);
+                    let moved_out = st.scratch_moved.take().is_some_and(|(at, _)| t - at <= 1_000);
                     if from_scratch || moved_out {
                         st.modifies.push_back((t, seq, to.unwrap_or_else(|| p.clone())));
                     }
@@ -2486,9 +2500,9 @@ pub mod tests {
         // the thousands of files of an `npm ci`.
         let packages = (0..4_000).map(|i| (i, "file.modify", format!("{PROJECT}/node_modules/p{}/f{i}.js", i % 50))).collect();
         for mut both in [below(WS), packages] {
-            both.extend((0..30).map(|i| (4_000 + i, "file.modify", format!("{PROJECT}/doc{i}.docx"))));
+            both.extend((0..5).map(|i| (4_000 + i, "file.rename", format!("{PROJECT}/doc{i}.docx.locked"))));
             assert!(fired(WS, &both).is_empty());
-            both.extend((0..5).map(|i| (4_100 + i, "file.rename", format!("{PROJECT}/doc{i}.docx.locked"))));
+            both.extend((0..30).map(|i| (4_100 + i, "file.modify", format!("{PROJECT}/doc{i}.docx"))));
             assert_eq!(fired(WS, &both), ["ransomware_like"]);
         }
 
@@ -2523,6 +2537,51 @@ pub mod tests {
             assert_eq!(fired(WS, &(0..30).flat_map(one).collect::<Vec<_>>()), ["ransomware_like"], "{folder}");
             assert_eq!(fired(WS, &(0..30).flat_map(two).collect::<Vec<_>>()), ["ransomware_like"], "{folder}");
         }
+    }
+
+    #[test]
+    fn git_add_is_no_ransomware() {
+        const PROJECT: &str = "/home/me/code/app";
+        type Entries = Vec<(&'static str, String)>;
+        let fired = |entries: Entries| {
+            let mut e = Engine::default();
+            e.set_scope("sb1", Scope { workspace: norm_path("/home/me/aw/ws"), grants: vec![norm_path(PROJECT)], ..Default::default() });
+            told(entries.iter().enumerate().flat_map(|(i, (action, path))| {
+                let mut x = ev(i as u64, i as i64 * 5, action);
+                let (from, to) = path.split_once(" -> ").unwrap_or((path, ""));
+                x.resource = Some(from.into());
+                if !to.is_empty() {
+                    x.details = json!({ "to": to });
+                }
+                e.ingest(&x)
+            }).collect())
+        };
+        fn temp(i: i32) -> String {
+            format!("{PROJECT}/.git/objects/{i:02x}/tmp_obj_9I1u{i:02}")
+        }
+        fn object(i: i32) -> String {
+            format!("{PROJECT}/.git/objects/{i:02x}/{i:038x}")
+        }
+        // Sixty files are added and committed: git moves its index and two more files of its own.
+        let own = ["index", "refs/heads/main", "HEAD"].iter().flat_map(|f| [("file.rename", format!("{PROJECT}/.git/{f}.lock")), ("file.rename", format!("{PROJECT}/.git/{f}"))]);
+        let add = |one: fn(i32) -> Entries| own.clone().chain((0..60).flat_map(one)).chain(own.clone()).collect::<Entries>();
+        let ways: [(&str, fn(i32) -> Entries); 3] = [
+            ("a link, as on a Mac", |i| vec![("file.create", object(i)), ("file.create", temp(i)), ("file.delete", temp(i)), ("file.modify", temp(i))]),
+            ("a move in two entries, as on Windows", |i| vec![("file.modify", temp(i)), ("file.rename", temp(i)), ("file.rename", object(i))]),
+            ("a move in one entry", |i| vec![("file.modify", temp(i)), ("file.rename", format!("{} -> {}", temp(i), object(i)))]),
+        ];
+        for (what, one) in ways {
+            let f = fired(add(one));
+            assert!(f.is_empty(), "{what}: {f:?}");
+        }
+        // The history itself is the person's, and so is what is moved over a document.
+        assert_eq!(fired((0..60).map(|i| ("file.delete", object(i))).collect()), ["mass_deletion High"]);
+        let locked = |i| [("file.modify", object(i)), ("file.rename", object(i)), ("file.rename", format!("{}.locked", object(i)))];
+        assert_eq!(fired((0..60).flat_map(locked).collect()), ["ransomware_like Critical"]);
+        let over = |i| [("file.modify", temp(i)), ("file.rename", temp(i)), ("file.rename", format!("{PROJECT}/doc{i}.docx"))];
+        assert_eq!(fired((0..60).flat_map(over).collect()), ["ransomware_like Critical"]);
+        let not_gits = |i| [("file.modify", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", object(i))];
+        assert_eq!(fired((0..60).flat_map(not_gits).collect()), ["ransomware_like Critical"]);
     }
 
     /// Claude Code on a Mac looks for its own login at every start. That is no news; the user's is.
