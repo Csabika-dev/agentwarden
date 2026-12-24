@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::chain::{self as rules, FileKind, FileScan, ItemKind, Level, Scope};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{tainted_asks, Action, ActionKind, Assessment, Category, Finding as Risk, Rule};
+use warden_core::guard::{named, tainted_asks, Action, ActionKind, Assessment, Category, Finding as Risk, Rule};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::api::{Caller, Cred};
@@ -1313,7 +1313,7 @@ impl Adviser for ChainAdviser {
         Some(Advice {
             source: "chain",
             floor: Rule::Ask,
-            reason: format!("You marked this project ({}) as not trusted.", rules::clean(&name_of(Path::new(&marked.path)), 60)),
+            reason: format!("You marked this project ({}) as not trusted.", named(&name_of(Path::new(&marked.path)), 60)),
             key: format!("untrusted:{covers}"),
             evidence_seq: vec![marked.seq],
         })
