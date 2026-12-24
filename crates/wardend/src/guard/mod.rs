@@ -176,16 +176,42 @@ fn in_order(exe: &Path) -> Result<(), NotUsable> {
 /// daemon is not running: the data folder (token and settings), the port, this process
 /// (so it need not wait for a daemon that is gone), the person's home folder (a project can
 /// give the tool's programs another one) and the files AgentWarden protects.
-/// One at a time: several parts ask for the program at once, and two writes of the same file
-/// would take each other's temporary file away.
 fn write_hook_file(exe: &Path, data: &Path, port: u16) -> anyhow::Result<()> {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    if ended.iter().any(|d| d == data) {
+        return Ok(());
+    }
     // Names that are not text are compared as `to_string_lossy` writes them, there as here.
     let text = |p: &Path| p.to_string_lossy().into_owned();
     let own: Vec<String> = own_paths(data).iter().map(|p| text(p)).collect();
     let body = json!({ "data": text(data), "port": port, "pid": std::process::id(), "sees": here::process_view(), "home": text(&home()), "own": own });
     crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), serde_json::to_string_pretty(&body)?.as_bytes())
+}
+
+/// The data folders whose daemon answers nobody any more: in this process there is only one,
+/// except in tests. Whoever writes the small file holds this, one at a time: several parts ask for
+/// the hook program at once, and two writes of the same file would take each other's temporary
+/// file away.
+static ENDED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
+
+/// This daemon lets its port go. Its process can stay for a while (an open dashboard page holds it
+/// up), and to the hook program that looks like a daemon that is only busy: it would try again and
+/// again, at each step of a tool. So the small file says that it is over, until the next daemon
+/// writes it.
+pub fn answers_no_more(data: &Path) {
+    let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    ended.push(data.to_path_buf());
+    if let Ok(exe) = expected_program() {
+        say_it_ended(&exe, data);
+    }
+}
+
+/// Only in a file that leads to this daemon: another one may run from the same folder.
+fn say_it_ended(exe: &Path, data: &Path) {
+    if let Some(mut v) = hook_file_of(exe).filter(|_| asks_here(exe, data)) {
+        v["ended"] = json!(true);
+        let _ = crate::state::write_atomic(&exe.with_file_name(HOOK_FILE), v.to_string().as_bytes());
+    }
 }
 
 /// Whether the demo leaves the small file next to this hook program as it is, because it leads
@@ -286,6 +312,9 @@ fn leads_to_a_daemon(text: &str, data: &Path, port: u16) -> bool {
 /// Every two seconds: hooks can still reach this daemon (see [`put_back`]). What was gone is
 /// recorded and shown on the light, and so is what cannot be put back, until it can.
 fn keep_reachable(app: &AppRef, g: &store::Guard, exe: &Path, port: u16) {
+    if app.port_let_go.load(Ordering::SeqCst) {
+        return;
+    }
     trial::try_it(exe, false);
     match put_back(app, exe, port) {
         Ok(back) => {
