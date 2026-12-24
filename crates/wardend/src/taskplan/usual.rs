@@ -37,6 +37,9 @@ const MAX_LOCK: u64 = 20 * 1024 * 1024;
 /// Folders inside a project that hold what others wrote, each with a list of its own.
 const FOREIGN: &[&str] = &["node_modules", "bower_components", "vendor", "third_party", "site-packages"];
 
+/// More lists than this are not followed from one to the next.
+const MAX_LISTS: usize = 40;
+
 /// Files a command names that are looked at, to tell a yes to it from one to another list.
 const MAX_NAMED: usize = 20;
 
@@ -305,7 +308,7 @@ impl Look {
                 Install::Other => (vec![], installs::deciding()),
             };
             let d = real_path(&s.works_in().unwrap_or_else(|| s.dir.clone()));
-            let all: Vec<PathBuf> = self.up(&d).flat_map(|x| files.iter().map(|f| x.join(f)).collect::<Vec<_>>()).chain(installs::HOME_FILES.iter().map(|f| self.home.join(f))).collect();
+            let all: Vec<PathBuf> = self.up(&d).flat_map(|x| files.iter().map(|f| x.join(f)).collect::<Vec<_>>()).chain(self.lists(s)).chain(installs::HOME_FILES.iter().map(|f| self.home.join(f))).collect();
             for p in all {
                 if !seen.insert(id_of(&p)) || !there(&p) {
                     continue;
@@ -339,19 +342,45 @@ impl Look {
         (!from.is_empty()).then_some((file, from))
     }
 
+    /// The lists an install goes by: those it names, in its folder and above it, those of the parts of
+    /// a workspace below it that this session changed, and what a list for pip names itself.
+    fn lists(&self, s: &Step) -> Vec<PathBuf> {
+        let Some(d) = s.works_in().map(|d| real_path(&d)) else { return vec![] };
+        let names: Vec<&str> = match &s.what {
+            Install::Fetch(f) => f.lists.iter().map(String::as_str).collect(),
+            _ => vec!["package.json", "requirements.txt"],
+        };
+        let mut all: Vec<PathBuf> = self.up(&d).flat_map(|x| names.iter().map(|l| x.join(l)).collect::<Vec<_>>()).collect();
+        if names.contains(&"package.json") {
+            all.extend(self.parts_below(&d));
+        }
+        // (Each list once: two can name each other.)
+        let mut k = 0;
+        while k < all.len() && all.len() < MAX_LISTS {
+            let own = all[k].extension().is_some_and(|e| e == "txt" || e == "in");
+            let named = text_of(&all[k], MAX_LIST).filter(|_| own).map(|t| installs::lists_in(&t)).unwrap_or_default();
+            for p in named.iter().filter_map(|f| Some(real_path(&all[k].parent()?.join(f)))).collect::<Vec<_>>() {
+                if self.inside(&p) && !all.contains(&p) {
+                    all.push(p);
+                }
+            }
+            k += 1;
+        }
+        all
+    }
+
+    /// The lists below a folder that this session changed: they may be parts of its workspace.
+    fn parts_below(&self, d: &Path) -> Vec<PathBuf> {
+        let below = format!("{}/", id_of(d));
+        self.changed.iter().filter(|(n, _)| n.starts_with(&below) && n.ends_with("/package.json") && !n.contains("/node_modules/")).map(|(_, (p, _))| p.clone()).collect()
+    }
+
     /// The first list this session changed that names something almost as a well-known package is
     /// called, and all such names. What stood there before the session is none of them.
     fn slips(&self) -> Option<(String, Vec<Named>)> {
         let (mut file, mut all, mut seen) = (None, vec![], HashSet::new());
         for s in &self.at.steps {
-            let Some(d) = s.works_in().map(|d| real_path(&d)) else { continue };
-            let lists: Vec<&str> = match &s.what {
-                Install::Fetch(f) => f.lists.iter().map(String::as_str).collect(),
-                _ => vec!["package.json", "requirements.txt"],
-            };
-            let below = format!("{}/", id_of(&d));
-            let parts = self.changed.iter().filter(|(n, _)| lists.contains(&"package.json") && n.starts_with(&below) && n.ends_with("/package.json") && !n.contains("/node_modules/")).map(|(_, (p, _))| p.clone());
-            for p in self.up(&d).flat_map(|x| lists.iter().map(|l| x.join(l)).collect::<Vec<_>>()).chain(parts) {
+            for p in self.lists(s) {
                 if !seen.insert(id_of(&p)) || !there(&p) || self.same(&p) {
                     continue;
                 }
@@ -392,8 +421,7 @@ impl Look {
         let mut lists: Vec<PathBuf> = match own_list {
             // Those above it count when they name this one as a part of theirs, those below when it names them.
             Some(l) => {
-                let below = format!("{}/", id_of(&d));
-                let changed = self.changed.iter().filter(|(n, _)| l == "package.json" && n.starts_with(&below) && n.ends_with("/package.json") && !n.contains("/node_modules/")).map(|(_, (p, _))| p.clone());
+                let changed = if l == "package.json" { self.parts_below(&d) } else { vec![] };
                 self.up(&d).map(|x| x.join(l)).chain(changed).filter(|p| there(p)).collect()
             }
             None => f.lists.iter().map(|l| d.join(l)).collect(),

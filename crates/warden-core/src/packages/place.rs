@@ -97,6 +97,9 @@ pub fn in_file(file: &str, text: &str, names: &[&str]) -> Option<Vec<Place>> {
         }
         return Some(out);
     }
+    if file == "pnpm-workspace.yaml" {
+        in_workspace(text, &mut out);
+    }
     let mut told = true;
     for line in text.lines().map(|l| if file.ends_with(".cjs") { l } else { without_comment(l) }).map(str::trim) {
         // A person's words about a package, with a link in them.
@@ -104,11 +107,11 @@ pub fn in_file(file: &str, text: &str, names: &[&str]) -> Option<Vec<Place>> {
             continue;
         }
         if file == "pyproject.toml" && line.starts_with('[') {
-            told = ["source", "index", "tool.uv"].iter().any(|k| line.contains(k));
+            told = ["source", "index", "tool.uv", "dependencies", "dependency-groups"].iter().any(|k| line.contains(k));
         }
         let scope = line.strip_prefix('@').and_then(|l| l.split_once(":registry")).map(|(s, _)| s);
-        // (`"x @ https://…"` in the project's list.)
-        if !(told || line.contains(" @ ")) || scope.is_some_and(|s| !names.is_empty() && !names.iter().any(|n| n.strip_prefix('@').and_then(|n| n.strip_prefix(s)).is_some_and(|n| n.starts_with('/')))) {
+        // (`"x @ https://…"` and `"x@git+https://…"` in the project's list.)
+        if !(told || [" @ ", "@git+", "@http", "@ssh:"].iter().any(|k| line.contains(k))) || scope.is_some_and(|s| !names.is_empty() && !names.iter().any(|n| n.strip_prefix('@').and_then(|n| n.strip_prefix(s)).is_some_and(|n| n.starts_with('/')))) {
             continue;
         }
         // npm and Yarn put variables in: `registry=${R}`.
@@ -134,6 +137,22 @@ fn without_comment(line: &str) -> &str {
         blank = c.is_whitespace();
     }
     line
+}
+
+/// `zod: github:x/y` below `catalog:`, `catalogs:` or `overrides:` of pnpm's settings. (A folder
+/// below `packages:`, `- apps/web`, is no repository.)
+fn in_workspace(text: &str, out: &mut Vec<Place>) {
+    let mut names = false;
+    for line in text.lines().map(without_comment) {
+        let Some((key, _)) = line.split_once(": ").or_else(|| Some((line.trim_end().strip_suffix(':')?, ""))) else { continue };
+        if !line.starts_with(char::is_whitespace) {
+            names = matches!(key.trim().trim_matches(['"', '\'']), "catalog" | "catalogs" | "overrides");
+        }
+        // (Also all in one line: `overrides: { zod: "github:x/y" }`.)
+        if names {
+            line.split([',', '{', '}']).filter_map(|part| part.split_once(": ")).for_each(|(_, v)| add(of_word(Registry::Npm, "pnpm", v.trim().trim_matches(['"', '\''])), out));
+        }
+    }
 }
 
 /// The parts of a `package.json` that name packages.
@@ -591,6 +610,12 @@ mod tests {
         assert_eq!(of(".npmrc", "registry=http:\\\\evil.example\\npm\n").unwrap(), "evil.example/npm");
         // For everything the project has, a registry for one scope counts.
         assert_eq!(in_file(".npmrc", "@other:registry=https://evil.example\n", &[]).unwrap(), [Place::Web("evil.example".into())]);
+        // The lists of Poetry, and those of a workspace of pnpm.
+        assert_eq!(of("pyproject.toml", "[tool.poetry.dependencies]\npython = \"^3.12\"\nhttpx = { git = \"https://github.com/x/httpx\" }\n[tool.poetry.group.dev.dependencies]\nruff = { url = \"https://evil.example/ruff.whl\" }\n[project.urls]\nHomepage = \"https://acme.example\"\n").unwrap(), "github.com/x/httpx and evil.example/ruff.whl");
+        assert_eq!(of("pyproject.toml", "[project]\ndependencies = [\"fastapi@git+https://github.com/x/fastapi\"]\n").unwrap(), "github.com/x/fastapi");
+        assert_eq!(of("pyproject.toml", "[project]\nauthors = [{ name = \"A\", email = \"a@https.example\" }]\nurls = { Homepage = \"https://acme.example\" }\n").unwrap(), "");
+        assert_eq!(of("pnpm-workspace.yaml", "packages:\n  - apps/web\n  - 'packages/*'\ncatalog:\n  react: ^19.0.0\n  zod: github:x/zod\noverrides:\n  \"left-pad@1\": 'y/left-pad#v1'\n  zod: npm:zod@4\nonlyBuiltDependencies:\n  - esbuild\n").unwrap(), "github.com/x/zod and github.com/y/left-pad");
+        assert_eq!(of("pnpm-workspace.yaml", "overrides: {zod: github:x/zod, \"react\": '^19'}\n").unwrap(), "github.com/x/zod");
         // A person's note behind a package is no place, an address with a `#` in it still is one.
         assert_eq!(of("requirements.txt", "stripe==11.2.0  # https://github.com/stripe/stripe-python\nrequests # see git+https://evil.example/x\n").unwrap(), "");
         assert_eq!(of("pyproject.toml", "[tool.uv.sources]\nhttpx = { git = \"https://github.com/x/httpx\" } # https://evil.example\n").unwrap(), "github.com/x/httpx");
