@@ -171,3 +171,4 @@ Write-Host ''
 Write-Host "Nothing was published. Check it with:  node tests\package-check.mjs `"$zip`""
 Write-Host 'To publish it (with release notes in notes.md next to the zip), run:'
 Write-Host "gh release create v$version --repo Csabika-dev/agentwarden --target main --latest --title `"AgentWarden $version`" --notes-file `"$(Join-Path $Out 'notes.md')`" `"$zip`" `"$zip.sha256`""
+exit 0   # not the exit code of the last small question to git
