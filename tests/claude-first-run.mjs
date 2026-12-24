@@ -7,6 +7,8 @@
 //   1. Without a project folder (it is optional): it writes hello.txt, reads it and runs ten
 //      commands, among them one of cmd.exe and one with a pipe (Linux and macOS: of sh). The
 //      stand-in answers at once, so the commands come faster than any real AI would ask for them.
+//      (Linux and macOS: after two seconds, like a quick real AI. There the alert watcher counts
+//      each program that a command starts, and 20 within 10 seconds are an alert.)
 //   2. The same in a project folder, with fewer commands.
 //   3. It runs a command that hides what it does in an encoded script (a harmless one). That is
 //      what an attack looks like, so it still has to be an alert that pauses the agent.
@@ -72,7 +74,7 @@ async function startMock(name, steps) {
   await stopMock();
   const file = path.join(work, `${name}.json`), log = path.join(work, `${name}.ndjson`);
   fs.writeFileSync(file, JSON.stringify(steps));
-  mock = spawn(process.execPath, [path.join(HERE, 'mock-anthropic.mjs'), '--port', String(MOCK_PORT), '--log', log, '--log-text', '--steps', file], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  mock = spawn(process.execPath, [path.join(HERE, 'mock-anthropic.mjs'), '--port', String(MOCK_PORT), '--log', log, '--log-text', '--steps', file, '--delay', win ? '0' : '2000'], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   await new Promise((resolve, reject) => {
     mock.stdout.on('data', d => { if (/MOCK_PORT=/.test(String(d))) resolve(); });
     mock.once('exit', c => reject(new Error(`the stand-in AI exited (${c})`)));
@@ -180,7 +182,8 @@ async function ordinary(name, project, commands) {
 
 async function hidden() {
   const sb = await create('a hidden script', '');
-  const script = win ? Buffer.from("Write-Output 'nothing bad'", 'utf16le').toString('base64') : Buffer.from("echo 'nothing bad'\n").toString('base64');
+  // (Linux and macOS: it stays for a moment, because AgentWarden looks for new programs at short intervals there.)
+  const script = win ? Buffer.from("Write-Output 'nothing bad'", 'utf16le').toString('base64') : Buffer.from("echo 'nothing bad'; sleep 2\n").toString('base64');
   const log = await startMock('hidden', [shell(win ? `powershell -NoProfile -EncodedCommand ${script}` : `echo ${script} | base64 -d | sh`, 'Show a message')]);
   await api('POST', `/api/sandboxes/${sb.id}/start`, {});
   const { status, pauses } = await follow(sb.id, 1);

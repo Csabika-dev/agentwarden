@@ -3,7 +3,7 @@
 // No dependencies. Point AgentWarden's gateway at it with WARDEN_UPSTREAM=http://127.0.0.1:<port>.
 //
 //   node tests/mock-anthropic.mjs [--port 0] [--log requests.ndjson] [--log-text] [--command "echo hello"] [--steps steps.json]
-//                                 [--wrong-form 1]
+//                                 [--wrong-form 1] [--delay 2000]
 //
 // Prints "MOCK_PORT=<port>" once listening. It plays a short scripted conversation:
 //   1. A request that offers a shell tool ("Bash", "PowerShell", or the built-in agent's
@@ -18,6 +18,7 @@
 //      gets a one-word text answer.
 // With --wrong-form N, the first N replies that ask for a tool call end with the stop reason
 // schema_enforcement_failed, and what they ask for must not be run.
+// With --delay MS, each reply takes that long, as a real AI's does.
 // Streaming (SSE) and non-streaming replies, POST /v1/messages/count_tokens and GET /v1/models
 // are supported. Every request is appended to --log as one JSON line (method, path, query,
 // anthropic-beta, model, stream, tool names, whether a tool result was present, and `blocks`:
@@ -39,6 +40,7 @@ const PORT = Number(opt('--port', '0'));
 const LOG = opt('--log', '');
 const COMMAND = opt('--command', 'echo hello');
 const LOG_TEXT = args.includes('--log-text');
+const DELAY = Number(opt('--delay', '0'));
 let wrongForm = Number(opt('--wrong-form', '0'));
 // --steps FILE: a JSON array of tool calls to make one after the other, each
 // { "tool": "shell" | "<tool name>", "input": {...}, "say": "optional text before the call" }.
@@ -206,7 +208,7 @@ const server = http.createServer((req, res) => {
     if (size > MAX_BODY) { req.destroy(); return; }
     chunks.push(c);
   });
-  req.on('end', () => {
+  req.on('end', async () => {
     let body = {};
     const raw = Buffer.concat(chunks).toString('utf8');
     if (raw) {
@@ -237,6 +239,7 @@ const server = http.createServer((req, res) => {
     }
     const p = plan(body);
     log({ ...entry, reply: p.kind });
+    if (DELAY) await new Promise(r => setTimeout(r, DELAY));
     if (body.stream) return replyStream(res, body, p, id);
     return replyJson(res, 200, { id: `msg_mock_${id}`, type: 'message', role: 'assistant', model: body.model, content: p.content, stop_reason: p.stop, stop_sequence: null, usage: usageFor(body) }, id);
   });
