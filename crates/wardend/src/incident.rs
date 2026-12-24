@@ -397,6 +397,12 @@ fn without_a_yes(evs: &[Event]) -> Vec<&Event> {
     evs.iter().filter(|e| asked_in_tool(e) && !yes.contains(&e.seq)).collect()
 }
 
+/// A path as it is compared: Windows takes either slash, and capital and small letters are the
+/// same to it. A tool writes the name of one file now this way and now that way.
+fn one_spelling(e: &Event, path: &str) -> String {
+    if e.os == "windows" { path.replace('\\', "/").to_lowercase() } else { path.to_string() }
+}
+
 /// Refused because the person turned on lockdown: their own switch, nothing the tool did.
 fn your_stop(e: &Event) -> bool {
     e.action == "guard.check" && s(&e.details, "decided_by") == "lockdown"
@@ -827,8 +833,9 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
             for f in e.details.get("findings").and_then(Value::as_array).into_iter().flatten() {
                 if s(f, "category") == "secrets" {
                     let target = s(f, "target");
-                    if !target.is_empty() && !seen.contains(&target) && seen.len() < LIST_MAX {
-                        seen.push(target.clone());
+                    let one = one_spelling(e, &target);
+                    if !target.is_empty() && !seen.contains(&one) && seen.len() < LIST_MAX {
+                        seen.push(one);
                         out.push(Key {
                             what: format!("the keys or passwords in {target}"),
                             why: "The tool was allowed to read this file. AgentWarden does not know what it did with what it read.".into(),
@@ -1393,7 +1400,8 @@ fn from_file_events(evs: &[Event]) -> Changes {
 /// Guard: what the tool said it would create, change or delete (it announces each one), and what
 /// AgentWarden counted before a command deleted it.
 fn guard_changes(evs: &[Event]) -> Changes {
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    // Each file once, as it was first written, and what happened to it last.
+    let mut seen: BTreeMap<String, (String, &str)> = BTreeMap::new();
     let (mut by_commands, mut thrown_away, mut gone) = (vec![], 0, 0);
     for e in evs.iter().filter(|e| allowed(e)) {
         if let Some(d) = e.details.get("deletes") {
@@ -1422,13 +1430,13 @@ fn guard_changes(evs: &[Event]) -> Changes {
             paths.push(s(&e.details, "target"));
         }
         for p in paths {
-            seen.insert(p, change.into());
+            seen.entry(one_spelling(e, &p)).or_insert((p, change)).1 = change;
         }
     }
-    let count = |k: &str| seen.values().filter(|v| v.as_str() == k).count() as u64;
+    let count = |k: &str| seen.values().filter(|v| v.1 == k).count() as u64;
     let (modified, deleted) = (count("changed") + thrown_away, count("deleted") + gone);
     let mut files = by_commands;
-    files.extend(seen.into_iter().map(|(path, change)| FileChange { change, path, folder: String::new() }));
+    files.extend(seen.into_values().map(|(path, change)| FileChange { change: change.into(), path, folder: String::new() }));
     let more = files.len().saturating_sub(FILES_MAX) as u64;
     files.truncate(FILES_MAX);
     Changes {
@@ -1851,7 +1859,8 @@ th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--p
 .plain { padding-left: 18px; } .plain li { margin: 4px 0; }
 .chain-ok strong { color: var(--ok); } .chain-warning strong { color: var(--warn); } .chain-danger strong { color: var(--danger); }
 .technical { border-top: 2px solid var(--border); padding-top: 18px; margin-top: 36px; }
-.todo li, .chain-ok, .chain-bad { overflow-wrap: anywhere; }
+.todo li, .keys li, .chain-ok, .chain-bad { overflow-wrap: anywhere; }
+.files th, .files td:first-child { white-space: nowrap; }
 .record { table-layout: fixed; }
 .record th:nth-child(1) { width: 52px; } .record th:nth-child(2) { width: 76px; } .record th:nth-child(3) { width: 170px; } .record th:nth-child(4) { width: 70px; }
 .record td.num { font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -1992,6 +2001,40 @@ mod tests {
         assert_eq!((r.changes.deleted, r.changes.modified, r.changes.files.len()), (11, 0, 1), "{:?}", r.changes);
         assert_eq!((r.changes.files[0].path.as_str(), r.changes.files[0].folder.as_str()), ("11 files in Documents", "by the command rm -rf ~/Documents/old"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Nothing that was refused in the tool's own window is a key to replace or a change to undo,
+    /// also when the session held nothing else.
+    #[test]
+    fn a_session_with_only_refusals_has_no_keys_and_no_changes() {
+        let (app, base) = test_app("refused");
+        let key = "refused123";
+        let ask = |tool: &str, kind: &str, target: &str, findings: Value| app.record(Draft::new("guard", "guard.check", "daemon").severity(Severity::Low)
+            .details(json!({ "session": key, "tool_id": "claude-code", "tool": tool, "kind": kind, "target": target, "findings": findings, "rule": "ask", "decided_by": "tool" })));
+        app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": "claude-code", "tool_name": "Claude Code", "project": "shop" })));
+        ask("Read", "read", "~/.ssh/id_rsa", json!([{ "category": "secrets", "severity": "high", "what": "read a private key", "target": "~/.ssh/id_rsa" }]));
+        ask("Write", "write", "~/shop/new.txt", json!([]));
+        let r = make(&app, "guard", key, false).unwrap().unwrap();
+        assert!(r.keys.is_empty() && r.got_through.is_empty(), "{:?} {:?}", r.keys, r.got_through);
+        assert_eq!((r.changes.created + r.changes.modified + r.changes.deleted, r.changes.files.len()), (0, 0), "{:?}", r.changes);
+        assert!(r.todo.iter().all(|t| !t.title.starts_with("Replace") && t.title != "Check and undo the changes"), "{:?}", r.todo);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn one_file_is_one_however_it_is_written() {
+        let did = |os: &str, kind: &str, target: &str| -> Event {
+            serde_json::from_value(json!({ "seq": 1, "id": "x", "ts": "2026-12-20T10:00:00Z", "sandbox_id": null, "os": os, "category": "guard", "action": "guard.check", "resource": null, "result": "ok",
+                "severity": "low", "source": "daemon", "prev_hash": "", "hash": "", "details": { "tool": "Read", "kind": kind, "target": target, "rule": "allow", "decided_by": "you",
+                    "findings": if kind == "read" { json!([{ "category": "secrets", "severity": "high", "what": "read a private key", "target": target }]) } else { json!([]) } } })).unwrap()
+        };
+        let read = [did("windows", "read", "C:\\Users\\me\\.ssh\\id_rsa"), did("windows", "read", "C:/Users/me/.ssh/id_rsa"), did("windows", "read", "c:\\users\\me\\.ssh\\ID_RSA")];
+        let keys = keys_of(&read, true);
+        assert_eq!((keys.len(), keys[0].what.as_str()), (1, "the keys or passwords in C:\\Users\\me\\.ssh\\id_rsa"), "{keys:?}");
+        let changed = guard_changes(&[did("windows", "write", "C:\\shop\\a.txt"), did("windows", "write", "C:/shop/A.txt"), did("windows", "delete", "c:/shop/a.txt")]);
+        assert_eq!((changed.modified, changed.deleted, changed.files.len(), changed.files[0].path.as_str()), (0, 1, 1, "C:\\shop\\a.txt"), "{changed:?}");
+        // Elsewhere these are two files.
+        assert_eq!(keys_of(&[did("linux", "read", "/home/me/.ssh/a"), did("linux", "read", "/home/me/.ssh/A")], true).len(), 2);
     }
 
     #[test]

@@ -55,6 +55,11 @@ fn quoting_is_read_the_way_each_shell_reads_it() {
         ("PowerShell", "Remove-Item -LiteralPath 'C:\\Users\\me\\Old Stuff' -Recurse", &[("c:/users/me/old stuff", true)]),
         ("PowerShell", "Remove-Item -Path \"$env:USERPROFILE\\Desktop\\a b.txt\"", &[("c:/users/me/desktop/a b.txt", false)]),
         ("PowerShell", "Remove-Item -Path:'C:\\x y\\z' -Recurse", &[("c:/x y/z", true)]),
+        // The signs of a typeset text: as the shell takes them, and as they are in a name.
+        ("PowerShell", "Remove-Item \u{2013}Recurse\u{a0}\u{201c}a b\u{201d}, \u{2018}c d\u{2019}", &[("c:/users/me/code/shop/a b", true), ("c:/users/me/code/shop/c d", true)]),
+        ("PowerShell", "Remove-Item \"notes \u{2013} it\u{2019}s old.txt\"", &[("c:/users/me/code/shop/notes \u{2013} it\u{2019}s old.txt", false)]),
+        ("PowerShell", "Remove-Item a\u{2013}b.txt", &[("c:/users/me/code/shop/a\u{2013}b.txt", false)]),
+        ("cmd", "del\u{a0}/q x.txt", &[("c:/users/me/code/shop/x.txt", false)]),
         ("cmd", "rd /s /q \"%USERPROFILE%\\My Files\"", &[("c:/users/me/my files", true)]),
         ("cmd", "del /q \"C:\\x y\\z.txt\"", &[("c:/x y/z.txt", false)]),
     ];
@@ -272,7 +277,7 @@ fn a_yes_covers_only_the_same_delete() {
 
 #[test]
 fn many_targets_are_capped_and_said() {
-    let cmd = format!("rm {}", (0..100).map(|i| format!("f{i}.txt")).collect::<Vec<_>>().join(" "));
+    let cmd = format!("rm {}", (0..MAX_TARGETS + 40).map(|i| format!("f{i}.txt")).collect::<Vec<_>>().join(" "));
     let p = of("Bash", &cmd);
     assert_eq!(p.targets.len(), MAX_TARGETS);
     assert_eq!(p.unclear, vec!["and more files than AgentWarden looks up for one command".to_string()]);
