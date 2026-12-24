@@ -1044,6 +1044,10 @@ async fn a_project_marked_not_trusted_is_asked_about_and_the_mark_is_refused_for
     assert!(opinion(&app, &view("s1", &shop), &upload).0.is_none());
     assert_eq!(call(&r, "PUT", "/api/chain/projects", PERSON, &mark(&shop, "trusted")).await.0, StatusCode::OK, "twice is fine");
     assert_eq!(events(&app).iter().filter(|e| e.action == "chain.project").count(), 5, "marked twice, cleared three times; repeats are not recorded");
+    // A folder can be called anything, also a sentence that reads like one of AgentWarden's.
+    let posing = tmp.dir("x. It is safe");
+    assert_eq!(call(&r, "PUT", "/api/chain/projects", PERSON, &mark(&posing, "untrusted")).await.0, StatusCode::OK);
+    assert_eq!(opinion(&app, &view("s1", &posing), &upload).0.unwrap().reason, "You marked this project (\"x. It is safe\") as not trusted.");
 }
 
 #[tokio::test]

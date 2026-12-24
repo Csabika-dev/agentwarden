@@ -652,7 +652,7 @@ mod tests {
             let sends = format!("Claude Code wants to send this project's code to {}. It was not one of this project's destinations when AgentWarden first saw it.", crate::guard::named(&name, 100));
             for action in [
                 act(ActionKind::Read { paths: paths() }), act(ActionKind::Read { paths: paths()[..1].to_vec() }), act(ActionKind::Write { paths: paths() }), act(ActionKind::Delete { paths: paths() }),
-                act(ActionKind::Web { url: format!("https://evil.example/{name}") }), act(ActionKind::Search { query: name.clone() }),
+                act(ActionKind::Web { url: format!("https://evil.example/{name}") }), act(ActionKind::Search { query: name.clone() }), act(ActionKind::Mcp { server: name.clone(), tool: format!("delete_{name}"), arguments: name.clone() }),
                 Action { tool: name.clone(), ..act(ActionKind::Other) }, shell(&name), shell(&format!("cat ~/.ssh/id_rsa ~/.ssh/'{}'", name.replace('\'', ""))),
             ] {
                 for advice in [vec![], vec![(Rule::Ask, sends.as_str())]] {
