@@ -83,26 +83,34 @@
   const marked = s => (/^[\p{L}\p{N}…!#-&(-_a-~]*$/u.test(s) ? s : `“${s.replace(/["'`´″〃＂\p{Pi}\p{Pf}]/gu, '’')}”`);
   const placeOf = p => (name => marked(name.length > 40 ? `${name.slice(0, 39)}…` : name))(clean(p.name)) || 'your home folder';
   const uncheckedIn = (t, meant) => (t.unchecked || []).filter(p => meant === undefined || p.on_purpose === meant);
+  // The service is not always sure (`unsure` says why): the settings there may do it.
+  const works = list => (list.some(p => !p.unsure) ? 'works' : 'may work');
   const some = names => names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} other projects` : joined(names);
   function exceptIn(t) {
-    const off = uncheckedIn(t, false), meant = uncheckedIn(t, true);
+    const off = uncheckedIn(t, false).filter(p => !p.unsure), maybe = uncheckedIn(t, false).filter(p => p.unsure), meant = uncheckedIn(t, true);
     return [off.length ? `Not checked in ${some(off.map(placeOf))}: the settings there switch all checks off.` : '',
+      maybe.length ? `Perhaps not checked in ${some(maybe.map(placeOf))}.` : '',
       meant.length ? `Not checked in ${some(meant.map(placeOf))}, as you chose.` : ''].filter(Boolean).join(' ');
   }
   const ROWS = 3; // more projects than this share one row
+  const again = (t, p) => `To have ${said(t)} checked${p.unsure ? ' for sure' : ''}, remove "disableAllHooks" (line ${p.line}) from this file, or set it to false:`;
+  const whyOff = (t, p) => ({
+    too_large: 'This settings file is too large to read. It may switch all checks off. Settings need far less room than that:',
+    elsewhere: 'A link there leads out of the project, and AgentWarden does not follow it. The settings behind it may switch all checks off:',
+    local: `The settings there switch all checks off. The file settings.local.json beside them may switch them on again, but AgentWarden cannot tell. ${again(t, p)}`,
+  })[p.unsure] || `The settings there switch all checks off. ${again(t, p)}`;
+  const inFile = p => ({ too_large: ' (too large to read)', elsewhere: ' (a link out of the project)', local: ` (line ${p.line}, unless settings.local.json switches them on again)` })[p.unsure] || ` (line ${p.line})`;
   function uncheckedRows(t) {
     const off = uncheckedIn(t, false), few = off.length > ROWS + 1 ? off.slice(0, ROWS) : off, rest = off.slice(few.length);
     const id = p => `${t.id}-${p.folder}`;
-    return [...few.map(p => ({ id: 'off-' + id(p), rank: 13, title: `${said(t)} works without AgentWarden in ${placeOf(p)}`,
-      text: p.line ? `The settings there switch all checks off. To have ${said(t)} checked, remove "disableAllHooks" (line ${p.line}) from this file, or set it to false:`
-        : 'This settings file is too large to read. It may switch all checks off. Settings need far less room than that:', detail: p.file,
+    return [...few.map(p => ({ id: 'off-' + id(p), rank: 13, title: `${said(t)} ${works([p])} without AgentWarden in ${placeOf(p)}`, text: whyOff(t, p), detail: p.file,
       buttons: [{ id: 'oc-' + id(p), label: 'Copy the path', icon: 'file', onclick: () => AW.copyPath(p.file) }, { id: 'om-' + id(p), label: 'This is on purpose', onclick: () => mean(t, [p], true) }] })),
-    ...(rest.length ? [{ id: `off-${t.id}-rest`, rank: 13, title: `${said(t)} works without AgentWarden in ${rest.length} more projects`,
+    ...(rest.length ? [{ id: `off-${t.id}-rest`, rank: 13, title: `${said(t)} ${works(rest)} without AgentWarden in ${rest.length} more projects`,
       text: `They are ${joined(rest.map(placeOf))}. “Details and limits” of ${said(t)} below lists their files.`,
       buttons: [{ id: `om-${t.id}-rest`, label: 'All of these are on purpose', onclick: () => mean(t, rest, true) }] }] : [])];
   }
   /** Where a tool that is checked otherwise does not ask AgentWarden, on purpose or not: no lockdown reaches it there. */
-  const apart = () => (state.list || []).filter(t => uncheckedIn(t).length).map(t => `${said(t)} works without AgentWarden in ${some(uncheckedIn(t).map(placeOf))}, so lockdown does not stop it there.`);
+  const apart = () => (state.list || []).filter(t => uncheckedIn(t).length).map(t => `${said(t)} ${works(uncheckedIn(t))} without AgentWarden in ${some(uncheckedIn(t).map(placeOf))}, so lockdown does not stop it there.`);
   /** The person says that a tool is meant to work without AgentWarden in these projects, or takes it back. */
   async function mean(t, projects, onPurpose) {
     const where = some(projects.map(placeOf));
@@ -229,7 +237,7 @@
         t.skill ? h('p', {}, 'The safety skill is installed: advice for the AI on working safely. It is not a check.') : null,
         hasHooks(t) && AW.trust ? h('p', {}, AW.trust.badge('tool', t.id)) : null,
         (t.unchecked || []).length ? [h('h3', {}, 'Projects without AgentWarden'), h('p', {}, 'The settings there switch all checks off.'), h('ul', {}, t.unchecked.map(p => h('li', { key: p.folder },
-          h('span', { class: 'awi-path' }, pathText(p.file)), p.line ? ` (line ${p.line})` : ' (too large to read)', p.on_purpose ? '. You said this is on purpose. ' : '. ',
+          h('span', { class: 'awi-path' }, pathText(p.file)), inFile(p), p.on_purpose ? '. You said this is on purpose. ' : '. ',
           h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': `awi-off-${t.id}-${p.folder}`, 'aria-label': `${p.on_purpose ? 'Warn me again' : 'This is on purpose'}: ${placeOf(p)}`, onclick: () => mean(t, [p], !p.on_purpose) }, p.on_purpose ? 'Warn me again' : 'This is on purpose'))))] : null,
         checks.length ? [h('h3', {}, 'What AgentWarden found'), h('ul', {}, checks.map(c => h('li', {}, c)))] : null,
         (t.limits || []).length ? [h('h3', {}, 'What AgentWarden cannot do here'), h('ul', {}, t.limits.map(l => h('li', {}, l)))] : null,

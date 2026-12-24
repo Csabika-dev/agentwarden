@@ -19,11 +19,12 @@ What is new in each version, in plain words. The full list of commits is on
   to prove who it is before the helper program tells it anything.
 - **Settings that could not be read turned into the standard ones without a word**, for example a file that a backup
   program held open or that was saved in another format. Strict and your protected folders were gone, and the light stayed
-  green. Now the last readable settings stay in use, the light is yellow, and your file is never written over.
+  green. Now the last readable settings stay in use, the light is yellow, and your file is never written over. The light
+  also tells when your "not trusted" marks, the security memory or the choice for Second opinion could not be read.
 - **When a project switched the checks off, the light stayed green.** Claude Code runs no checks in a project whose own
   settings say `"disableAllHooks": true`, and it ignores your whole settings file when there is a mistake in it.
-  AgentWarden cannot prevent that. But now the light turns yellow and names the project, the file and the line. If you want
-  it that way, one click says so.
+  AgentWarden cannot prevent that. But now the light turns yellow and names the project, the file and the line, or says
+  why it cannot be sure. If you want it that way, one click says so.
 - **The activity record could be taken away while AgentWarden was running,** and every later entry was lost with it. On
   Windows its files can no longer be deleted, moved or replaced then. On Linux and macOS, AgentWarden writes the record
   again with every entry and turns the light red.

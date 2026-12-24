@@ -147,12 +147,13 @@ const CALLED = {
 const alarmed = (kind, text, session, more = 0, who = 'Claude Code') => ({ light: kind === 'unanswered' ? 'yellow' : 'red', alarm: { kind, tool_name: who, text, session, more },
   light_reason: (/^[A-Z].*\.$/.test(text) ? text : CALLED[kind](who, text)) + (more ? ` And ${more} more.` : '') });
 /** A project whose own settings switch all hooks off, as the service lists it with the tool. */
-const without = (name, extra = {}) => ({ name, folder: `C:\\Users\\sam\\Projects\\${name}`, file: `C:\\Users\\sam\\Projects\\${name}\\.claude\\settings.json`, line: 3, on_purpose: false, ...extra });
+const without = (name, extra = {}) => ({ name, folder: `C:\\Users\\sam\\Projects\\${name}`, file: `C:\\Users\\sam\\Projects\\${name}\\.claude\\settings.json`, line: 3, unsure: null, on_purpose: false, ...extra });
 /** The light when a tool, or one in some projects, works without AgentWarden (`concern` in wardend/src/integrations/mod.rs). */
 function concern(tools) {
   const t = tools.find(t => t.gap), off = tools.flatMap(t => (t.unchecked || []).filter(p => !p.on_purpose)), [first, second] = off;
   if (t) return { problem: 'tool_off', what: t.gap, todo: t.next_step };
   if (!first) return null;
+  if (first.unsure) return { problem: 'project_off', what: `In ${first.name}, Claude Code may work without AgentWarden: the project's own settings lead to another place.`, todo: `Look at ${first.file}: a link leads out of the project there, and AgentWarden does not follow it. The Protection page lists the others.` };
   const more = off.length > 2 ? ` and ${off.length - 1} other projects` : second ? ` and ${second.name}` : '';
   return { problem: 'project_off', what: `In ${first.name}${more}, Claude Code works without AgentWarden: ${more ? 'their' : "the project's"} own settings switch all checks off.`,
     todo: `Open ${first.file} and remove "disableAllHooks" (line ${first.line}), or set it to false.${more ? ' The Protection page lists the others.' : ''}` };
@@ -331,10 +332,11 @@ function scenario(name) {
       break;
     }
     // Claude Code works without AgentWarden: in projects that switch all hooks off, or everywhere.
-    case 'project-off': case 'projects-off': case 'tool-off': {
+    case 'project-off': case 'projects-off': case 'project-perhaps': case 'tool-off': {
       sessions = [everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25))]; Object.assign(st.today, { checked: 48 });
       if (name === 'project-off') tools[0].unchecked = [without('shop')];
-      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs. All is well', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null })];
+      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs. All is well', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null, unsure: 'too_large' })];
+      if (name === 'project-perhaps') tools[0].unchecked = [without('linked', { line: null, unsure: 'elsewhere' }), without('team', { unsure: 'local' }), without('huge', { line: null, unsure: 'too_large' })];
       if (name === 'tool-off') {
         tools[0] = tool('claude-code', 'needs_attention', { gap: 'Claude Code works without AgentWarden: it ignores its settings file, because line 14 has a comma too many.', next_step: 'Open C:\\Users\\sam\\.claude\\settings.json and remove the last comma in line 14.' });
         st.protected = [];
