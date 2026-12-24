@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [ubuntu-24.04, macos-15-intel, macos-latest]
     name: first run ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -46,6 +46,12 @@ jobs:
       - run: |
           npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.337"
           echo "CLAUDE_EXE=$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe" >> "$GITHUB_ENV"
+      - name: The watcher's own tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p warden-analyzer 2>&1 | grep -E '^error|FAILED|panicked|test result|^warning: unused' -A6 | head -60
+      - name: The first run
+        if: ${{ !cancelled() }}
+        run: node tests/all.mjs target/debug --only claude-first-run --out "$RUNNER_TEMP/logs/as-it-is" || true
       - name: Several commands at once
         if: ${{ !cancelled() }}
         run: |

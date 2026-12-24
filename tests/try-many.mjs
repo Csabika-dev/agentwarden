@@ -62,11 +62,16 @@ async function measure(name, list, limits) {
   const gone = new Promise(r => mock.once('exit', r)); mock.kill(); await gone;
 }
 await api('POST', '/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
+const only = (process.env.MANY_ONLY || '').split(',').filter(Boolean);
 for (const [name, list, limits] of [
   ['14 commands in 3 answers', rounds], ['the same again', rounds],
-  ['the same with a tenth of a processor', rounds, { memory_mb: 2048, cpu_percent: 10, max_processes: 64 }],
-  ['make, one after the other', [['make -C small-c']]], ['make -j4', [['make -C small-c clean; rm -f small-c/*.o; make -j4 -C small-c']]],
-]) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
+  ['npm --version', [['npm --version']]],
+  ['npm ci', [['npm ci --prefix agent --ignore-scripts --no-audit --no-fund']]],
+  ['npm run', [['cd agent && npm run; npm ls | head -5']]],
+  ['make, one after the other', [['make -C small-c']]],
+  ['sed -i in forty files', [['sed -i.bak s/stdio/stdlib/ small-c/f*.c; rm small-c/*.bak']]],
+  ['python3 -m venv', [['python3 -m venv small-venv && ls small-venv']]],
+].filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
 if (process.env.MANY_OUT) fs.copyFileSync(path.join(DATA, 'audit', 'audit.jsonl'), process.env.MANY_OUT);
 console.log('all checks passed');
