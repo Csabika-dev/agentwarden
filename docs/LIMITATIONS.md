@@ -71,6 +71,9 @@ most for your safety:
   (`./setup.sh --stop`, then `./setup.sh --open`). On Windows, network drives are left alone.
 - **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on
   running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
+- On Linux and macOS the alert watcher looks at a sandbox's programs ten times a second. **What a command-line agent runs for less
+  than a tenth of a second can end unseen, and is then not reported.** Claude Code's own commands are checked for suspicious ones
+  in any case, because Claude Code reports each one before it runs (of a command longer than 4,000 characters, the start and the end).
 - On Linux the AI key is stored in a file only you can read, not encrypted.
 - Ubuntu 23.10 and later need a one-time fix by an administrator before a sandbox can start.
 
