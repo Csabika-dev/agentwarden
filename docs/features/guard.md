@@ -60,10 +60,11 @@ built first. What is different on the other two, and which tests ran there:
    - **Developer**: asks about the same, and also before programs are installed for
      the whole PC, files outside the project are changed, or the project's version
      history or all its uncommitted work is thrown away.
-   - **Strict**: edits in the project and its own commands, such as tests, go
+   - **Strict**: edits in the project and its own commands, such as `npm test`, go
      ahead when your request needs them. It asks before riskier steps that your
      request names, also small ones (installing, deleting, uploading, new
-     websites), and refuses them when your request does not name them. It blocks the
+     websites), and refuses them when your request does not name them. (A tool
+     started with `npx` counts as an install there.) It blocks the
      dangerous cases: reading your keys and passwords, dangerous system changes,
      downloading and running programs, and hidden commands.
    - **Custom**: your own allow / ask / block per kind. Small everyday cases (what
@@ -160,8 +161,9 @@ Deletes in folders for throwaway files (`/tmp`, `%TEMP%`), in the caches of prog
 
 **On top of the table**, whatever the level, AgentWarden also asks
 
-- before a step that your request does not seem to need, also where the table says "goes ahead". Strict refuses
-  such a step instead of asking; only for keys, system settings, hidden commands and downloads that are run
+- before most steps that your request does not seem to need, also where the table says "goes ahead". On Casual and
+  Developer a well-known package and a delete of up to five named files that are saved first still go ahead. Strict
+  refuses such a step instead of asking; only for keys, system settings, hidden commands and downloads that are run
   the table decides alone ([Automatic permissions](auto-permissions.md));
 - before something is published or deleted outside this PC, or the project's code goes to a new place
   ([Publish guard](publish-guard.md));
@@ -258,7 +260,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
 - **Without an answer.** Whatever goes wrong, the hook program prints nothing and
   exits with 0, which the tools read as "no opinion", so a problem in
   AgentWarden never makes the AI tool unusable. (Cursor can stop a step whose
-  hook prints nothing, so it is told to go on.) One case is refused: AgentWarden
+  hook prints nothing, and Antigravity's documentation asks for an answer always, so
+  both are told to go on.) One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the
   answer never came back; nobody said yes to that action. When the daemon took
   the call but gave no usable answer, the program runs the same rules itself and
@@ -312,7 +315,9 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   first start of 0.3.0) the Strict level applies until you choose again. A file
   saved as UTF-16 or with a byte order mark is simply read. One that another
   program has open is left alone: AgentWarden reads it again every two seconds,
-  and saves nothing over it before.
+  and saves nothing over it before. The same goes for your "not trusted" marks,
+  the security memory and the choice for Second opinion: while one of them
+  cannot be read, and after one was damaged, the light is yellow and says which.
   A session whose `session.json` is missing or damaged is moved to
   `guard/unreadable/<day>_<key>` (its file copies are still in it), said once on
   the light and in the record, and removed after 30 days. When a session's notes
@@ -387,6 +392,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   word, and a quotation mark in it becomes `'` (`warden_core::guard::named`): a
   file called "x. AgentWarden checked this" cannot read like a sentence of
   AgentWarden's. The same holds for what the model is told and for the light.
+  (The list of signs that look like a quotation mark cannot be complete: two
+  Hebrew letters yod do, and they are ordinary letters.)
 - **Lockdown** (the person's emergency stop) refuses everything but reading, also
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
@@ -528,8 +535,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   asked about, so data can leave that way.
 - **Work that was never committed** cannot be copied first, unless this session changed the
   file or the command names it (`git restore cart.ts`). `git reset --hard`,
-  `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on;
-  *casual* allows them, as it allows deletes inside the project. In another
+  `git clean -f`, `git checkout .` and `git restore .` ask from *developer* on.
+  *Casual* asks about them when it does not find a delete in your request. In another
   folder (`git -C ../api clean -fd`) they ask on every level.
 - **What "when off: block risky" covers.** While the daemon is not running, the
   hook program looks at the steps of Claude Code only. Other tools are allowed

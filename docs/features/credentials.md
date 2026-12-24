@@ -69,12 +69,13 @@ Copying it, sending it or giving it to a program is another question.
 
 Starting the project with it does not ask in *Casual* and *Developer*, because the values go to your
 program and not to the AI: `source .env && npm run dev`, `node --env-file=.env server.js`,
-`docker compose --env-file .env up`, `npx dotenv -e .env -- node seed.js`. The same holds for asking whether
+`docker compose --env-file .env up`. The same holds for asking whether
 a name is in it (`grep -c API_KEY .env`) and for `git check-ignore .env`.
 
 It asks again as soon as the same line could show or send a value: `source .env; env`, `echo $API_KEY`,
-`curl … $API_KEY`, `node --env-file=.env -p process.env`, `docker compose config`, or any program AgentWarden
-does not know. *Strict* and *Custom*, a session that read hidden instructions, a `.env` of another project and a
+`curl … $API_KEY`, `node --env-file=.env -p process.env`, `docker compose --env-file .env config`, or any program
+AgentWarden does not know. (`docker compose config` alone reads the project's `.env` by itself and shows the values:
+that is not noticed.) *Strict* and *Custom*, a session that read hidden instructions, a `.env` of another project and a
 file you marked as protected ask every time. What your own program prints is not known beforehand: if it writes a
 key to its log, the AI reads it there (and the key is noted or hidden, see below).
 

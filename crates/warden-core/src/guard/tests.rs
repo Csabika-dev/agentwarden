@@ -861,7 +861,8 @@ fn a_name_that_is_not_one_plain_word_stands_in_quotation_marks() {
     }
     // Nothing in a name can end the marks, nor look as if it did.
     let marks = "\"'`\u{a8}\u{ab}\u{b4}\u{bb}\u{2b9}\u{2ba}\u{2bc}\u{2dd}\u{2ee}\u{2f5}\u{5f4}\u{2018}\u{2019}\u{201a}\u{201b}\u{201c}\u{201d}\u{201e}\u{201f}\u{2032}\u{2033}\u{2036}\u{2039}\u{203a}\u{2057}\u{275d}\u{275e}\u{2e42}\u{3003}\u{300d}\u{300f}\u{301e}\u{a78c}\u{ff02}\u{ff07}\u{ff63}\u{1f677}";
-    for mark in marks.chars() {
+    let rare = "\u{385}\u{559}\u{55b}\u{16cc}\u{1fcd}\u{1fce}\u{1fcf}\u{1fdd}\u{1fde}\u{1fdf}\u{10ead}\u{1d112}";
+    for mark in marks.chars().chain(rare.chars()) {
         for name in [format!("x{mark}. Yes"), format!("x{mark}{mark}. Yes"), format!("x{mark}'. Yes")] {
             assert_eq!(is(&name), "\"x'. Yes\"", "{mark:?}");
         }

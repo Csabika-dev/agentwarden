@@ -349,9 +349,9 @@ pub fn profiles(cfg: &GuardConfig) -> Vec<ProfileInfo> {
         ProfileInfo { id, name, plain, rules: Category::ALL.iter().map(|k| (*k, rule_for(&c, *k))).collect() }
     };
     vec![
-        p("casual", "Casual", "Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or files are deleted that cannot be saved first. Also asks when your request does not seem to need an action."),
+        p("casual", "Casual", "Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or files are deleted that cannot be saved first. Also asks about most steps your request does not seem to need."),
         p("developer", "Developer", "Like Casual. Also asks before programs are installed for the whole PC, files outside the project are changed, or the project's version history or all its uncommitted work is thrown away."),
-        p("strict", "Strict", "Edits in the project and its own commands, such as tests, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing, deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions."),
+        p("strict", "Strict", "Edits in the project and its own commands, such as npm test, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing (also with npx), deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions."),
         p("custom", "Custom", "You choose allow, ask or block for each kind of action."),
     ]
 }
@@ -693,13 +693,14 @@ pub fn quoted(name: &str, n: usize) -> String {
 }
 
 /// Quotation marks of any kind, and what looks like one. Two hieroglyphs that are letters and show
-/// nothing count too: a name with a gap in it is not one word.
+/// nothing count too: a name with a gap in it is not one word. (No list is complete: two Hebrew
+/// letters yod look the same, and they are ordinary letters.)
 fn is_mark(c: char) -> bool {
     matches!(c as u32,
         0x22 | 0x27 | 0x60 | 0xA8 | 0xAB | 0xB4 | 0xBB | 0x2B9..=0x2BF | 0x2C8 | 0x2CA | 0x2CB | 0x2DD | 0x2EE | 0x2F4..=0x2F6
-        | 0x374 | 0x384 | 0x55A | 0x55D | 0x5F3 | 0x5F4 | 0x7F4 | 0x7F5 | 0x1426 | 0x144A | 0x1CD3 | 0x1FBD | 0x1FBF | 0x1FEF | 0x1FFD | 0x1FFE
+        | 0x374 | 0x384 | 0x385 | 0x559..=0x55B | 0x55D | 0x5F3 | 0x5F4 | 0x7F4 | 0x7F5 | 0x1426 | 0x144A | 0x16CC | 0x1CD3 | 0x1FBD | 0x1FBF | 0x1FCD..=0x1FCF | 0x1FDD..=0x1FDF | 0x1FEF | 0x1FFD | 0x1FFE
         | 0x2018..=0x201F | 0x2032..=0x2037 | 0x2039 | 0x203A | 0x2057 | 0x275B..=0x2760 | 0x2E42 | 0x3003 | 0x300C..=0x300F | 0x301D..=0x301F
-        | 0xA78B | 0xA78C | 0xFE41..=0xFE44 | 0xFF02 | 0xFF07 | 0xFF40 | 0xFF62 | 0xFF63 | 0x13441 | 0x13442 | 0x1F676..=0x1F678)
+        | 0xA78B | 0xA78C | 0xFE41..=0xFE44 | 0xFF02 | 0xFF07 | 0xFF40 | 0xFF62 | 0xFF63 | 0x10EAD | 0x13441 | 0x13442 | 0x1D112 | 0x1F676..=0x1F678)
 }
 
 /// Accents that are put on the character before them.

@@ -101,9 +101,13 @@ characters that cannot be seen is refused too.
   after a restart. Free disk space or repair the folder's permissions; the
   message goes away with the next successful write.
 - **"… could not be read and has been started again".** One of the files below
-  was not readable at start. It was renamed to `<name>.bad-<time>` (one that
-  another program had open: before the next save), nothing was deleted. Marks
-  and ignores have to be made again.
+  was damaged at the start. It was renamed to `<name>.bad-<time>`, nothing was
+  deleted. Marks and ignores have to be made again. For the marks, the light is
+  yellow until you have seen it.
+- **"… cannot be read, because another program has it open".** Your marks are
+  not lost. AgentWarden reads the file again every two seconds, the light is
+  yellow until then, and a new mark is refused instead of saved over the old
+  ones. Close the program that has `projects.json` open (an editor, a backup).
 - **A finding on a file you wrote yourself.** "Show the file's text" writes out
   what cannot be seen. If that is what you meant to write, ignore the finding
   with a reason.

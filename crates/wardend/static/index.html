@@ -259,7 +259,7 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overf
 .status-paused { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: var(--warn-soft); }
 .status-created { color: var(--sev-low); }
 .res-denied, .res-blocked, .res-error { color: var(--danger-strong); border-color: color-mix(in srgb, var(--danger) 50%, transparent); background: var(--danger-soft); }
-.res-pending { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.res-pending, .res-needs_attention { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
 .res-ok { color: var(--muted); }
 .tone-danger { color: var(--danger-strong); font-weight: 600; } .tone-blocked { color: var(--danger-strong); } .tone-warning { color: var(--warn); } .tone-info { color: var(--muted); }
 td.what { white-space: normal; min-width: 320px; line-height: 1.4; }
@@ -598,7 +598,7 @@ svg.turn { transform: rotate(90deg); width: 13px; height: 13px; }
 // ---------------------------------------------------------------- constants
 const SEVS = ['info', 'low', 'medium', 'high', 'critical'];
 const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending'];
+const RESULTS = ['ok', 'denied', 'blocked', 'error', 'pending', 'needs_attention'];
 const SB_STATUSES = ['created', 'running', 'paused', 'stopped', 'exited'];
 const CAP_STATUSES = ['working', 'partial', 'needs_admin', 'unsupported'];
 const CAP_LABEL = { working: 'Working', partial: 'Partial', needs_admin: 'Needs admin', unsupported: 'Not available' };
@@ -926,10 +926,11 @@ const fmtWas = ts => { const s = fmtAgo(ts); return /ago$|now$/.test(s) ? s : 'o
 function base(p) { if (!p) return ''; const s = String(p); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return s.slice(i + 1) || s; }
 function trunc(s, n) { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 function qs(o) { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== '' && v != null) p.set(k, v); return p.toString(); }
-const RES_WORD = { ok: 'OK', denied: 'Blocked', blocked: 'Blocked', error: 'Failed', pending: 'Waiting' };
+const RES_WORD = { ok: 'OK', denied: 'Blocked', blocked: 'Blocked', error: 'Failed', pending: 'Waiting', needs_attention: 'Check' };
 const capital = s => s.charAt(0).toUpperCase() + s.slice(1);
 const sevBadge = s => { const v = pick(s, SEVS, 'info'); return h('span', { class: 'badge sev sev-' + v }, capital(v)); };
-const resBadge = r => { const v = pick(r, RESULTS, 'ok'); return h('span', { class: 'badge res-' + v }, RES_WORD[v]); };
+// (A result this page does not know is never called OK.)
+const resBadge = r => { const v = pick(r, RESULTS, 'needs_attention'); return h('span', { class: 'badge res-' + v }, RES_WORD[v]); };
 const STATUS_WORD = { created: 'Not started', running: 'Running', paused: 'Paused', stopped: 'Stopped', exited: 'Ended' };
 const statusBadge = s => { const v = pick(s, SB_STATUSES, 'created'); return h('span', { class: 'badge status-' + v }, STATUS_WORD[v]); };
 function sbById(id) { return S.sandboxes.find(s => s.id === id) || null; }
@@ -1553,7 +1554,7 @@ function renderOffline() {
     if (S.online !== false) return;
   }
   if (S.online === false) {
-    banner('power', 'AgentWarden is not running, so nothing is checked. ',
+    banner('power', 'AgentWarden is not running. ',
       `Start it: ${onWindows() ? 'Start menu > AgentWarden' : howToStart()}. Use the page that opens then; you can close this tab.`,
       fold('offline', 'Details', `No answer from ${location.host || '127.0.0.1:7878'}. ${byHand()}start it there again. What you see below may be out of date.`),
       h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Try again'));
@@ -1565,7 +1566,7 @@ const renderPills = gated(() => {
   const pill = (key, tone, text, title, onclick) => pills.push(h('button', { key, type: 'button', class: 'pill' + (tone === 'ok' || !tone ? '' : ' ' + tone), 'data-fkey': 'pill-' + key, title, onclick }, h('span', { class: 'dot ' + tone }), text));
   const toBanner = () => { const b = $('#offline .banner'); if (b) b.focus(); };
   if (S.unauth) pill('conn', 'bad', 'Not signed in', 'This page is no longer connected. Open AgentWarden again.', toBanner);
-  else if (S.online === false) pill('conn', 'bad', 'AgentWarden is off', 'Nothing is checked until AgentWarden runs again.', toBanner);
+  else if (S.online === false) pill('conn', 'bad', 'AgentWarden is off', 'AgentWarden is not running. The Protection page says what that means for your AI tools.', toBanner);
   else if (!S.online) pill('conn', '', 'Connecting…', '', () => pollStatus());
   else {
     pill('conn', 'ok', 'AgentWarden is running', 'Show its version, live updates and the activity record', () => goSettings('about'));

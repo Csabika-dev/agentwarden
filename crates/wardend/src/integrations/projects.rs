@@ -8,9 +8,9 @@
 //! folder inside a repository) and from its list in `<home>/.claude.json`.
 //!
 //! A project can come from anywhere, so somebody may have written its files for this very look.
-//! Only those two files are opened, and nothing of them is kept but where the switch is. A link is
-//! followed only inside the project. The look has a thread of its own: a disk that does not answer
-//! holds nobody up.
+//! Only those two files are opened, and nothing of them is kept but where the switch is. Where a
+//! link leads out of the project nothing is read, and it is said that this is not known. The look
+//! has a thread of its own: a disk that does not answer holds nobody up.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -22,7 +22,7 @@ use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::claudefile::{members, says, text};
+use super::claudefile::{members, says, text, Says};
 use super::{same_file, Env};
 use crate::fsafe::{self, Kind};
 
@@ -38,17 +38,29 @@ const MAX_LIST: u64 = 32 << 20;
 /// How far a session file is read to find where it began. What the person asked first stands
 /// before it, and can be long.
 const MAX_BEGINNING: u64 = 1 << 20;
-const MAX_LINKS: usize = 16;
+/// No system follows more links than this to open a file (Windows 63, Linux 40, macOS 32). With
+/// fewer here, a chain of them would hide a file that Claude Code reads.
+const MAX_LINKS: usize = 64;
 
-/// A folder in which Claude Code starts no hooks.
+/// Why it is not sure that Claude Code starts no hooks in a folder. The settings file is so large
+/// that it was not read.
+const TOO_LARGE: &str = "too_large";
+/// A link on the way to the settings file leads out of the project.
+const ELSEWHERE: &str = "elsewhere";
+/// One settings file switches them off. The local one goes before it, and may switch them on.
+const LOCAL: &str = "local";
+
+/// A folder in which Claude Code starts no hooks, or perhaps none.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Off {
     /// Its name for a sentence. Empty: the home folder itself.
     pub name: String,
     /// The settings file that says so.
     pub file: PathBuf,
-    /// The line it says so in. None: the file is so large that it was not read.
+    /// The line it says so in. None: the file was not read.
     pub line: Option<usize>,
+    /// Why this is not sure, in one of the words above.
+    unsure: Option<&'static str>,
     /// The folder's real place.
     root: PathBuf,
 }
@@ -58,7 +70,7 @@ impl Off {
     pub fn json(&self, meant: &[String]) -> Value {
         let shown = |p: &Path| p.display().to_string();
         let on_purpose = meant.iter().any(|m| same_file(Path::new(m), &self.root));
-        json!({ "name": self.name, "folder": shown(&self.root), "file": shown(&self.file), "line": self.line, "on_purpose": on_purpose })
+        json!({ "name": self.name, "folder": shown(&self.root), "file": shown(&self.file), "line": self.line, "unsure": self.unsure, "on_purpose": on_purpose })
     }
 }
 
@@ -68,39 +80,56 @@ fn parts(way: &Path) -> Option<Vec<OsString>> {
     steps.map(|c| matches!(c, Component::Normal(_) | Component::ParentDir).then(|| c.as_os_str().to_owned())).collect()
 }
 
+/// Where a way through folders and links ends.
+enum End {
+    /// At this file or folder.
+    At(PathBuf),
+    /// Nothing is there that could be read.
+    Nowhere,
+    /// At a place that is not looked at: on another computer, or among the system's own files.
+    Unseen,
+}
+
 /// Where a path really leads. `base` is there and no link. Every link on the way is read here and
 /// not left to the system: behind it may be another computer, which does not answer, or which gets
-/// to know who asks. None: nothing is there, or it is not on this computer's own disks.
-fn follow(base: &Path, way: &Path) -> Option<PathBuf> {
-    let (mut at, mut to_go, mut links) = (base.to_path_buf(), parts(way)?, 0);
+/// to know who asks.
+fn follow(base: &Path, way: &Path) -> End {
+    let Some(mut to_go) = parts(way) else { return End::Nowhere };
+    let (mut at, mut links) = (base.to_path_buf(), 0);
     while let Some(part) = to_go.pop() {
         if part == ".." {
             at.pop();
             continue;
         }
         let next = at.join(&part);
-        match fsafe::entry(&next)? {
-            Kind::Link if links < MAX_LINKS => {
+        match fsafe::entry(&next) {
+            Some(Kind::Link) if links < MAX_LINKS => {
                 links += 1;
-                let mut to = std::fs::read_link(&next).ok()?;
+                let Ok(mut to) = std::fs::read_link(&next) else { return End::Nowhere };
                 if to.has_root() {
-                    to = fsafe::local_path(to.to_str()?)?;
-                    at = to.ancestors().last()?.to_path_buf();
-                    to = to.strip_prefix(&at).ok()?.to_path_buf();
+                    let Some(local) = to.to_str().and_then(fsafe::local_path) else { return End::Unseen };
+                    at = local.ancestors().last().unwrap_or(&local).to_path_buf();
+                    to = local.strip_prefix(&at).unwrap_or(&local).to_path_buf();
                 }
-                to_go.extend(parts(&to)?);
+                let Some(more) = parts(&to) else { return End::Unseen };
+                to_go.extend(more);
             }
-            Kind::File { .. } | Kind::Folder => at = next,
-            _ => return None,
+            // (With ".." a link gets there, too. What /proc/self is depends on who asks.)
+            Some(Kind::Folder) if cfg!(unix) && fsafe::local_path(&next.to_string_lossy()).is_none() => return End::Unseen,
+            Some(Kind::File { .. } | Kind::Folder) => at = next,
+            _ => return End::Nowhere,
         }
     }
-    Some(at)
+    End::At(at)
 }
 
 /// A folder's real place on this computer's own disks.
 fn real(folder: &Path) -> Option<PathBuf> {
     let root = folder.ancestors().last()?;
-    follow(root, folder.strip_prefix(root).ok()?)
+    match follow(root, folder.strip_prefix(root).ok()?) {
+        End::At(place) => Some(place),
+        End::Nowhere | End::Unseen => None,
+    }
 }
 
 /// The bytes of a file that [`follow`] found.
@@ -114,18 +143,37 @@ fn read(file: &Path, max: u64) -> Option<Vec<u8>> {
 fn off_in(folder: &Path, home: Option<&Path>) -> Option<Off> {
     let root = real(folder)?;
     let at_home = home.is_some_and(|h| same_file(h, &root));
-    let look = |name: &'static str| {
-        let file = follow(&root, &Path::new(".claude").join(name)).filter(|f| f.starts_with(&root))?;
-        match fsafe::entry(&file)? {
-            Kind::File { size, .. } if size > MAX_SETTINGS => Some((true, None, name)),
-            Kind::File { .. } => says(&text(read(&file, MAX_SETTINGS)?)).map(|(off, line)| (off, Some(line), name)),
-            _ => None,
+    // Err: why it is not known what this file says.
+    let look = |name: &str| {
+        let file = match follow(&root, &Path::new(".claude").join(name)) {
+            End::At(file) => file,
+            End::Nowhere => return Ok(None),
+            End::Unseen => return Err(ELSEWHERE),
+        };
+        match fsafe::entry(&file) {
+            // Whoever made the project made its links, too. In the home folder they are the person's own.
+            Some(Kind::File { .. }) if !at_home && !file.starts_with(&root) => Err(ELSEWHERE),
+            Some(Kind::File { size, .. }) if size > MAX_SETTINGS => Err(TOO_LARGE),
+            Some(Kind::File { .. }) => Ok(read(&file, MAX_SETTINGS).and_then(|bytes| says(&text(bytes)))),
+            _ => Ok(None),
         }
     };
+    let off = |name: &str, line, unsure| {
+        let called = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+        Off { name: if at_home { String::new() } else { called }, file: folder.join(".claude").join(name), line, unsure, root: root.clone() }
+    };
+    let (mut open, mut unknown) = (false, None);
     // In the home folder the second file is the person's own, which `ClaudeCode::problems` reads.
-    let (off, line, name) = FILES.into_iter().take(if at_home { 1 } else { 2 }).find_map(look)?;
-    let called = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
-    off.then(|| Off { name: if at_home { String::new() } else { called }, file: folder.join(".claude").join(name), line, root })
+    for name in FILES.into_iter().take(if at_home { 1 } else { 2 }) {
+        match look(name) {
+            Ok(None) => {}
+            Ok(Some(Says::Off(line))) => return Some(off(name, Some(line), open.then_some(LOCAL))),
+            Ok(Some(Says::On)) => break,
+            Ok(Some(Says::PerhapsOn)) => open = true,
+            Err(why) => (open, unknown) = (true, Some((name, why))),
+        }
+    }
+    unknown.map(|(name, why)| off(name, None, Some(why)))
 }
 
 /// The folders Claude Code keeps notes about, the latest first. Nothing else is taken from the file.
@@ -222,7 +270,7 @@ fn look(home: &Path, known: Vec<String>, mut next: impl FnMut(&Path) -> Next) ->
         }
     }
     // Not in the order they were used in: the same projects make the same sentence.
-    out.sort_by(|a, b| (a.line.is_none(), &a.file).cmp(&(b.line.is_none(), &b.file)));
+    out.sort_by(|a, b| (a.unsure.is_some(), &a.file).cmp(&(b.unsure.is_some(), &b.file)));
     out
 }
 
@@ -376,6 +424,11 @@ mod tests {
         off.into_iter().map(|o| (o.name, o.file.file_name().unwrap().to_string_lossy().into_owned(), o.line)).collect()
     }
 
+    /// Why each of them is not sure.
+    fn doubts(s: &Scratch, known: &[&Path]) -> Vec<Option<&'static str>> {
+        look(&s.env.home, known.iter().map(|p| shown(p)).collect(), |_| Next::Look).into_iter().map(|o| o.unsure).collect()
+    }
+
     fn one(name: &str, file: &str, line: usize) -> Vec<(String, String, Option<usize>)> {
         vec![(name.to_string(), file.to_string(), Some(line))]
     }
@@ -404,6 +457,17 @@ mod tests {
         assert_eq!(found(&s, &[&shop]), one("shop", "settings.json", 2));
         write(&web.join(".claude").join("settings.json"), ON);
         assert_eq!(found(&s, &[&web]), one("web", "settings.local.json", 2));
+        assert_eq!(doubts(&s, &[&web, &shop]), [None, None]);
+        // The local file says that they are on, and Claude Code itself wrote something beside it.
+        write(&shop.join(".claude").join("settings.local.json"), "{ \"disableAllHooks\": false, \"enabledPlugins\": { \"notes@team\": true } }");
+        assert_eq!(found(&s, &[&shop]), []);
+        // Beside something unknown that is not sure: the sentence says so. The line is the one to change.
+        write(&shop.join(".claude").join("settings.local.json"), "{ \"disableAllHooks\": false, \"effortLevel\": \"high\" }");
+        assert_eq!((found(&s, &[&shop]), doubts(&s, &[&web, &shop])), (one("shop", "settings.json", 2), vec![None, Some(LOCAL)]));
+        // Nothing switches them off there, so there is nothing to say.
+        write(&web.join(".claude").join("settings.local.json"), "{ \"disableAllHooks\": false, \"effortLevel\": \"high\" }");
+        assert_eq!(found(&s, &[&web]), []);
+        write(&web.join(".claude").join("settings.local.json"), OFF);
         // Only the folder itself counts, and not one above or below it.
         let inside = shop.join("server");
         std::fs::create_dir_all(&inside).unwrap();
@@ -421,13 +485,19 @@ mod tests {
         let small = project(&s, "small", "settings.json", OFF);
         let huge = project(&s, "huge", "settings.json", &format!("{{ \"a\": \"{}\" }}", "a".repeat(MAX_SETTINGS as usize)));
         assert_eq!(found(&s, &[&huge, &small]), [one("small", "settings.json", 2)[0].clone(), ("huge".into(), "settings.json".into(), None)], "last, because it is not sure");
+        assert_eq!(doubts(&s, &[&huge, &small]), [None, Some(TOO_LARGE)]);
+        // The local one goes first, and could say anything.
+        let both = project(&s, "both", "settings.local.json", &"a".repeat(MAX_SETTINGS as usize + 1));
+        assert_eq!((found(&s, &[&both]), doubts(&s, &[&both])), (vec![("both".into(), "settings.local.json".into(), None)], vec![Some(TOO_LARGE)]));
+        write(&both.join(".claude").join("settings.json"), OFF);
+        assert_eq!((found(&s, &[&both]), doubts(&s, &[&both])), (one("both", "settings.json", 2), vec![Some(LOCAL)]));
         // Up to there it is read.
         let much = project(&s, "much", "settings.json", &format!("{{ \"a\": \"{}\",\n\n \"disableAllHooks\": true }}", "a".repeat(2 << 20)));
         assert_eq!(found(&s, &[&much]), one("much", "settings.json", 3));
     }
 
     #[test]
-    fn a_link_is_followed_inside_the_project_only() {
+    fn a_link_is_followed_inside_the_project_and_named_when_it_leads_out() {
         let s = scratch("off-links");
         let shop = project(&s, "shop", "settings.json", OFF);
         // The settings folder is a link to another folder of the project: Claude Code reads it.
@@ -440,7 +510,29 @@ mod tests {
             return eprintln!("skipped: no link could be made here");
         }
         assert_eq!(found(&s, &[&kept]), one("kept", "settings.json", 2));
-        assert_eq!(found(&s, &[&out]), []);
+        // Claude Code follows that, too. What is there is not read, so nothing is sure.
+        let leads_out = |name: &str| (vec![(name.to_string(), "settings.json".to_string(), None)], vec![Some(ELSEWHERE)]);
+        assert_eq!((found(&s, &[&out]), doubts(&s, &[&out])), leads_out("out"));
+        // Behind as many links as a system follows.
+        let deep = s.env.home.join("code").join("deep");
+        for n in 0..30 {
+            assert!(link(&if n == 0 { shop.join(".claude") } else { deep.join(format!("l{}", n - 1)) }, &deep.join(format!("l{n}"))));
+        }
+        assert!(link(&deep.join("l29"), &deep.join(".claude")));
+        assert_eq!((found(&s, &[&deep]), doubts(&s, &[&deep])), leads_out("deep"));
+        // There are no settings behind this one, and nothing at all behind that one.
+        let (empty, gone) = (s.env.home.join("code").join("empty"), s.env.home.join("code").join("gone"));
+        std::fs::create_dir_all(s.env.home.join("nothing")).unwrap();
+        assert!(link(&s.env.home.join("nothing"), &empty.join(".claude")) && link(&s.env.home.join("missing"), &gone.join(".claude")));
+        assert_eq!(found(&s, &[&empty, &gone]), []);
+        // To a place that is not looked at. (Each program sees another folder there.)
+        if cfg!(target_os = "linux") {
+            for (name, to) in [("own", "/proc/self/cwd/conf"), ("up", "../../../../../../../../../../../../proc/self/cwd/conf")] {
+                let folder = s.env.home.join("code").join(name);
+                assert!(link(Path::new(to), &folder.join(".claude")));
+                assert_eq!(doubts(&s, &[&folder]), [Some(ELSEWHERE)], "{to}");
+            }
+        }
         // Two ways to one project are one project. (The first way is the one that is named.)
         let other = s.env.home.join("other");
         assert!(link(&shop, &other));
@@ -460,6 +552,12 @@ mod tests {
         assert_eq!(found(&s, &[&s.env.home]), []);
         write(&file("settings.local.json"), OFF);
         assert_eq!(found(&s, &[]), one("", "settings.local.json", 2), "without anybody naming it");
+        // The person's settings folder is a link to where they keep all of theirs: it is their own.
+        let kept = s.dir.join("dotfiles");
+        std::fs::rename(s.env.home.join(".claude"), &kept).unwrap();
+        if link(&kept, &s.env.home.join(".claude")) {
+            assert_eq!((found(&s, &[]), doubts(&s, &[])), (one("", "settings.local.json", 2), vec![None]));
+        }
     }
 
     #[test]
@@ -512,7 +610,7 @@ mod tests {
     const HOUR: Duration = Duration::from_secs(3600);
 
     fn off(name: &str) -> Off {
-        Off { name: name.into(), file: PathBuf::new(), line: Some(1), root: PathBuf::from(name) }
+        Off { name: name.into(), file: PathBuf::new(), line: Some(1), unsure: None, root: PathBuf::from(name) }
     }
 
     fn names(found: Vec<Off>) -> Vec<String> {

@@ -54,7 +54,8 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   AppContainer has not been evaluated.
 - Node.js inside an AppContainer cannot create pipes for the programs it starts (it hangs on "access denied"). The built-in agent uses files
   instead. Other agents built on Node.js may hit this.
-- Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead.
+- Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead. PowerShell finds Windows' own
+  modules there and those in `Program Files\WindowsPowerShell\Modules`, not those that other programs keep elsewhere.
 - Developed and tried on Windows 11 Home only, not on Windows 10.
 
 ### Linux and macOS

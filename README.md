@@ -58,7 +58,7 @@ The pictures are from the video. The AI's choices are scripted there; what Agent
 3. **Planner:** reads your task and says what it needs. A local model can only make the plan narrower or add a question.
    For a new sandbox Claude can suggest folders and websites, and you tick what you accept.
 4. **Second opinion:** before you are asked about a step, a local model says whether your task asks for it and what could
-   go wrong. A step you did not ask for gets a warning, or a refusal if you choose that.
+   go wrong. A step you did not ask for gets a warning. One it is sure is harmful is refused, if you choose that.
 
 **Fixed rules decide, not an AI.** A model fills in a fixed form that has no word for "allow", so it can only add caution.
 One exception: Claude may lower a low or medium alert by one level. Such alerts never pause an agent.

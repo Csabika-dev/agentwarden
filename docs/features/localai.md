@@ -17,7 +17,8 @@ it should be building a website. Guard mode can then mark the action as *not exp
 - **Optional.** It is off until you turn it on.
 - **Stays on this PC.** It uses [Ollama](https://ollama.com), a free program that runs AI models on your own
   computer. Your task is never sent to another computer.
-- **Only ever stricter.** The answer can add a question, never remove one. A wrong or manipulated answer
+- **Only ever stricter.** The answer can add a question, never remove one. On the *Strict* level a step that
+  the local AI does not see in your request is refused instead of asked about. A wrong or manipulated answer
   can at worst make AgentWarden as quiet as it is without the local AI.
 
 ## How to use it
@@ -213,6 +214,6 @@ A second check on December 20, with other builds running on the PC (4 more reque
 - **Many tasks in one long session add up**, so after a while most of the categories it can call normal may
   be normal for that session.
 - **English instructions.** The model is instructed in English. One German task was tried (see "Measured"), no other language.
-- **The card was checked by a script, not by eye on every screen.** `tests/ui-pages-check.mjs` opens the Protection
+- **The card was checked by a script, not by eye on every screen.** `tests/ui-pages-check.mjs` opens the Local AI
   page, which holds the card, in headless Edge and looks for script errors and overflow. The card's buttons were
   tried only in a small stand-in for the page.

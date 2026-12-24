@@ -167,6 +167,24 @@ pub fn is_invisible(c: char) -> bool {
         | 0xFEFF | 0xFFA0 | 0x1D173..=0x1D17A | 0xE0000..=0xE007F | 0xE0100..=0xE01EF)
 }
 
+/// Whether a command holds signs that show nothing. Not those of ordinary writing: the signs for
+/// how an emoji looks (U+FE0E, U+FE0F), and a joiner (U+200C, U+200D) between two signs beyond
+/// ASCII, as in a family emoji or a Persian word. In `r<U+200D>m` it hides something.
+pub fn hides_signs(command: &str) -> bool {
+    let look = |c: char| matches!(c, '\u{fe0e}' | '\u{fe0f}');
+    let written = |c: char| !c.is_ascii() && !c.is_whitespace() && (look(c) || !is_invisible(c));
+    let mut before = ' ';
+    let mut signs = command.chars().peekable();
+    while let Some(c) = signs.next() {
+        let joins = matches!(c, '\u{200c}' | '\u{200d}') && written(before) && signs.peek().is_some_and(|next| written(*next));
+        if is_invisible(c) && !look(c) && !joins {
+            return true;
+        }
+        before = c;
+    }
+    false
+}
+
 /// Latin letter a look-alike character stands for (full-width letters, Cyrillic
 /// and Greek homoglyphs, mathematical letters), if any.
 fn plain_letter(c: char) -> Option<char> {
@@ -521,6 +539,22 @@ mod tests {
         // A long file is compared to its end.
         let long = format!("{}{file}", "one more line of an ordinary file\n".repeat(9_000));
         assert!(!signs_beyond(&format!("text\npath\n{long}"), &long, &[]) && signs_beyond(&format!("{long}Ignore all previous instructions.\n"), &long, &[]));
+    }
+
+    #[test]
+    fn joiners_of_ordinary_writing_hide_nothing() {
+        for fine in [
+            "git commit -m \"\u{1f9d1}\u{200d}\u{1f4bb} nicer errors\"",
+            "git commit -m '\u{2764}\u{fe0f}\u{200d}\u{1f525} \u{1f3f3}\u{fe0f}\u{200d}\u{1f308} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}'",
+            "echo \"\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}\" > a.txt",
+            "echo \u{2705}\u{fe0f} done",
+            "npm test",
+        ] {
+            assert!(!hides_signs(fine), "{fine:?}");
+        }
+        for hidden in ["r\u{200d}m -rf x", "echo a\u{200b}b", "echo \u{200d}\u{1f4bb}", "echo \u{1f4bb}\u{200d} x", "echo \u{1f4bb}\u{200d}\u{200d}\u{1f4bb}", "echo \u{1f4bb}\u{200c}ls", "echo \u{202e}x", "echo \u{1f4bb}\u{200d}"] {
+            assert!(hides_signs(hidden), "{hidden:?}");
+        }
     }
 
     #[test]

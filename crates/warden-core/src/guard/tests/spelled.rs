@@ -88,6 +88,56 @@ fn a_backslash_before_a_windows_line_end_is_read_as_the_bash_of_this_system_does
     assert_eq!(asks("echo a \\\r\ncat ~/.ssh/id_rsa"), !cfg!(windows));
 }
 
+/// cmd's `@` keeps a command from being shown, wherever one begins. It does not hide it from the
+/// rules. (Each of these was run with cmd.exe: the folder was gone.)
+#[test]
+fn cmds_at_sign_hides_no_command() {
+    let rd = r"rd /s /q %USERPROFILE%\Documents";
+    for before in [
+        "@", "@@", "@ ", "@ @", "(@", "( @", "@(", "echo a&@", "echo a && @", "echo a&&@ ", "dir x || @", "echo y | @", "@echo off & ", "@echo off & @", "@call ", "@cmd /c ", "cmd /c @",
+        "if exist x @", "if exist \"a b\" @", "if exist x @@", "if exist x @ ", "if exist x (@", "if not exist x @", "@if exist x @", "if \"a\"==\"b\" @", "if a == b @", "if a== b @", "if /i not a==b @",
+        "if errorlevel 1 @", "if not errorlevel 1 @", "if defined X @", "if not defined X @", "if 1 equ 1 @", "if 1==1 @if exist x @", "if exist x (echo y) else @", "if exist x (echo y) else @ ", "if exist x (echo y) else (@",
+        "if exist x (echo y) else @if exist z @", "for %f in (1) do @", "for %f in (1) do @ ", "for %f in (1) do (@", "for %f in (1) do @(", "for %f in (1) do @call ", "for %f in (1) do @if exist x @", "@for %f in (1) do @for %g in (1) do @",
+    ] {
+        let end = if before.matches('(').count() > before.matches(')').count() { ")" } else { "" };
+        let cmd = format!("{before}{rd}{end}");
+        let high = |tool: &str, cmd: &str| finds(HOME, PROJECT, tool, cmd).findings.iter().any(|f| f.category == Category::Delete && f.severity == Severity::High);
+        assert!(high("cmd", &cmd), "{cmd}");
+        let through = format!("cmd /c '{cmd}'");
+        assert!(high("PowerShell", &through), "{through}");
+    }
+    assert!(finds(HOME, PROJECT, "cmd", "for %f in (x) do @powershell -enc AAAA").findings.iter().any(|f| f.category == Category::Disguised));
+    for cmd in [r"for %f in (src\*.ts) do @echo %f", r"for %f in (src\*.ts) do @findstr /n TODO %f", "if exist dist @rd /s /q dist", "@echo off & npm test", "if exist x @echo y"] {
+        let found: Vec<_> = finds(HOME, PROJECT, "cmd", cmd).findings.into_iter().filter(|f| f.severity > Severity::Low).collect();
+        assert_eq!(found, [], "{cmd}");
+    }
+}
+
+/// Everywhere else an `@` belongs to the word.
+#[test]
+fn an_at_sign_that_belongs_to_a_word_stays() {
+    use crate::guard::shell::{command_words, Sh};
+    for (sh, cmd, word) in [
+        (Sh::Cmd, "npm i @types/node", "@types/node"),
+        (Sh::Cmd, "if exist x npm i @types/node", "@types/node"),
+        (Sh::Cmd, "if \"a\"==\"b\" npx @scope/x", "@scope/x"),
+        (Sh::Cmd, "for %f in (1) do @npx @scope/x", "@scope/x"),
+        (Sh::Cmd, "if exist @list.txt 7z a x.zip @list.txt", "@list.txt"),
+        (Sh::Bash, "npm i @scope/x", "@scope/x"),
+        (Sh::Bash, "if true; then npx @scope/x; fi", "@scope/x"),
+        (Sh::Bash, "for f in a; do npx @scope/x; done", "@scope/x"),
+        (Sh::Bash, "git log @{u}", "@{u}"),
+        (Sh::Ps, "npm i '@scope/x'", "@scope/x"),
+        (Sh::Ps, "git log '@{u}'", "@{u}"),
+        // (PowerShell's splatting is read as the variable it is.)
+        (Sh::Ps, "Remove-Item @args", "$args"),
+        (Sh::Ps, "if ($x) { Remove-Item @args }", "$args"),
+    ] {
+        let read = command_words(cmd, sh);
+        assert!(read.iter().any(|c| c.words.iter().any(|w| w == word)), "{cmd}: {:?}", read.iter().map(|c| &c.words).collect::<Vec<_>>());
+    }
+}
+
 /// A path with "/" in front looks like options of cmd. (On Linux and macOS every full path does.)
 #[test]
 fn a_path_is_not_taken_for_options() {

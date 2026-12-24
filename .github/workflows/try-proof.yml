@@ -1,0 +1,71 @@
+# Temporary: PowerShell's own commands in a sandbox, with the repaired environment, on Windows 11 and on a server.
+name: Try proof
+on:
+  push:
+    branches: [unix-tests]
+    paths: [.github/workflows/try-proof.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - run: cargo build --locked -p wardend -p warden-analyzer -p warden-platform -p warden-tray
+      - run: mkdir -p out/bin && cp target/debug/*.exe out/bin/ && ls out/bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proof-bin
+          path: out
+          retention-days: 1
+      - run: cargo test --locked -p wardend powershell_looks 2>&1 | tail -5
+  proof:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    name: proof ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: proof-bin
+          path: ${{ runner.temp }}/in
+      - run: npm ci --prefix agent --ignore-scripts --no-audit --no-fund
+      - run: npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.337"
+      - name: Windows Server only, the two entries that Windows 11 has
+        if: matrix.os == 'windows-latest'
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/try-nul.ps1 -Add | tr -d '\r'
+      - name: The real Claude Code
+        run: |
+          export CLAUDE_EXE="$(cygpath -w "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe")"
+          node tests/all.mjs "$RUNNER_TEMP/in/bin" --only claude-no-folder,claude-allowed,claude-first-run,built-in-agent --lanes 1 --out "$RUNNER_TEMP/logs" || true
+          grep -h -E '^(FAIL|PASS  (all|the shell))|not recognized|EPERM' "$RUNNER_TEMP"/logs/*.log | cut -c1-420 | sed 's/^/PROOF /' | head -40
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: proof-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs/*.log
+          retention-days: 1
