@@ -197,9 +197,9 @@ fn chains_and_commands_inside_commands() {
     let p = of("PowerShell", "powershell -NoProfile -Command \"Remove-Item -Recurse C:\\data\\old\"");
     assert_eq!(paths(&p), vec![("c:/data/old", true)]);
     let p = of("Bash", "cmd /c \"del /s /q *.tmp\"");
-    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, contents: true, ..Default::default() }], "with the letter case it was written in");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, contents: true, dos: true, ..Default::default() }], "with the letter case it was written in");
     let p = of("cmd", "del /q docs");
-    assert_eq!(p.targets, vec![Target { path: format!("{P}/docs"), named: "C:/Users/me/code/shop/docs".into(), contents: true, ..Default::default() }], "del of a folder empties it");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/docs"), named: "C:/Users/me/code/shop/docs".into(), contents: true, dos: true, ..Default::default() }], "del of a folder empties it");
     // Picking by more than the name: the count is the most it can hit.
     let p = of("PowerShell", "Remove-Item C:\\logs\\* -Recurse -Exclude keep.txt");
     assert!(p.targets[0].at_most && p.targets[0].recursive, "{p:?}");
@@ -601,7 +601,9 @@ fn words_bash_or_powershell_expand_are_expanded_or_unclear() {
 fn can_undo_is_false_whenever_something_is_not_saved() {
     let s = scope();
     assert!(s.can_undo());
-    assert!(!Scope { unclear: vec!["$x".into()], ..scope() }.can_undo(), "what could not be worked out is not saved");
+    let unclear = Scope { unclear: vec!["$x".into()], ..scope() };
+    assert!(!unclear.can_undo() && !unclear.line().unwrap().contains("put them back"), "what could not be worked out is not saved: {:?}", unclear.line());
+    assert!(!Scope { files: 0, saved: 0, ..scope() }.can_undo(), "where nothing was found nothing is promised");
     assert!(!Scope { git: true, ..scope() }.can_undo(), "work from before the session cannot be saved");
     // But for a file that is named: it is copied as it is now.
     let named = Scope { git: true, named: true, files: 1, bytes: 512, saved: 1, place: "in this project".into(), ..scope() };

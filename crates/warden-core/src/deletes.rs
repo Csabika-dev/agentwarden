@@ -9,6 +9,8 @@
 //! fills in a [`Scope`], whose [`Scope::line`] is the sentence on the one question.
 use serde::{Deserialize, Serialize};
 
+pub mod dos;
+
 use crate::guard::{clip, command_words, hide_secrets, named, quoted, Action, Context, GuardConfig, Sh, Words};
 
 /// Said of names that do not lead back to the files they were taken from (`ls x | xargs rm`).
@@ -42,6 +44,8 @@ pub struct Target {
     /// Where the way to it is no folder, it is a name that is looked for in every folder below
     /// (`Get-ChildItem x.txt -Recurse`).
     pub below: bool,
+    /// Windows' own file system reads the pattern (cmd, PowerShell's `-Filter`): see [`dos::takes`].
+    pub dos: bool,
     /// Given to `ls`, which prints of a folder what is in it, without the folder: a file here goes;
     /// of a folder nobody can say which files the names lead to.
     pub opens: bool,
@@ -401,7 +405,10 @@ impl Scope {
             out.push(format!("It throws away work git has not committed. {saved}"));
         } else if self.files > 0 || !self.lost.is_empty() || self.stopped.is_some() {
             let deletes = if self.git { "throws away what git has not committed in" } else { "deletes" };
-            if reasons.is_empty() {
+            if reasons.is_empty() && !self.unclear.is_empty() {
+                // (Others can go as well: no promise that everything comes back.)
+                out.push(format!("It {deletes} {amount}{place}{left_out}. AgentWarden saves these first."));
+            } else if reasons.is_empty() {
                 out.push(format!("It {deletes} {amount}{place}{left_out}. AgentWarden saves them first, so Undo can put them back."));
             } else {
                 let saved = match self.saved {

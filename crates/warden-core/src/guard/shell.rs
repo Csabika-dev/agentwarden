@@ -2901,6 +2901,7 @@ impl Look<'_> {
                 t.links |= worth.links;
                 t.through |= worth.through;
                 t.below |= worth.below;
+                t.dos |= worth.dos;
                 t.breaks = breaks.to_string();
             });
         }
@@ -2928,8 +2929,12 @@ impl Look<'_> {
     /// is lost.
     fn target(&mut self, full: &str, named: Option<String>, recursive: bool, raw: &str) {
         let read = |p: &str| if self.sh == Some(Sh::Ps) && !self.literal { super::paths::of_powershell(p) } else { p.to_string() };
+        let (from, in_cmd) = (self.found.deletes.here(), self.sh == Some(Sh::Cmd) && !self.literal);
         if !self.found.deletes.target(&read(full), named.map(|n| read(&n)), recursive, raw) {
             self.hit(Category::Delete, Medium, TOO_MANY, raw);
+        }
+        if in_cmd {
+            self.found.deletes.mark_since(from, |t| t.dos = true);
         }
     }
 
