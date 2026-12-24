@@ -8,17 +8,19 @@
 //! The comparison is `warden_core::auditcheck`; reading the system's log back is
 //! `warden_platform::oslog`. This module runs both in the background, so a start never waits
 //! for them. It also runs them when a check of the chain alone, which a page, an export or a report
-//! asked for, finds the file in another state than the last comparison did ([`noticed`]). It turns
-//! what they find into:
+//! asked for, finds the file in another state than the last comparison did ([`noticed`]), and when
+//! the record had to be written again because somebody took its file away ([`tend`]). It turns what
+//! they find into:
 //! - `GET /api/auditcheck`: "checking", then the last result in plain sentences;
 //! - a critical `auditcheck.mismatch` record and a red light, once per finding and start,
 //!   until the person says "I know about this" (which is recorded, and hides nothing: the
 //!   page keeps saying what is wrong);
 //! - a medium `auditcheck.unclear` record and a yellow light where a harmless explanation
 //!   cannot be told from the other one;
-//! - what the log noticed itself when it was opened (its head file did not fit) stays a finding
-//!   over any number of starts, until the person knows about it or a fingerprint shows that no
-//!   entry is missing. That is recorded too, because fingerprints are dropped one day;
+//! - what the log noticed itself, when it was opened (its head file did not fit) or later (its file
+//!   was taken away), stays a finding over any number of starts, until the person knows about it
+//!   or, for the first, a fingerprint shows that no entry is missing. That is recorded too, because
+//!   fingerprints are dropped one day;
 //! - `GET /api/auditcheck/try`: one changed character in a copy in memory, caught.
 //!
 //! Every place that says something about the record (the page, both exports, the incident report)
@@ -92,6 +94,8 @@ struct Now {
     /// How the file was when it was last compared, or when somebody noticed that it is not like
     /// that any more: `Check::mark`.
     mark: Option<String>,
+    /// How often the record had been written again when that was last compared: `AuditLog::look`.
+    back: u64,
     /// The finding that was on the light when the person clicked "Mark as seen". In this run
     /// only, and by what was found, not by a record's number: a record that became shorter
     /// uses the same numbers again.
@@ -203,6 +207,7 @@ fn begin_anew(app: &AppRef) {
 /// down and turns the light on and off. What needs no comparison is not in the mark: records that
 /// wait for the disk, and what the start found.
 fn noticed(app: &AppRef, c: &Check) {
+    written_again(app);
     let Some(p) = there(app) else { return };
     {
         let mut n = p.now.lock().unwrap();
@@ -214,6 +219,27 @@ fn noticed(app: &AppRef, c: &Check) {
         n.mark = Some(c.mark.clone());
     }
     begin_anew(app);
+}
+
+/// Every few seconds, because perhaps no page is open whose checks would find it: whether the
+/// record's files are still where they belong, and whether somebody emptied or cut the record.
+/// The rest of the checks reads the file, so that is for whoever asks.
+pub fn tend(app: &AppRef) {
+    written_again(app);
+    if app.audit.cut_short() {
+        noticed(app, &app.audit.check());
+    }
+}
+
+/// Where a file was taken away, the log has written it again and recorded that. The comparison
+/// tells the person.
+fn written_again(app: &AppRef) {
+    let back = app.audit.look();
+    let Some(p) = there(app) else { return };
+    let before = std::mem::replace(&mut p.now.lock().unwrap().back, back);
+    if before != back {
+        begin_anew(app);
+    }
 }
 
 fn run(app: &AppRef, p: &Part, at_start: bool) {
@@ -327,6 +353,7 @@ pub fn light(app: &AppRef) -> Option<(&'static str, String)> {
     let n = p.now.lock().unwrap();
     let (v, _) = n.open().filter(|(_, name)| n.seen.as_ref() != Some(name))?;
     Some(match v.state {
+        core::State::Mismatch if v.put_back() => ("red", v.sentence.clone()),
         core::State::Mismatch if v.gap() => ("red", format!("The activity record is not complete. {}", v.sentence)),
         core::State::Mismatch => ("red", format!("The activity record is not what AgentWarden wrote. {}", v.sentence)),
         _ => ("yellow", format!("The activity record needs a look. {}", v.sentence)),
@@ -345,6 +372,8 @@ pub fn standing(app: &AppRef) -> Standing {
     s.state = match (s.state, v.map(|v| v.state)) {
         (Condition::Changed, _) if !s.only_from_start => Condition::Changed,
         (_, Some(core::State::Mismatch)) if gap && s.known && v.is_some_and(Verdict::gap) => Condition::Gap,
+        // The entries are what they were.
+        (_, Some(core::State::Mismatch)) if v.is_some_and(Verdict::put_back) => Condition::Unclear,
         (_, Some(core::State::Mismatch)) => Condition::Changed,
         (_, Some(core::State::Unclear)) => Condition::Unclear,
         // Nothing is claimed before the first comparison of this start is finished.
@@ -438,11 +467,12 @@ pub fn with_comparison(app: &AppRef, mut r: VerifyReport) -> Told {
     };
     let unsure = "So AgentWarden cannot say whether entries were changed or removed while it was stopped.";
     let (state, says) = match verdict {
-        Some(v) if v.state == core::State::Mismatch || (v.state == core::State::Unclear && !now) => {
+        Some(v) if (v.state == core::State::Mismatch && !(now && v.put_back())) || (v.state == core::State::Unclear && !now) => {
             if !now {
                 (r.ok, r.first_bad_seq, r.reason) = (false, v.from_seq, Some(v.sentence.clone()));
             }
             let state = match v.state {
+                core::State::Mismatch if v.put_back() => Called::NeedsALook,
                 core::State::Mismatch if v.gap() => Called::NotComplete,
                 core::State::Mismatch => Called::Changed,
                 _ => Called::NeedsALook,
@@ -475,15 +505,21 @@ pub fn with_comparison(app: &AppRef, mut r: VerifyReport) -> Told {
                 })
             };
             // What the person knows about is no alarm any more, but it is still true.
-            match v.past.iter().rev().max_by_key(|p| p.certain()) {
+            match v.past.iter().rev().max_by_key(|p| (p.certain(), !p.put_back())) {
                 None => (state, says),
                 Some(p) => {
                     if p.certain() {
                         (r.ok, r.reason) = (false, Some(p.sentence.clone()));
                     }
                     let more = if v.past.len() > 1 { format!(" Something like that was found {} times in all.", v.past.len()) } else { String::new() };
-                    (if p.gap() { Called::NotComplete } else if p.certain() { Called::Changed } else { Called::NotConfirmed },
-                        format!("{} It was marked as known here.{more} Apart from that: {says}", p.sentence))
+                    let told = format!("{} It was marked as known here.{more}", p.sentence);
+                    match p.certain() {
+                        // No entry was missing at any time.
+                        _ if p.put_back() => (state, format!("{says} {told}")),
+                        _ if p.gap() => (Called::NotComplete, format!("{told} Apart from that: {says}")),
+                        true => (Called::Changed, format!("{told} Apart from that: {says}")),
+                        false => (Called::NotConfirmed, format!("{told} Apart from that: {says}")),
+                    }
                 }
             }
         }

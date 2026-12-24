@@ -3186,7 +3186,7 @@ mod tests {
                 assert!(reservations().lock().unwrap().get(&line.sb.id).is_none());
             }
             // Nothing can have been billed where nobody was reached.
-            let nobody = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+            let (_taken, nobody) = crate::testdir::nobody();
             let line = Line::to(5.0, format!("http://{nobody}")).await;
             assert_eq!(line.ask(&hello(OPUS_5_6, 1_024)).await.0, 502);
             assert_eq!((line.spent(), line.events("api.response").len()), (0.0, 1));
