@@ -40,6 +40,29 @@ part of the name. Where `[id]*` could be both, the files of both readings are co
 as PowerShell takes it: `-Recurse` in every short form, `-s`, and `-Depth 2` (there every folder below is counted, so
 fewer files can go than the question says).
 
+In cmd and with `-Filter`, Windows' own file system reads the pattern, and it takes more than one would think: `*.htm`
+takes `index.html` as well, `??.txt` also `a.txt`, `notes.*` also `notes`, and `*~1.txt` the short names that Windows
+gives to long ones. All of these are counted and saved.
+
+### When the names come from a list
+
+A list only tells what goes where each of its names leads back to its file. Undo is promised for the forms where that
+is sure. For all others AgentWarden says that it could not work out what goes:
+
+- **Sure:** `find sub -name '*.md' -delete`, `find ... -print0 | xargs -0 rm`, `ls *.txt | xargs rm`,
+  `Get-ChildItem sub -File | Remove-Item`, also with `sort`, `head`, `grep -v`, `select -First 3` or `where { ... }`
+  in between.
+- **Names without their folder:** `ls sub | xargs rm` looks as if it empties `sub`, but `ls` prints only the names, and
+  `rm` deletes the files of those names in the folder it runs in. The same happens with `find sub -printf '%f\n'`, with
+  `Get-ChildItem sub -Name`, and in Windows PowerShell with `Get-ChildItem sub | % { Remove-Item $_ }`.
+- **Names with a blank or a quote in them,** where the command takes them apart: `find ... | xargs rm`, or `rm $f`
+  without quotes around it. (`xargs -0`, `xargs -d '\n'` and `"$f"` keep them whole.)
+- **A search that goes through links to other folders:** `find -L`, `find link/`, and in Windows PowerShell `-Recurse`
+  together with `-Include`, `-Exclude` or a pattern. When there is such a link, AgentWarden asks, because nothing
+  behind it is saved.
+
+Where it can, AgentWarden still saves what it finds in such a list, but it promises nothing.
+
 It also covers deletes that something else does for the command: `tar --remove-files`, `zip -m`, `7z -sdel`,
 `rclone purge` of a folder on this PC, `forfiles /c "cmd /c del @file"`, `fd -x rm`, `npx rimraf`,
 `git rebase -x "rm ..."`, `[IO.File]::Delete(...)` and `(Get-Item ...).Delete()` in PowerShell, and a command that code
@@ -82,6 +105,8 @@ repository (or in the folder the command names) that changed since this session 
 the time each file was last changed. The question says this, and also says what it cannot do:
 
 > Changes from before this session that were never committed cannot be saved.
+
+For `git clean` this means: a file from before the session that git never knew is gone.
 
 Files that a command names one by one (`git restore cart.ts`, `git checkout -- a.js b.js`) are saved as they
 are, whenever they were changed, so Undo can put them back. Up to five of them are a small step, like `rm` of the
@@ -129,21 +154,33 @@ anyway (Developer and Strict ask about unknown recursive deletes; Casual does no
 Each check's record in **Activity** has a `deletes` part: files, bytes, place, how many are saved,
 `can_undo`, what cannot be saved and why, whether counting stopped, how many targets were unclear, how
 many links it hits (and how many it may go through), and how many named targets were not there.
-`can_undo` is true only when every counted file is saved and nothing else is at stake: it is false when
-something cannot be saved, counting stopped, a target could not be worked out, a delete may go on behind a
-link, or a git command throws away more than files it names (of the rest, work from before the session is never
-saved). The first 20 copies of one delete are recorded one by one; the rest as one record:
+`can_undo` is true only when files were found, every one of them is saved and nothing else is at stake: it is
+false when something cannot be saved, counting stopped, a target could not be worked out, a delete may go on
+behind a link, or a git command throws away more than files it names (of the rest, work from before the session
+is never saved).
+
+For a delete that went ahead, the list of a session says the same in words: "AgentWarden saved the files first,
+so Undo can put them back", or for example "AgentWarden could not work out beforehand which files this deletes,
+so Undo may not bring all of them back". Where a line says nothing about Undo, nothing was there, or nothing was
+saved: a pattern for files that programs write again, a folder that a command can rebuild, or one of the limits
+below. The first 20 copies of one delete are recorded one by one; the rest as one record:
 "AgentWarden kept copies of 1,223 more files (305 MB) in "...\old" before Claude Code deleted them, so you
 can put them back." **Changes** lists every file, and those that cannot come back with the reason.
 
 ## Limits (honest)
 
 - **Only what the command's text names.** A script (`./clean.sh`, `npm run clean`), a program that deletes
-  files itself, or a path held in a variable that is only known when the command runs is not seen. The
-  last case is said on the question; the others are not.
+  files itself, code in another language on the line (`python -c "os.remove(...)"`, `node -e`, `perl -e`), or a
+  path held in a variable that is only known when the command runs is not seen. The last case is said on the
+  question and in the session's list; the others are not.
 - **Names that another program hands over** (`git ls-files | xargs rm`, `printf ... | xargs rm`,
-  `find ... -exec sh -c 'rm "$1"' _ {} \;`) are not known, and nothing of them is saved. The record says so
-  (`can_undo` is false), but in *casual* such a delete inside the project goes ahead without a question.
+  `xargs -a list.txt rm`, `find ... -exec sh -c 'rm "$1"' _ {} \;`, `while read f; do rm "$f"; done < <(find ...)`)
+  are not known, and nothing of them is saved. The record says so (`can_undo` is false), but in *casual* such a
+  delete inside the project goes ahead without a question.
+- **A loop over a list** (`find ... | while read -r f; do rm "$f"; done`,
+  `Get-ChildItem sub | % { Remove-Item $_.FullName }`): the files are saved, but Undo is not promised.
+- **`git rm`** is not counted, and nothing is saved. What was committed is still in git. With `-f`, changes that
+  were not committed are lost.
 - **Moving files with `xargs -I{} mv {} folder/` or in a loop** is not counted. Where a file of that name is
   in the folder already, it is overwritten without a copy. (`mv a.txt folder/` and `find ... -exec mv` are covered.)
 - **zsh's own patterns are not worked out**: `img<1-5>.png`, `^keep`, `*~keep`, and `=name` for where a program is.
