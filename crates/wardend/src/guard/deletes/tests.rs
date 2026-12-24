@@ -779,3 +779,16 @@ fn names_from_a_pipe_are_all_found_or_it_cannot_be_undone() {
     // A pipe behind it says nothing about its files.
     assert!(w.look("Bash", "rm -f old.txt | tail -1").scope.can_undo());
 }
+
+/// A shell without a language set compares bytes, so `??.txt` takes `ñ.txt`; with one it is `?.txt`.
+#[test]
+fn a_letter_with_an_accent_is_one_sign_or_its_bytes() {
+    let w = World::new("bytes");
+    for rel in ["1.txt", "ab.txt", "abc.txt", "ñ.txt"] {
+        w.put(rel, 5);
+    }
+    for (cmd, all) in [("rm ??.txt", ["ab.txt", "ñ.txt"]), ("rm ?.txt", ["1.txt", "ñ.txt"])] {
+        let f = w.look("Bash", cmd);
+        assert_eq!((names(&f), f.scope.can_undo()), (all.map(String::from).to_vec(), true), "{cmd}");
+    }
+}

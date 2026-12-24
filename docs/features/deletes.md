@@ -46,7 +46,9 @@ depth in zsh, a Mac's own shell, and in Bash where `globstar` is on. On Linux an
 `globstar` on, AgentWarden counts and saves the files at any depth, and the question says "up to" that many files.
 Folders whose names begin with a dot are left out, as the shells do.
 
-**Accented letters on a Mac** can be written in two ways, and a pattern finds names in both.
+**Accented letters on a Mac** can be written in two ways, and a pattern finds names in both. In a shell without a
+language set, as in Claude Code's Git Bash, one `?` stands for one byte of such a letter and not for all of it: a name
+that fits either way is counted and saved.
 
 **A change of folder that can fail.** After `cd x;`, `cd x ||`, `Set-Location x;` or a new line, the
 delete also runs when the folder could not be entered, in the folder the command started in. AgentWarden

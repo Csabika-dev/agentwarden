@@ -137,8 +137,13 @@ pub fn is_pattern(part: &str) -> bool {
 pub fn part_matches(part: &str, name: &str) -> bool {
     let name = name.to_lowercase();
     let same = |part: &str, name: &str| name == part || (is_pattern(part) && crate::guard::paths::glob(part, name));
+    // Without a language set, as in Claude Code's Git Bash, a shell compares bytes: `??.txt` takes
+    // `ñ.txt` there, and `?.txt` does where it compares letters.
+    let bytes = |s: &str| s.bytes().map(char::from).collect::<String>();
     // (zsh turns the names it reads into this form, the Bash of a Mac takes them as they are.)
-    same(part, &name) || (cfg!(target_os = "macos") && !name.is_ascii() && same(&composed(part), &composed(&name)))
+    same(part, &name)
+        || (cfg!(target_os = "macos") && !name.is_ascii() && same(&composed(part), &composed(&name)))
+        || (is_pattern(part) && !name.is_ascii() && crate::guard::paths::glob(&bytes(part), &bytes(&name)))
 }
 
 /// A name in the form names are compared in. A Mac takes an accented letter written as one
