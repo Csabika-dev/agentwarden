@@ -15,8 +15,10 @@ allowed silently (see "Honest limits" for what it recognises):
 - In the **Casual** and **Developer** profiles AgentWarden **asks you first**, even where the profile
   would normally let the step pass quietly. A small delete inside the project, which Casual allows, is
   asked about when the task did not call for deleting. Up to 5 files named one by one pass quietly when
-  AgentWarden saved every one of them first, until a session has deleted 20 files; a folder, a pattern
-  (`*.csv`), a file that cannot be saved or a git command that throws work away does not.
+  AgentWarden saved every one of them first, until a session has deleted 20 files. The same holds where git
+  throws away what was changed in them (`git restore cart.ts`, `git checkout -- cart.ts`). A folder, a pattern
+  (`*.csv`), a file that cannot be saved, or a git command that throws away more than that
+  (`git restore .`, `git reset --hard`) does not.
 - In the **Strict** profile a step outside the plan is **refused**. If the task does need it, say so in
   your next message, naming the step: the refusal suggests the words, for example "you can also delete
   files". A bare "ok, do it" adds nothing.
