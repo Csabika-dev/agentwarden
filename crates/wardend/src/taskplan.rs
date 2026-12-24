@@ -364,8 +364,9 @@ impl Adviser for PlanAdviser {
             if !core::plannable(c) && fixed.rule != Rule::Allow {
                 continue;
             }
-            // A few single files of the project, every one saved first: undone with a click. As
-            // with an edit, not in a task that only asks something.
+            // A few single files of the project, every one saved first: undone with a click, also
+            // where git only takes back what was changed in them. As with an edit, not in a task
+            // that only asks something.
             if few && plan.writes() && c == Category::Delete && !plan.rules_out(c) && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }

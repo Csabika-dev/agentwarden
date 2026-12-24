@@ -658,13 +658,21 @@ async fn a_few_saved_files_are_a_small_step_in_any_task() {
     for cmd in ["rm l1 l2 l3 l4 l5 l6", "rm -rf keep", "rm l*", "rm a.js && rm -rf keep", "rm a.js && git stash drop", "mv shop.db b.txt && rm b.txt", "rm missing.txt a.js", "node x.js; rm a.js"] {
         assert!(asks(cmd.into()).await, "{cmd}");
     }
-    for cmd in ["rm a.js", "rm -f src/old.ts b.txt && npm test"] {
+    // The same for git: more than the files named, another version of them, another repository.
+    for cmd in ["git restore .", "git checkout -- .", "git restore keep", "git checkout -- keep/", "git restore '*.js'", "git restore 'src/*.ts'", "git restore l1 l2 l3 l4 l5 l6", "git restore a.js missing.txt", "git checkout HEAD~3 -- src/old.ts",
+        "git restore --source=HEAD~3 src/old.ts", "git restore -s HEAD~3 src/old.ts", "git restore -S -W src/old.ts", "git reset --hard", "git clean -fd", "git restore a.js && git stash drop", "git restore a.js && rm -rf keep", "git -C src restore old.ts",
+        "GIT_WORK_TREE=../x git restore a.js", "export GIT_DIR=/x/.git; git restore a.js", "cd .. && git restore a.js", "git add a.js; git restore a.js", "git restore ../a.js", "git checkout -f"] {
+        assert!(asks(cmd.into()).await, "{cmd}");
+    }
+    for cmd in ["rm a.js", "rm -f src/old.ts b.txt && npm test", "git restore a.js", "git restore ./src/old.ts b.txt", "git checkout -- src/old.ts && npm test", "cd src && git restore old.ts", "git restore a.js && rm b.txt"] {
         assert!(!asks(cmd.into()).await, "{cmd}");
         assert!(std::fs::read_dir(of(&app).copies_dir(&key_of(&app, "s1"))).unwrap().count() > 0, "saved first");
     }
     // A task that only asks something changes nothing without a question, saved or not.
     hook(&app, "UserPromptSubmit", json!({ "session_id": "q", "cwd": proj, "prompt": "Why is the checkout so slow?" })).await;
-    assert!(!silent(&hook(&app, "PreToolUse", message("q", &proj, "Bash", json!({ "command": "rm a.js" }))).await));
+    for cmd in ["rm a.js", "git restore a.js"] {
+        assert!(!silent(&hook(&app, "PreToolUse", message("q", &proj, "Bash", json!({ "command": cmd }))).await), "{cmd}");
+    }
     // One after another they are many: from the 21st file on it asks again. (A session of its
     // own: these calls all carry one id, and a call that ran would answer the questions above.)
     let run = |cmd: &str| message("s2", &proj, "Bash", json!({ "command": cmd }));

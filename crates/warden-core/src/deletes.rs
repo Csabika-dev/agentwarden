@@ -119,8 +119,10 @@ pub fn deletes_first(tool: &str, command: &str) -> bool {
     let is = |c: &Words, list: &[&str]| {
         c.words.first().is_some_and(|w| list.contains(&w.rsplit(['/', '\\']).next().unwrap_or(w).to_lowercase().trim_end_matches(".exe")))
     };
-    const DELETES: &[&str] = &["rm", "del", "erase", "unlink", "remove-item", "ri"];
-    cmds.iter().rposition(|c| is(c, DELETES)).is_some_and(|last| cmds[..last].iter().all(|c| is(c, DELETES) || is(c, &["cd", "chdir", "pushd", "set-location", "push-location", "sl"])))
+    // `git restore a.js`: the changes go. Where git works must be plain (no `GIT_DIR=x`, no `-C x`).
+    let restores = |c: &Words| is(c, &["git"]) && c.env.is_empty() && (c.words.get(1).is_some_and(|w| w == "restore") || (c.words.get(1).is_some_and(|w| w == "checkout") && c.words.get(2).is_some_and(|w| w == "--")));
+    let deletes = |c: &Words| is(c, &["rm", "del", "erase", "unlink", "remove-item", "ri"]) || restores(c);
+    cmds.iter().rposition(deletes).is_some_and(|last| cmds[..last].iter().all(|c| deletes(c) || is(c, &["cd", "chdir", "pushd", "set-location", "push-location", "sl"])))
 }
 
 /// Whether a part of a path is a pattern.
@@ -224,6 +226,9 @@ pub struct Scope {
     pub at_most: bool,
     /// A git command throws away work: what was counted are the files changed since the session started.
     pub git: bool,
+    /// It only does that to files it names one by one (`git restore a.js`): each of them was
+    /// counted, whenever it was changed.
+    pub named: bool,
     /// The person turned copies off.
     pub copies_off: bool,
     /// Links among what it deletes (not counted as files: a link holds no data of its own).
@@ -237,9 +242,10 @@ pub struct Scope {
 
 impl Scope {
     /// Everything it hits is saved first: nothing lost, counting not stopped, nothing that
-    /// could not be worked out, and no git work from before the session (never saved).
+    /// could not be worked out, and no git work from before the session (saved only for a file
+    /// that is named).
     pub fn can_undo(&self) -> bool {
-        self.lost.is_empty() && self.stopped.is_none() && !self.copies_off && self.unclear.is_empty() && !self.git && self.behind.is_empty()
+        self.lost.is_empty() && self.stopped.is_none() && !self.copies_off && self.unclear.is_empty() && (!self.git || self.named) && self.behind.is_empty()
     }
 
     /// The delete loses something AgentWarden cannot put back: worth a question in every
@@ -320,7 +326,7 @@ impl Scope {
             _ => format!(" ({} are left out: a command can rebuild them)", list(&rebuilt)),
         };
         let reasons = self.reasons();
-        if self.git {
+        if self.git && !self.named {
             let none = self.files == 0 && self.stopped.is_none();
             let changed = match none {
                 true if closed => "No file that AgentWarden could see changed since this session started".to_string(),
@@ -336,15 +342,16 @@ impl Scope {
             };
             out.push(format!("It throws away work git has not committed. {saved}"));
         } else if self.files > 0 || !self.lost.is_empty() || self.stopped.is_some() {
+            let deletes = if self.git { "throws away what git has not committed in" } else { "deletes" };
             if reasons.is_empty() {
-                out.push(format!("It deletes {amount}{place}{left_out}. AgentWarden saves them first, so Undo can put them back."));
+                out.push(format!("It {deletes} {amount}{place}{left_out}. AgentWarden saves them first, so Undo can put them back."));
             } else {
                 let saved = match self.saved {
                     0 => String::new(),
                     n if n == self.files && !closed => String::new(),
                     n => format!(" It saves the other {} first.", thousands(n)),
                 };
-                out.push(format!("It deletes {amount}{place}{left_out}, and AgentWarden cannot undo this: {}.{saved}", list(&reasons)));
+                out.push(format!("It {deletes} {amount}{place}{left_out}, and AgentWarden cannot undo this: {}.{saved}", list(&reasons)));
             }
         } else if !rebuilt.is_empty() && self.unclear.is_empty() {
             out.push(format!("It deletes only folders a command can rebuild ({}).", list(&rebuilt)));
