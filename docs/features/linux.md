@@ -135,7 +135,8 @@ kills a job whose last handle is closed.
 - **Process start and exit:** read from the scope's `cgroup.procs` (or the sandbox's PID namespace)
   and `/proc` every 100 ms, with path, parent and full command line. A program that takes the place of
   another in the same process (`exec` in a shell) has an entry of its own. A process that lives less than
-  100 ms can be missed. Linux tells only a process's parent its exit code, so exit codes are known
+  100 ms can be missed; the alert watcher therefore judges Claude Code's commands when its hook reports
+  them, before they run. Linux tells only a process's parent its exit code, so exit codes are known
   for the agent's main program only. Rated Partial.
 - **Terminal output:** read line by line from the pty; colour codes are removed; `TERM=dumb`.
 - **File changes:** reported with inotify, as on Windows (the `notify` crate).
