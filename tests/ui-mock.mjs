@@ -326,7 +326,7 @@ function scenario(name) {
     case 'project-off': case 'projects-off': case 'tool-off': {
       sessions = [everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25))]; Object.assign(st.today, { checked: 48 });
       if (name === 'project-off') tools[0].unchecked = [without('shop')];
-      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs-site', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null })];
+      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs. All is well', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null })];
       if (name === 'tool-off') {
         tools[0] = tool('claude-code', 'needs_attention', { gap: 'Claude Code works without AgentWarden: it ignores its settings file, because line 14 has a comma too many.', next_step: 'Open C:\\Users\\sam\\.claude\\settings.json and remove the last comma in line 14.' });
         st.protected = [];
