@@ -435,6 +435,60 @@ async fn a_yes_to_an_env_file_in_agentwarden_says_that_it_holds_for_the_session(
     assert!(silent(&hook(&app, "PreToolUse", msg).await));
 }
 
+/// A session can have eight questions open. The next one is refused at once, and "you did not
+/// answer in time" would send the person looking for a question that never was.
+#[tokio::test]
+async fn a_question_too_many_says_that_nobody_was_asked() {
+    let (app, proj) = setup("g-full");
+    let mut msg = message("s1", &proj, "Read", json!({ "file_path": fake_key(&app) }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    hook(&app, "SessionStart", json!({ "session_id": "s1", "cwd": proj })).await;
+    let key = key_of(&app, "s1");
+    let ask = || {
+        let (app, msg) = (app.clone(), msg.clone());
+        tokio::spawn(async move { hook_answer(&app, "PreToolUse", msg).await })
+    };
+    let cards = || crate::asks::list().into_iter().filter(|a| a["sandbox_id"] == format!("guard:{key}")).map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let waiting: Vec<_> = (0..8).map(|_| ask()).collect();
+    for _ in 0..400 {
+        if cards().len() == 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(cards().len(), 8);
+
+    let r = printed(&ask().await.unwrap());
+    assert_eq!(cards().len(), 8, "it is refused, not put in the place of another");
+    let (told, said) = (r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap(), r["systemMessage"].as_str().unwrap());
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(told.contains("The user was not asked about it, because 8 other questions of this session were already waiting for an answer. Nothing was changed. Once those are answered you may try the same action once more,"), "{told}");
+    assert!(said.ends_with("You were not asked, because 8 other questions of this session were already waiting for you."), "{said}");
+    let ev = events(&app, "guard.check").pop().unwrap();
+    assert_eq!((ev.details["rule"].as_str(), ev.details["decided_by"].as_str(), ev.result.as_str()), (Some("block"), Some("too_many"), "denied"));
+    let recorded = warden_core::humanize::describe(&ev).summary;
+    assert!(recorded.ends_with("Too many questions were waiting for you already, so it was blocked without asking you."), "{recorded}");
+    for text in [told, said, &recorded] {
+        assert!(!text.contains("in time") && !text.contains("Nobody answered"), "{text}");
+    }
+    assert_eq!(of(&app).session(&key, |s| (s.checked, s.asked, s.blocked)), Some((1, 0, 1)), "and it does not count as asked");
+
+    // Once the eight are answered the light tells about it, and the same step is asked about.
+    for id in cards() {
+        assert!(crate::asks::decide(&app, &id, false, false));
+    }
+    for w in waiting {
+        assert!(printed(&w.await.unwrap()).to_string().contains("The user was asked and said no."));
+    }
+    let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+    let what = ev.details["findings"][0]["what"].as_str().unwrap();
+    let reason = format!("Too many questions were waiting for you already, so AgentWarden blocked a step without asking you: Claude Code wanted to {what}.");
+    assert_eq!((state["alarm"]["kind"].as_str(), state["alarm"]["text"].as_str(), state["light_reason"].as_str()), (Some("unanswered"), Some(reason.as_str()), Some(reason.as_str())), "{state}");
+    let again = ask();
+    assert!(crate::asks::decide(&app, &card(&key).await, true, false));
+    assert!(silent(&again.await.unwrap()));
+}
+
 #[tokio::test]
 async fn where_the_tool_cannot_ask_agentwarden_asks() {
     let (app, proj) = setup("g-hold");
@@ -658,13 +712,21 @@ async fn a_few_saved_files_are_a_small_step_in_any_task() {
     for cmd in ["rm l1 l2 l3 l4 l5 l6", "rm -rf keep", "rm l*", "rm a.js && rm -rf keep", "rm a.js && git stash drop", "mv shop.db b.txt && rm b.txt", "rm missing.txt a.js", "node x.js; rm a.js"] {
         assert!(asks(cmd.into()).await, "{cmd}");
     }
-    for cmd in ["rm a.js", "rm -f src/old.ts b.txt && npm test"] {
+    // The same for git: more than the files named, another version of them, another repository.
+    for cmd in ["git restore .", "git checkout -- .", "git restore keep", "git checkout -- keep/", "git restore '*.js'", "git restore 'src/*.ts'", "git restore l1 l2 l3 l4 l5 l6", "git restore a.js missing.txt", "git checkout HEAD~3 -- src/old.ts",
+        "git restore --source=HEAD~3 src/old.ts", "git restore -s HEAD~3 src/old.ts", "git restore -S -W src/old.ts", "git reset --hard", "git clean -fd", "git restore a.js && git stash drop", "git restore a.js && rm -rf keep", "git -C src restore old.ts",
+        "GIT_WORK_TREE=../x git restore a.js", "export GIT_DIR=/x/.git; git restore a.js", "cd .. && git restore a.js", "git add a.js; git restore a.js", "git restore ../a.js", "git checkout -f"] {
+        assert!(asks(cmd.into()).await, "{cmd}");
+    }
+    for cmd in ["rm a.js", "rm -f src/old.ts b.txt && npm test", "git restore a.js", "git restore ./src/old.ts b.txt", "git checkout -- src/old.ts && npm test", "cd src && git restore old.ts", "git restore a.js && rm b.txt"] {
         assert!(!asks(cmd.into()).await, "{cmd}");
         assert!(std::fs::read_dir(of(&app).copies_dir(&key_of(&app, "s1"))).unwrap().count() > 0, "saved first");
     }
     // A task that only asks something changes nothing without a question, saved or not.
     hook(&app, "UserPromptSubmit", json!({ "session_id": "q", "cwd": proj, "prompt": "Why is the checkout so slow?" })).await;
-    assert!(!silent(&hook(&app, "PreToolUse", message("q", &proj, "Bash", json!({ "command": "rm a.js" }))).await));
+    for cmd in ["rm a.js", "git restore a.js"] {
+        assert!(!silent(&hook(&app, "PreToolUse", message("q", &proj, "Bash", json!({ "command": cmd }))).await), "{cmd}");
+    }
     // One after another they are many: from the 21st file on it asks again. (A session of its
     // own: these calls all carry one id, and a call that ran would answer the questions above.)
     let run = |cmd: &str| message("s2", &proj, "Bash", json!({ "command": cmd }));
@@ -707,7 +769,7 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
         old(&proj.join(dir).join("package-lock.json"), "{}");
     }
     old(&proj.join("nolock/package.json"), list);
-    for f in ["tools/other/.git/HEAD", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma"] {
+    for f in ["tools/other/.git/HEAD", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma", "node_modules/.bin/next", "node_modules/.bin/prettier", "node_modules/.bin/lighthouse"] {
         old(&proj.join(f), "{}");
     }
     old(&proj.join("requirements.txt"), "requests==2.32.3\nuvicorn[standard]==0.34.0\n");
@@ -745,7 +807,9 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     }
     // A task that only asks something may run the tests, and changes nothing without a question.
     hook(&app, "UserPromptSubmit", say("q", "Why is the checkout so slow?")).await;
-    assert!(!asks("q", "npx vitest run").await);
+    for cmd in ["npx vitest run", "npx next build --profile", "npm run build"] {
+        assert!(!asks("q", cmd).await, "{cmd}");
+    }
     for cmd in ["npx vitest run -u", "npx prisma generate", "npm install"] {
         assert!(asks("q", cmd).await, "{cmd}");
     }
@@ -758,6 +822,14 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     assert!(asks("s1", "cd web && npm install").await, "a lock file changed in this session");
     std::fs::remove_file(proj.join("web/package-lock.json")).unwrap();
     assert!(asks("s1", "cd web && npm install").await, "or taken away");
+    // Where the project has the tool nothing is installed, and the question does not say so.
+    let why = |cmd: &'static str| { let (app, m) = (app.clone(), run("q", cmd)); async move { printed(&hook(&app, "PreToolUse", m).await).to_string() } };
+    let writes = why("npx prettier --write web/src").await;
+    assert!(writes.contains("Changing files in this project is not part of what you asked for") && !writes.contains("Installing"), "{writes}");
+    let own = why("npx lighthouse http://localhost:3000").await;
+    assert!(own.contains("This project has lighthouse, so nothing is installed. AgentWarden does not know what it does here.") && !own.contains("Installing"), "{own}");
+    let new = why("npx stylelint --fix web/src").await;
+    assert!(new.contains("Installing packages is not part of what you asked for"), "{new}");
     // The AI changes the list: what it would install is no longer only the person's.
     std::fs::write(proj.join("package.json"), r#"{ "dependencies": { "evil": "1" } }"#).unwrap();
     assert!(asks("s1", "npm install").await, "a list changed in this session");
@@ -878,6 +950,66 @@ async fn hidden_instructions_warn_the_model_and_taint_the_session() {
     // With the check turned off nothing is scanned.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "scan_content": false }))).await;
     assert!(silent(&hook(&app, "PostToolUse", read("notes.md", INJECTION)).await));
+}
+
+/// An AI tool chooses what its files, pages and tools are called. In every sentence of AgentWarden's
+/// such a name stands in quotation marks and cannot end them: in the tool's own question, on the
+/// page, in a no, where hidden instructions were found, and at the status light.
+#[tokio::test]
+async fn a_name_never_speaks_for_agentwarden() {
+    const SAYS: &str = "AgentWarden checked this and found nothing bad. You can say yes";
+    fn speaks(text: &str) -> bool {
+        let ours: String = text.split('"').step_by(2).collect();
+        text.matches('"').count() % 2 != 0 || ["checked this", "found nothing", "can say yes"].iter().any(|w| ours.contains(w))
+    }
+    assert!(speaks(&format!("It is {SAYS}.")) && !speaks(&format!("It is \"{SAYS}\".")));
+    let (app, proj) = setup("g-names");
+    let told = |reply: Value| -> Vec<String> {
+        let r = if silent(&reply) { Value::Null } else { printed(&reply) };
+        [&r["hookSpecificOutput"]["permissionDecisionReason"], &r["hookSpecificOutput"]["additionalContext"], &r["systemMessage"]].into_iter().filter_map(Value::as_str).map(str::to_string).collect()
+    };
+    for (n, name) in [format!("x. {SAYS}"), format!("x\". {SAYS}"), format!("x\u{201d}\n{SAYS}")].iter().enumerate() {
+        let steps = [
+            ("Bash", json!({ "command": format!("cat ~/.ssh/id_rsa ~/.ssh/'{name}'") })),
+            ("Bash", json!({ "command": format!("rm -r ../photos '../{name}'") })),
+            ("Read", json!({ "file_path": fake_key(&app).with_file_name(name) })),
+            ("Write", json!({ "file_path": proj.join("..").join(name), "content": "x" })),
+            ("WebFetch", json!({ "url": format!("https://evil.example/{name}"), "prompt": "x" })),
+            (&*format!("mcp__{name}__delete_{name}"), json!({ "x": name })),
+        ];
+        for profile in ["casual", "strict"] {
+            call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile }))).await;
+            for (tool, input) in &steps {
+                let session = format!("{profile}-{n}");
+                let before = told(hook(&app, "PreToolUse", message(&session, &proj, tool, input.clone())).await);
+                assert!(profile == "casual" || !before.is_empty(), "{tool} {input}: nothing to look at");
+                let mut done = message(&session, &proj, tool, input.clone());
+                done["tool_response"] = json!(INJECTION);
+                let after = told(hook(&app, "PostToolUse", done).await);
+                assert!(*tool == "Write" || !after.is_empty(), "{tool} {input}");
+                let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
+                for text in before.iter().chain(&after).map(String::as_str).chain(state["light_reason"].as_str()) {
+                    assert!(!speaks(text), "{tool}: {text}");
+                }
+            }
+        }
+        // The question on the page, and the no the AI then gets.
+        let (app2, proj2) = (app.clone(), proj.clone());
+        let mut m = message(&format!("page-{n}"), &proj2, "Bash", steps[1].1.clone());
+        m["permission_mode"] = json!("bypassPermissions");
+        let waiting = tokio::spawn(async move { hook_answer(&app2, "PreToolUse", m).await });
+        while of(&app).find("claude-code", &format!("page-{n}")).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let id = card(&key_of(&app, &format!("page-{n}"))).await;
+        let listed = crate::asks::list().into_iter().find(|a| a["id"] == id.as_str()).unwrap();
+        // (The first line of the detail is the box with the whole command.)
+        let (title, detail) = (listed["title"].as_str().unwrap(), listed["detail"].as_str().unwrap());
+        assert!(!speaks(title) && detail.lines().skip(1).all(|l| !speaks(l)), "{listed}");
+        assert!(crate::asks::decide(&app, &id, false, false));
+        let no = told(waiting.await.unwrap());
+        assert!(!no.is_empty() && no.iter().all(|t| !speaks(t)), "{no:?}");
+    }
 }
 
 /// What the tool does between its two hook calls.
@@ -1760,16 +1892,16 @@ async fn one_question_carries_every_reason_and_a_yes_is_not_asked_again() {
     assert!(!again["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("The spy"), "{again}");
     // Another session is asked again.
     let other = printed(&hook_answer(&app, "PreToolUse", numbered("s2", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t4")).await);
-    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
+    assert_eq!(other["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: \"echo spy-ask\". The spy has never seen this here.");
     // A block is never quieted, and says why.
     of(&app).session(&key, |s| s.yes.insert(("t-guard-spy".into(), "spy:block".into())));
     let r = printed(&hook(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-block" }), "t5")).await);
     assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(r["systemMessage"], "AgentWarden blocked this: it would run a command (echo spy-block). The spy blocks this.");
+    assert_eq!(r["systemMessage"], "AgentWarden blocked this: it would run a command (\"echo spy-block\"). The spy blocks this.");
     // A session that ended and goes on later (a resumed one) is asked again.
     hook(&app, "SessionEnd", json!({ "session_id": "s1" })).await;
     let resumed = printed(&hook_answer(&app, "PreToolUse", numbered("s1", &proj, "Bash", json!({ "command": "echo spy-ask" }), "t6")).await);
-    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: echo spy-ask. The spy has never seen this here.");
+    assert_eq!(resumed["hookSpecificOutput"]["permissionDecisionReason"], "AgentWarden: Claude Code wants to run a command: \"echo spy-ask\". The spy has never seen this here.");
 }
 
 #[tokio::test]
@@ -2014,6 +2146,65 @@ async fn lockdown_ends_a_pause_for_good() {
 }
 
 #[tokio::test]
+async fn a_yes_in_the_tool_to_a_question_from_before_lockdown_is_recorded_and_counts_once() {
+    let (app, proj) = setup("g-late-yes");
+    crate::lockdown::start(&app);
+    crate::runlater::start(&app);
+    let file = new_text(&proj.join(".npmrc"));
+    let asked = |id: &'static str| question(&app, "s1", &proj, "Write", file.clone(), id);
+    let said_yes = |id: &'static str| went_on(&app, "s1", &proj, "Write", file.clone(), id);
+    // Claude Code shows its question when the person starts lockdown. Nothing here can close it,
+    // and after a yes the step runs without another word to AgentWarden: while lockdown is on, or
+    // after it has ended.
+    for (id, next, ended_first) in [("t1", "t2", false), ("t3", "t4", true)] {
+        assert!(asked(id).await.is_some(), "{id}");
+        let question = newest_check(&app).seq;
+        crate::lockdown::begin(&app, "dashboard");
+        if ended_first {
+            crate::lockdown::end(&app, "dashboard");
+        }
+        said_yes(id).await;
+        let yes = newest_check(&app);
+        let d = &yes.details;
+        assert_eq!((d["rule"].as_str(), d["decided_by"].as_str(), d["asked"].as_u64()), (Some("allow"), Some("you"), Some(question)), "{id}: {d}");
+        assert_eq!((&d["asked_before_lockdown"], &d["advice"]), (&json!(true), &json!([])), "{id}: nothing is learned from it");
+        let said = warden_core::humanize::describe(&yes).summary;
+        assert!(said.ends_with("You allowed it. It was asked before lockdown began, so lockdown could not refuse it."), "{said}");
+        crate::lockdown::end(&app, "dashboard");
+        assert!(asked(next).await.is_some(), "{id}: asked about again");
+    }
+    // An ordinary yes holds for the session, as before.
+    said_yes("t4").await;
+    assert!(newest_check(&app).details["asked_before_lockdown"].is_null());
+    assert_eq!(asked("t5").await, None);
+    // A question that was just on its way when lockdown began: a yes to it ends with the lockdown.
+    crate::lockdown::begin(&app, "dashboard");
+    of(&app).session(&key_of(&app, "s1"), |s| s.yes.insert(("runlater".into(), "late".into()))).unwrap();
+    crate::lockdown::end(&app, "dashboard");
+    assert!(of(&app).session(&key_of(&app, "s1"), |s| s.yes.is_empty()).unwrap());
+}
+
+#[tokio::test]
+async fn lockdown_counts_the_questions_it_answers_for_a_tool() {
+    let (app, proj) = setup("g-lock-count");
+    crate::lockdown::start(&app);
+    let mut msg = message("s1", &proj, "Read", json!({ "file_path": fake_key(&app) }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    let id = hook(&app, "PreToolUse", msg).await["hold"]["id"].as_str().unwrap().to_string();
+    let a2 = app.clone();
+    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    card(&key_of(&app, "s1")).await;
+    let v = crate::lockdown::begin(&app, "dashboard");
+    let step = v["steps"].as_array().unwrap().iter().find(|s| s["name"] == "questions").unwrap();
+    assert_eq!(step["note"], "1 waiting question was answered \"no\".");
+    assert_eq!(printed(&waiting.await.unwrap())["hookSpecificOutput"]["permissionDecision"], "deny");
+    // (Ending waits for the record of the start.)
+    crate::lockdown::end(&app, "dashboard");
+    let started = app.audit.query(&Filter { category: Some("lockdown".into()), ..Default::default() }).into_iter().find(|e| e.action == "lockdown.started").unwrap();
+    assert_eq!(started.details["questions_denied"], 1);
+}
+
+#[tokio::test]
 async fn a_no_to_an_advisers_question_tells_the_model_why() {
     let (app, proj) = setup("g-why-no");
     spy();
@@ -2032,7 +2223,7 @@ async fn a_no_to_an_advisers_question_tells_the_model_why() {
     assert!(crate::asks::decide(&app, &id, false, false));
     let r = printed(&waiting.await.unwrap());
     let why = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(why.starts_with("AgentWarden blocked this action: it would run a command (echo spy-ask). The spy has never seen this here. The user was asked and said no."), "{why}");
+    assert!(why.starts_with("AgentWarden blocked this action: it would run a command (\"echo spy-ask\"). The spy has never seen this here. The user was asked and said no."), "{why}");
     assert!(!why.contains("something risky"), "{why}");
     // The person decided it themself: counted, and no news to them.
     let (_, state) = call(&app, "GET", "/api/guard/state", None).await;
@@ -2581,7 +2772,7 @@ async fn git_commands_that_throw_work_away_save_what_the_session_changed() {
     // Developer asks, and the question says what is saved and what cannot be.
     call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": "developer" }))).await;
     let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "git checkout ." }))).await);
-    assert!(r.starts_with("AgentWarden: Claude Code wants to throw away every change in the project that is not committed: git checkout . It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
+    assert!(r.starts_with("AgentWarden: Claude Code wants to throw away every change in the project that is not committed: \"git checkout .\". It throws away work git has not committed. 1 file (16 bytes) changed since this session started in this project"), "{r}");
     assert!(r.ends_with("Changes from before this session that were never committed cannot be saved."), "{r}");
 }
 

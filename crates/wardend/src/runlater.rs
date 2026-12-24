@@ -18,7 +18,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use warden_core::guard::{Action, ActionKind, Assessment, Context, GuardConfig, Rule};
+use warden_core::guard::{named, Action, ActionKind, Assessment, Context, GuardConfig, Rule};
 use warden_core::runlater as core;
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
@@ -160,12 +160,12 @@ fn found(app: &AppRef, s: &SessionView, a: &Action, told: Option<&Action>) -> Ve
     let bases = [s.project.as_deref(), real.cwd.as_deref(), told.as_ref().and_then(|t| t.cwd.as_deref())];
     let mut out: Vec<Asked> = hits
         .into_iter()
-        .map(|(h, named)| Asked { id: h.entry.id, key: part(h.entry.id, &h.unit), name: core::short(&from_project(&named, bases), NAME), phrase: h.entry.phrase })
+        .map(|(h, file)| Asked { id: h.entry.id, key: part(h.entry.id, &h.unit), name: named(&core::short(&from_project(&file, bases), NAME), usize::MAX), phrase: h.entry.phrase })
         .collect();
     if let ActionKind::Shell { command } = &real.kind {
         // Another value is another setting: a yes to one does not cover it.
         out.extend(core::git_settings(command, &real.tool).into_iter().map(|x| {
-            let name = core::short(&warden_core::guard::hide_secrets(&x.key), NAME - 14);
+            let name = named(&core::short(&warden_core::guard::hide_secrets(&x.key), NAME - 14), usize::MAX);
             Asked { id: "git-setting", key: part("git-setting", &format!("{}={}", x.key, x.value)), name: format!("git's setting {name}"), phrase: x.phrase }
         }));
         out.sort_by_key(|x| core::rank(x.id));

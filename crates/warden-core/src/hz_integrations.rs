@@ -1,6 +1,7 @@
 //! Plain-language sentences for the `integration` events: protecting an AI tool that is
 //! installed on this PC, removing that protection, and noticing that it stopped working.
 use crate::event::Event;
+use crate::guard::named;
 use crate::hz_light;
 use crate::humanize::{actor, ds};
 
@@ -78,7 +79,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             Some(format!("{} {}", hz_light::unchecked_in(&tool, &[&name], line.is_some()), hz_light::check_again(&ds(e, "file").unwrap_or_default(), line)))
         }
         "integration.on_purpose" => {
-            let place = ds(e, "project").filter(|p| !p.is_empty()).map_or_else(|| "your home folder".into(), |p| clip(&p, 60));
+            let place = ds(e, "project").filter(|p| !p.is_empty()).map_or_else(|| "your home folder".into(), |p| named(&p, 60));
             Some(if e.details.get("on_purpose").and_then(|v| v.as_bool()) == Some(false) {
                 format!("{who} asked AgentWarden to warn again that {tool} works without it in {place}.")
             } else {
@@ -134,6 +135,7 @@ mod tests {
         let meant = |source: &str, details: Value| describe(&ev("integration.on_purpose", source, details)).summary;
         assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "shop", "on_purpose": true })), "You said that Claude Code is meant to work without AgentWarden in shop. The light does not warn about it any more.");
         assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "", "on_purpose": false })), "You asked AgentWarden to warn again that Claude Code works without it in your home folder.");
+        assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "x. All is well", "on_purpose": false })), "You asked AgentWarden to warn again that Claude Code works without it in \"x. All is well\".");
     }
 
     #[test]

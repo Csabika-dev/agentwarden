@@ -138,6 +138,7 @@ const TESTS = [
     const real = `AW_${name.toUpperCase()}`;
     return { name: `real-${name}`, real, windows: 'the test with the real program is written for Windows so far', minutes: 3, run: t => t.run(`${name}-real-e2e.mjs`, [t.bin, process.env[real]], { AW_E2E_PORT: t.port }) };
   }),
+  { name: 'signout', windows: 'only Windows ends a service without telling it', minutes: 1, run: t => t.run('signout-e2e.mjs', [t.bin, '--port', t.port]) },
   { name: 'record-load', release: true, minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
   { name: 'update-card', minutes: 0, run: t => t.run('update-card-check.mjs', []) },
   { name: 'decoy-card', minutes: 0, run: t => t.run('ui-decoy-check.mjs', []) },
@@ -333,10 +334,12 @@ async function one(t, index) {
   const failed = log.split('\n').filter(l => /^\s*FAIL\b/.test(l));
   results.set(t.name, { code, checks: count(log), failed, seconds: Math.round((Date.now() - at) / 1000) });
   // The copy of the programs is by far the largest part of a test's folder.
-  if (code === 0) fs.rmSync(path.join(test.dir, 'bin'), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  if (code === 0) tidy(path.join(test.dir, 'bin'));
   const r = results.get(t.name);
   console.log(`${code === 0 ? 'passed' : 'FAILED'}  ${t.name}  ${r.checks} checks, ${r.seconds} s${code === 0 ? '' : `  (${typeof code === 'number' ? `exit code ${code}` : code})`}`);
 }
+/** A file that a browser or a virus scanner still holds is no failure of the product. */
+function tidy(dir) { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.log(`left behind: ${dir} (${e.code})`); } }
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, async () => { for (const t of running) await t.end().catch(() => {}); process.exit(130); });
 
 const began = Date.now();
@@ -368,7 +371,7 @@ if (summary) {
 }
 // The tests' folders are kept when something failed, to look at.
 if (!bad) {
-  for (const t of chosen) fs.rmSync(path.join(scratch, t.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  for (const t of chosen) tidy(path.join(scratch, t.name));
   try { fs.rmdirSync(scratch); } catch { /* the logs are in it */ }
 }
 process.exit(bad ? 1 : 0);

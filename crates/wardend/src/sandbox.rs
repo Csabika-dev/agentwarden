@@ -2061,7 +2061,7 @@ mod tests {
             assert!(crate::approvals::list(&app).is_empty() && !crate::asks::list().iter().any(|q| q["sandbox_id"] == id), "{id}: nothing is asked any more");
             assert!(!crate::approvals::decide(&app, &card, true, true), "{id}: a late yes finds nothing to answer");
             assert_eq!(site.await.unwrap(), Err(why.to_string()));
-            assert_eq!(tool.await.unwrap(), crate::asks::Answer { allow: false, remember: false, by_user: false }, "nobody said no");
+            assert_eq!(tool.await.unwrap(), crate::asks::Answer::default(), "nobody said no");
             assert!(sb.meta.read().unwrap().network.allow.is_empty());
             let said: Vec<_> = app.audit.query(&warden_core::audit::Filter { category: Some("approval".into()), ..Default::default() }).into_iter()
                 .filter(|e| e.action == "approval.decided").map(|e| (e.source.clone(), e.details["reason"].as_str().unwrap_or("").to_string())).collect();

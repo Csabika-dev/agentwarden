@@ -39,9 +39,10 @@ fn bash(proj: &Path, session: &str, command: &str) -> Value {
     m
 }
 
-/// What the person is asked about a command; empty: it goes ahead.
+/// What the person is asked about a command; empty: it goes ahead. (On a busy computer the answer
+/// comes at the second time of asking.)
 async fn asked(app: &AppRef, proj: &Path, session: &str, command: &str) -> String {
-    let r = hook(app, "PreToolUse", bash(proj, session, command)).await;
+    let r = hook_answer(app, "PreToolUse", bash(proj, session, command)).await;
     if silent(&r) { String::new() } else { printed(&r)["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string() }
 }
 
@@ -403,7 +404,7 @@ async fn a_login_in_an_address_is_in_no_question_and_in_no_record() {
     ].into_iter().enumerate() {
         let mut m = message("s1", &proj, "Bash", json!({ "command": command }));
         m["tool_use_id"] = json!(format!("toolu_a{n}"));
-        let q = printed(&hook(&app, "PreToolUse", m.clone()).await).to_string();
+        let q = printed(&hook_answer(&app, "PreToolUse", m.clone()).await).to_string();
         assert!(q.contains(&format!("install a package from {from}")) && !secret(&q), "{q}");
         // Where the tool itself cannot ask.
         (m["tool_use_id"], m["permission_mode"]) = (json!(format!("toolu_b{n}")), json!("bypassPermissions"));

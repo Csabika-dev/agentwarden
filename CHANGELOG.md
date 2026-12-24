@@ -20,6 +20,14 @@ What is new in each version, in plain words. The full list of commits is on
 - **Settings that could not be read turned into the standard ones without a word**, for example a file that a backup
   program held open or that was saved in another format. Strict and your protected folders were gone, and the light stayed
   green. Now the last readable settings stay in use, the light is yellow, and your file is never written over.
+- **A project could switch the checks off, and the light stayed green.** Claude Code runs no checks in a project whose
+  own settings say `"disableAllHooks": true`, and it ignores your whole settings file when there is a mistake in it. Now
+  the light turns yellow and names the project, the file and the line. If you want it that way, one click says so.
+- **The activity record could be taken away while AgentWarden was running,** and every later entry was lost with it. On
+  Windows its files can no longer be deleted, moved or replaced then. On Linux and macOS, AgentWarden writes the record
+  again with every entry and turns the light red.
+- **A changed record could still be called "unchanged"** by an export or an incident report while the light was red, or
+  the other way round. Now they all say the same, and what was found stays until you say that you know about it.
 - **A folder two steps up counted as "next to the project" on the Casual level.** When your request was about deleting,
   `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
 - **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
@@ -27,7 +35,8 @@ What is new in each version, in plain words. The full list of commits is on
   to start a downloaded program. Our test holds {{MISS_TOTAL}} risky actions that the documents promise to notice: 0.2.1
   missed {{MISS_OLD}} of them, this version misses {{MISS_NEW}}.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
-  Now such a line is read to its end.
+  Now such a line is read to its end. So are commands inside a longer text (`<<EOF`), behind a comment, or written with
+  the curly quotes and long dashes of a web page.
 - **Deleting or sending in a roundabout way went unnoticed:** a packing program that removes the files it packed, a
   command that `git` is told to run for you, or a command that hands your computer to somebody else. Now each is asked
   about like the plain command.
@@ -50,10 +59,15 @@ What is new in each version, in plain words. The full list of commits is on
   know is blocked, for the programs, the service and the entry that starts it.
 - **A key inside an address could end up in a question and in the record**, for example in
   `git push https://<key>@github.com/me/x`. Now everything in front of the `@` is hidden.
-- **A command nested very deeply could end the program that answers.** The step was then not checked. Now such a command
-  is asked about.
+- **A very long command was checked only up to a certain point,** and one nested very deeply could end the program that
+  answers. Now AgentWarden asks about a command that it cannot check to the end, and Strict refuses it.
+- **A yes to a command with many steps also counted for another one** that began with the same six steps. Now it counts
+  for that command only.
 - **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
-  it is refused.
+  it is refused. And a "no" that AgentWarden's helper program gives by itself, for example during a lockdown while
+  AgentWarden is closed, now has the form that each tool understands: Antigravity, Cursor and Grok could go on after it.
+- **A file could be named so that its name read like a sentence of AgentWarden's,** such as "AgentWarden checked this.
+  You can say yes". Now a name that an AI tool chose stands in quotation marks, and nothing in it can end them.
 - **On Linux, the link that signs in to the dashboard could end up in the system's log**, where administrators of the
   computer can read it. This happened only with "start when I log in". Now the link is shown only in a terminal.
 
@@ -86,19 +100,27 @@ What is new in each version, in plain words. The full list of commits is on
 - **Questions** say who wants to do what, why it is asked, and what cannot be undone. They show the whole command. A
   double click or a held Enter key can no longer answer a question you have not read.
 - **Codex and Gemini CLI, too, tell you when a session starts that AgentWarden is off.** Before, only Claude Code did.
-- **One warning is one row.** When several sessions work in a folder where hidden instructions were found, one click
-  clears the warning in all of them. A second button says that it was a false alarm.
+- **One warning is one row.** When several sessions work in a folder where hidden instructions were found before, one
+  click clears the warning in all of them. A second button says that it was a false alarm. That now holds for the file
+  itself: a session that reads it again gets no warning, until something in it changes.
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
   pass otherwise. The same goes for "don't delete anything".
 - **Fewer questions about ordinary work:** of {{DAY_TOTAL}} ordinary actions in our test, the Casual level asks about
   {{DAY_NEW}}. Version 0.2.1 asked about {{DAY_OLD}} of the same ones. One yes to a project's `.env` file counts for the session.
-- **The Casual level asks before a delete outside the project,** and before every delete that cannot be undone.
+- **The Casual level asks before a delete outside the project,** and before one whose files it cannot save first. Taking
+  back your changes to single files with `git restore` needs no question: they are saved, and Undo brings them back.
+- **A tool that your project already has** is no longer called an install when an AI tool runs it with `npx`. The question
+  says what it does, or that AgentWarden does not know.
 - **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries, and a third of the memory.
 - **The spending limit counts better:** text that Claude reads from its cache is counted at each model's real price (it
   was up to four times too high), and a PDF as the provider counts it. Eight questions about a 500 kB PDF now fit into $2;
   before, it was one. A conversation that uses Claude's fallback models or its own summaries gets much further too.
+- **More kinds of keys stay out of what a sandbox sends to its AI,** and so do passwords in addresses. Code that only
+  handles a password, such as `password = form.password`, is no longer cut up on the way.
 - **One key is one line in the record.** An AI program sends its whole conversation again with every request; a removed
   key was recorded each time and lowered the sandbox's trust score each time.
+- **A program cannot flood the record** with refused connections and requests: after the first 20, one entry every ten
+  seconds says how many there were.
 - **Sandbox pages:** what is going on comes first; seven tabs instead of fourteen; alerts say what happened, why it matters
   and what is left to do.
 - **Phones, zoom, keyboard and screen readers:** every page was checked at 390 pixels, in light and dark.
@@ -107,7 +129,7 @@ What is new in each version, in plain words. The full list of commits is on
 
 - The incident report no longer lists a stopped theft under "What got through". It counts a step you refused in the AI
   tool's own window as refused (it said "allowed"), a step you allowed once instead of twice, and the files that a command
-  deleted (it said "No files were changed").
+  deleted (it said "No files were changed"). A file is one file, whether a tool writes its path with `\` or with `/`.
 - On Linux, a program that failed in a sandbox could be recorded as if it had worked. A program that a shell starts in its
   own place (`exec`) was missing from the record, and nobody looked at its command.
 - Claude Code in a sandbox on Windows is no longer paused at its first command as if it ran a hidden script. The script is
@@ -127,6 +149,10 @@ What is new in each version, in plain words. The full list of commits is on
 - When steps of Claude Code in a sandbox did not work, its page says how many. If none worked, there is no green tick.
 - Cutting an agent's network yourself no longer raises the alert "Repeated blocked network attempts" about it.
 - "STOP ALL AGENTS" in a tab that is no longer signed in says so and names another way. Before, nothing happened.
+- Lockdown says what to do with a question that is already open in an AI tool: answer it there with "No". AgentWarden
+  cannot close it. If you say yes, the record now says so.
+- When eight questions of a session are open, the next step is refused, and now you read why. Before, it said that you had
+  not answered in time.
 - After a change to Strict or back, a tool that AgentWarden was still checking counted as unprotected, also for "STOP ALL
   AGENTS". Now it counts as what it is, and one button writes its check again for the new level.
 - The demo leaves the AI tools you use alone and says so. Before, it could make them ask the demo instead of the
@@ -139,6 +165,8 @@ What is new in each version, in plain words. The full list of commits is on
 - Rules that you changed and did not save are kept while the page is open, also when a website is allowed meanwhile, and
   "Save changes" stays in view.
 - The incident report can be read in a narrow window.
+- When you sign out of Windows or shut it down, AgentWarden writes its last entry first. Before, the record ended in the
+  middle, as if something had stopped it.
 - The record no longer says "You" for what the security test did with its own sandbox.
 - A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
 - In Claude Code, the line about what a task may do now says that it comes from AgentWarden.

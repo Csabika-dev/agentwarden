@@ -299,10 +299,6 @@ pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Fin
 
 struct PlanAdviser;
 
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
-}
-
 /// A reason of this adviser without the sentence that only names a push ("Claude Code wants
 /// to …", for the question's title), for when the publish rules name it better.
 pub fn without_name<'a>(reason: &'a str, tool: &str) -> &'a str {
@@ -359,7 +355,7 @@ impl Adviser for PlanAdviser {
         for f in &fixed.findings {
             let c = f.category;
             if c == Category::Install {
-                outside.extend(news.as_ref().map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
+                outside.extend(news.as_ref().filter(|n| !n.only_edits()).map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
                 continue;
             }
             if matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c) {
@@ -368,8 +364,9 @@ impl Adviser for PlanAdviser {
             if !core::plannable(c) && fixed.rule != Rule::Allow {
                 continue;
             }
-            // A few single files of the project, every one saved first: undone with a click. As
-            // with an edit, not in a task that only asks something.
+            // A few single files of the project, every one saved first: undone with a click, also
+            // where git only takes back what was changed in them. As with an edit, not in a task
+            // that only asks something.
             if few && plan.writes() && c == Category::Delete && !plan.rules_out(c) && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }
@@ -387,7 +384,7 @@ impl Adviser for PlanAdviser {
         if let Some(f) = &pushed {
             outside.push(f);
         }
-        let edits = !plan.writes() && edits_project(app, a, s);
+        let edits = !plan.writes() && (news.as_ref().is_some_and(|n| n.only_edits()) || edits_project(app, a, s));
         if outside.is_empty() && !edits {
             return None;
         }
@@ -408,8 +405,7 @@ impl Adviser for PlanAdviser {
             // The fixed rules have nothing to say, so the question has to say what this is.
             match outside.first() {
                 Some(f) if pushed.as_ref().is_some_and(|p| std::ptr::eq(p, *f)) => reason.push_str(&format!("{} wants to {}. ", warden_core::guard::tool_name(&a.app), f.what)),
-                Some(f) if !f.target.is_empty() => reason.push_str(&format!("This would {} ({}). ", short(&f.what, 120), short(&f.target, 80))),
-                Some(f) => reason.push_str(&format!("This would {}. ", short(&f.what, 120))),
+                Some(f) => reason.push_str(&warden_core::guard::words::this_would(&f.what, &f.target)),
                 None => {}
             }
         }

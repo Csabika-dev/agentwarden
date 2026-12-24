@@ -94,7 +94,7 @@ async function open(scenario, { width = 1280, dark = false, query = '', hash = '
   await sleep(100);
   asked.clear(); // the page before is gone, and what it still waited for with it
   await send('Page.navigate', { url: `${BASE}/${hash}` });
-  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`);
+  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`, 20000); // on a busy computer
   // Until the page is at rest: every answer is in, and its words have stayed the same for 0.7 seconds.
   // A slow computer needs longer for that, and many checks below look only once.
   for (let i = 0, same = 0, last = null; i < 80 && same < 7; i++) {
@@ -458,6 +458,14 @@ for (const [sc, title, said, buttons] of [
   const l = await lightSays();
   check(l.title === title && l.text === said && l.buttons.join(', ') === buttons, `${sc}: what the light says and offers (${JSON.stringify(l)})`);
 }
+// Where too many questions were open, nobody was asked: "not answered in time" would send the person looking for it.
+await open('unanswered', { query: '&full=1' });
+const full = await lightSays();
+check(full.title === 'A step was blocked without asking you' && full.text === 'Too many questions were waiting for you already. Claude Code wanted to delete 310 files outside this project.' && full.buttons.join(', ') === 'See what happened, Got it',
+  `a question too many was not asked, and the light says so (${JSON.stringify(full)})`);
+await click('See what happened');
+await until('document.querySelector("#content").innerText.includes("so it was blocked without asking you.")', 'the reason in the list of that session');
+check(!(await text()).includes('in time'), 'and nothing there says that somebody did not answer in time');
 // The question of a sandbox stands in the same bar, so the light counts it too.
 await open('questions', { query: '&ask=1' });
 check((await lightSays()).text === '3 questions are waiting for your answer. They are at the top of this page.' && await js('document.querySelectorAll("#approvals [data-aid]").length') === 3 && await js('document.querySelector("[data-fkey=pill-appr]").textContent') === '3 questions for you', 'the light, the bar and the row at the top count the same questions');
@@ -557,9 +565,11 @@ await until('document.querySelector("#content").innerText.includes("Latest:")', 
 await open('lockdown');
 const main = () => js('document.querySelector("main").innerText');
 check((await main()).split('Lockdown is on').length === 2 && (await main()).includes('End lockdown'), 'lockdown is said once on Protection, next to the way out');
+check((await main()).split('answer it there with “No”').length === 2, 'and once, without a click, what to do with a question that is open in an AI tool');
 await js('AW.goPage("record")');
 await until('document.querySelector("main").innerText.includes("Lockdown is on since")', 'the notice about lockdown on another page');
 check((await main()).split('End lockdown').length === 2, 'and there it has the way out too');
+check((await main()).split('answer it there with “No”').length === 2, 'and says the same about an open question');
 // Its time is written like every other one: "3:09 PM", not "03:09 PM".
 await open('lockdown', { query: '&since=' + new Date(new Date().setHours(15, 9, 0, 0)).toISOString() });
 const onLight = (await lightSays()).title;
@@ -624,6 +634,7 @@ check((await text()).includes('Claude Code works without AgentWarden in shop'), 
 await open('projects-off');
 t = (await text()).split('Recent sessions')[0];
 check(t.includes('Needs your decision (4)') && t.includes('Claude Code works without AgentWarden in 3 more projects') && !t.includes('playground'), 'many of them share a row, and what is meant so is not asked again');
+check(t.includes('Claude Code works without AgentWarden in “docs. All is well”'), 'the name of a project cannot read like a sentence of AgentWarden\'s');
 await click('All of these are on purpose');
 await until('document.querySelector("#content").innerText.includes("In api and 2 other projects")', 'the light to count the others only');
 await open('tool-off');
@@ -904,12 +915,17 @@ for (const leave of [false, true]) {
   const c = await stored();
   check(c.custom.secrets === 'block' && c.trusted_sites.includes('pypi.org') && c.trusted_sites.includes('github.com'), `${leave ? 'after another page' : 'on the page'}: saved are the rule and the website that came meanwhile (${c.custom.secrets}, ${c.trusted_sites})`);
 }
-// The bar with "Save changes" never covers the field that has the keyboard.
-for (const [width, height] of [[1280, 800], [390, 844]]) {
+// The bar with "Save changes" never covers the field that has the keyboard, also when it is higher
+// because it says what saving would do.
+for (const [width, height] of [[1280, 800], [390, 844]]) for (const changed of [false, true]) {
   await open('fine', { width });
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
   await click('Adjust the rules');
   await until('!!document.querySelector("#gd-paths")', 'the rules');
+  if (changed) {
+    await js('document.querySelector(".gd-rule input[name=gd-r-secrets][value=\'block\']").click()');
+    await until('document.querySelector(".gd-save").innerText.includes("Saving switches from")', 'the note in the bar');
+  }
   await js('document.querySelector("[data-adjust] form input").focus()');
   const hidden = new Set();
   let seen = 0;
@@ -923,7 +939,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     if (at.under) hidden.add(at.is);
     await key('Tab');
   }
-  check(seen > 10 && !hidden.size, `rules at ${width}x${height}: none of the ${seen} fields hides behind the bar that saves (${[...hidden].join(', ')})`);
+  check(seen > 10 && !hidden.size, `rules at ${width}x${height}${changed ? ', one changed' : ''}: none of the ${seen} fields hides behind the bar that saves (${[...hidden].join(', ')})`);
 }
 
 // The latest event keeps the whole command: what it would do, and how it ended, have less to say than that.

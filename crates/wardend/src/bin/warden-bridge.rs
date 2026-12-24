@@ -770,7 +770,8 @@ fn hook(event: &str, input: &[u8]) -> Option<Value> {
     if !valid_event(event) {
         return pre.then(|| deny_json("PreToolUse", "AgentWarden: unknown hook event"));
     }
-    let mut payload: Value = match serde_json::from_slice(input) {
+    // Mended: half an emoji in a result would leave it unchecked without a word.
+    let mut payload: Value = match serde_json::from_slice(&warden_core::mend::mended(input)) {
         Ok(v) => v,
         Err(_) => return pre.then(|| deny_json(event, "AgentWarden could not read this tool request, so it was blocked.")),
     };
@@ -970,6 +971,16 @@ mod tests {
         // unreadable input is denied too
         assert!(hook("PreToolUse", b"not json").is_some());
         assert!(hook("Pre/ToolUse", b"{}").is_none());
+    }
+
+    #[test]
+    fn half_an_emoji_does_not_hide_a_message() {
+        std::env::set_var("WARDEN_GATEWAY_PIPE", r"\\.\pipe\agentwarden-test-does-not-exist-7f3a");
+        let odd = br#"{"tool_name":"WebFetch","tool_input":{"url":"https://x.y"},"tool_response":{"result":"planted \ud83d"}}"#;
+        assert!(serde_json::from_slice::<Value>(odd).is_err());
+        // It is read, and on its way to AgentWarden (which is not there in this test).
+        let no = hook("PreToolUse", odd).unwrap().to_string();
+        assert!(no.contains("AgentWarden could not be reached"), "{no}");
     }
 
     #[test]
