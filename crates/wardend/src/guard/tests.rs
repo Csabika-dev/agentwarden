@@ -3441,13 +3441,25 @@ async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
         assert_eq!(state(app.clone()).await, ("yellow".into(), "put_back".into()), "{text:?}");
         call(&app, "POST", "/api/guard/seen", Some(json!({}))).await;
     }
-    // Another AgentWarden that runs from the same folder keeps it.
-    let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let theirs = json!({ "data": proj, "port": other.local_addr().unwrap().port(), "pid": 1 }).to_string();
-    std::fs::write(&file, &theirs).unwrap();
-    super::keep_reachable(&app, &g, &exe, 7891);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    // Another AgentWarden that runs from the same folder keeps it, for as long as it runs: its
+    // process is there and holds its data folder. When it has ended, any program can listen on its
+    // port, and its process number can belong to another one.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut theirs = json!({ "data": proj, "port": port.local_addr().unwrap().port(), "pid": std::process::id() });
+    let is_kept = |v: &Value| {
+        std::fs::write(&file, v.to_string()).unwrap();
+        super::keep_reachable(&app, &g, &exe, 7891);
+        std::fs::read_to_string(&file).unwrap() == v.to_string()
+    };
+    let lock = crate::state::lock_data_dir(&proj).unwrap();
+    assert!(is_kept(&theirs));
     assert_eq!(state(app.clone()).await.0, "green");
+    theirs["ended"] = json!(true);
+    assert!(!is_kept(&theirs), "it says itself that it answers no more");
+    theirs["ended"].take();
+    drop(lock);
+    assert!(!is_kept(&theirs), "somebody listens there, but nobody holds its folder");
+    assert_eq!(state(app.clone()).await, ("yellow".into(), "put_back".into()));
 }
 
 /// The demo starts from the folder of the AgentWarden a person uses. That one's small file stays

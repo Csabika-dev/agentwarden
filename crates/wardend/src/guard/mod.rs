@@ -227,13 +227,17 @@ pub fn asks_here(exe: &Path, data: &Path) -> bool {
     hook_file_of(exe).is_some_and(|v| v["data"].as_str().map(Path::new) == Some(data) && v["port"] == port && v["pid"] == std::process::id())
 }
 
-/// Whether an AgentWarden answers the hook program at this place: the process its small file names
-/// is there, and somebody holds that one's data folder. (The process comes first: to try the lock
-/// could get in the way of a daemon that starts in this moment.)
+/// Whether an AgentWarden answers the hook program at this place.
 pub fn is_answered(exe: &Path) -> bool {
-    let Some(v) = hook_file_of(exe) else { return false };
-    let there = v["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).is_some_and(process_is_there);
-    there && v["data"].as_str().is_some_and(|data| crate::state::data_dir_in_use(Path::new(data)))
+    hook_file_of(exe).is_some_and(|v| is_there(&v))
+}
+
+/// Whether the daemon that this small file names is there: its process is, and somebody holds its
+/// data folder. (The process comes first: to try the lock could get in the way of a daemon that
+/// starts in this moment.) Its port says nothing: when it has ended, any program can listen there.
+fn is_there(file: &Value) -> bool {
+    let process = file["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).is_some_and(process_is_there);
+    process && file["ended"] != true && file["data"].as_str().is_some_and(|data| crate::state::data_dir_in_use(Path::new(data)))
 }
 
 #[cfg(windows)]
@@ -302,11 +306,10 @@ fn put_back(app: &AppRef, exe: &Path, port: u16) -> anyhow::Result<Vec<&'static 
 /// daemons must not take the file from each other every two seconds).
 fn leads_to_a_daemon(text: &str, data: &Path, port: u16) -> bool {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return false };
-    let (Some(named), Some(at)) = (v["data"].as_str().map(PathBuf::from), v["port"].as_u64().and_then(|p| u16::try_from(p).ok())) else { return false };
-    if named == data {
-        return at == port && v["pid"].as_u64() == Some(std::process::id().into());
+    if v["data"].as_str().map(Path::new) == Some(data) {
+        return v["port"] == port && v["pid"] == std::process::id();
     }
-    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], at)), std::time::Duration::from_millis(300)).is_ok()
+    is_there(&v)
 }
 
 /// Every two seconds: hooks can still reach this daemon (see [`put_back`]). What was gone is
