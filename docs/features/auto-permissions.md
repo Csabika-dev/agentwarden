@@ -77,15 +77,16 @@ the name and at the place it comes from:
 | What would come in | Casual and Developer |
 |---|---|
 | A package AgentWarden knows, from its usual registry (`npm install zod`), in a task that changes code | goes ahead |
+| What your project listed before the session (`npm install`, `npm ci`), in a task that changes code | goes ahead |
 | A package it does not know, in a task that did not call for installs | asks: "AgentWarden does not know this package. Check the name before you say yes." |
-| A name that is almost a known one (`npm install lodahs`) | always asks, and names both |
+| A name that is almost a known one (`npm install lodahs`), also one that the AI tool wrote into `package.json` or a list for pip | always asks, and names both |
 | A program that `npx` would download first: one of the usual build, test and check tools | goes ahead in a task that changes code |
-| Any other program that `npx` or `uvx` would download, in a task that did not call for installs | asks |
+| Any other program that `npx`, `uvx` or `go run …@latest` would download, in a task that did not call for installs | asks |
 | Nothing, because the project has the tool already: one of the usual build, test and check tools (`npx vitest`) | goes ahead. In a task that only asks something, one that changes the project's files (`npx prettier --write`) is asked about as a change, not as an install |
 | Nothing, because the project has the program already: another well-known one (`npx lighthouse`), in a task that did not call for installs | asks, and says that nothing is installed |
 | Anything from another place: an address, a git repository, another registry (`npm install zod --registry https://…`) | always asks, and names the place |
 | The same, said by a variable in the same line | always asks, and names the place |
-| The same, said by a list, a lock file or a setting that was changed in this session | always asks; when your request called for installs, the question names the file and the place |
+| The same, said by a list, a lock file or a setting that was changed in this session | always asks, and names the file and the place |
 | Making another registry the usual one (`npm config set registry https://…`) | always asks, and names the place |
 | Anything new after the session read hidden instructions, also a well-known package | always asks |
 
@@ -93,15 +94,20 @@ the name and at the place it comes from:
 that the task did not call for is refused, and so is one from a website that is not on the trusted list.
 
 A known name is not enough when something else decides what comes in. So in a task that did not call for
-installs, AgentWarden also asks about `pip install -r` with a list that the AI tool wrote in this session,
-about an install next to a script that belongs to installs (`npm install zod && npm run postinstall-x`), and
-about any install after the package manager's settings were changed.
+installs, AgentWarden also asks about `pip install -r` with a list that the AI tool wrote in this session
+or that names another list, about an install next to a script that belongs to installs
+(`npm install zod && npm run postinstall-x`), and about any install after the package manager's settings
+were changed.
+
+What only stands around an install changes nothing: `if ($?) { npm test }`, `set -e`, `CI=1`. Where AgentWarden
+cannot follow a line to its end (it reads in a script first, or a folder stands in a variable), it asks in a task
+that did not call for installs. In every task it still looks at all lists and settings that this session changed.
 
 **What a yes covers.** The packages the question named, in any version from the same registry, for the rest
 of this task; not every other install. Where the question is about a whole command, a yes covers that
-command until the list changes. Where the question names a file from this session and the place it takes
-packages from, a yes covers what comes from there. Where AgentWarden asks because of what the command
-itself says (an almost known name, another place), a yes is for that one time.
+command until the list changes. When your request called for installs and the question names a file from
+this session, a yes covers the place or the almost known name that it found there. Where AgentWarden asks
+because of what the command itself says (an almost known name, another place), a yes is for that one time.
 
 A place is shown without the login in its address: of `git+https://<key>@github.com/me/x` the question and
 the record say `github.com/me/x`, and the key in the command is `[hidden]`.
@@ -133,9 +139,19 @@ fewer downloads than the lists ask for: it was wrong about 8 of 600 on npm, 2 of
   settings it reads in such a task only what was changed in this session. What stood there before is yours.
 - A project whose lock file takes any package from another place gets one more question for a new package,
   also for a well-known one.
+- In a project without a lock file, `npm install` brings in the newest versions of what the list names.
+  AgentWarden does not look at versions.
+- A name or an address that only appears when the command runs is not seen (`npm install $(cat list.txt)`).
+- Names with fewer than five letters are not compared: too many real ones differ by one letter.
+- Almost known names are looked for in the command, in `package.json` and in the lists for pip, not in
+  `pyproject.toml`, `Cargo.toml` or other lists.
+- The download sites of PyTorch and JAX count as usual registries, and so does Go's own (`proxy.golang.org`).
+- After `git pull`, a change of branch or a tool that rewrites `package.json`, a place that your project named before
+  the session can be called new, once per task.
 - Programs that fetch packages on the way to something else are not seen as installs: `cargo build`,
-  `uv sync`, `uv run`, `go build`. What an AI tool wrote into `Cargo.toml` or `pyproject.toml` before
-  comes in with them.
+  `uv sync`, `uv run`, `go build`, `bundle install`, `deno install`. What an AI tool wrote into `Cargo.toml` or
+  `pyproject.toml` before comes in with them. (A script, a package or a registry from the web that `uv run` itself
+  names is asked about.)
 - Names of Go modules and of packages from conda, Homebrew, RubyGems, NuGet and Composer are not compared
   with a list.
 
