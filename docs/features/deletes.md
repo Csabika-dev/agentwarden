@@ -55,6 +55,7 @@ is sure. For all others AgentWarden says that it could not work out what goes:
 - **Names without their folder:** `ls sub | xargs rm` looks as if it empties `sub`, but `ls` prints only the names, and
   `rm` deletes the files of those names in the folder it runs in. The same happens with `find sub -printf '%f\n'`, with
   `Get-ChildItem sub -Name`, and in Windows PowerShell with `Get-ChildItem sub | % { Remove-Item $_ }`.
+- **A filter that reads a file of its own:** `ls *.jpg | sort - more.txt | xargs rm` also deletes what `more.txt` names.
 - **Names with a blank or a quote in them,** where the command takes them apart: `find ... | xargs rm`, or `rm $f`
   without quotes around it. (`xargs -0`, `xargs -d '\n'` and `"$f"` keep them whole.)
 - **Names with a bracket in them,** where PowerShell gets them as a text: `Get-ChildItem | select -ExpandProperty
@@ -136,6 +137,10 @@ cannot keep the promise that Undo can put the files back:
 | A file whose copy failed (another program holds it, no right to read it) | "N files could not be copied" |
 | Counting stopped after 1 second or 20,000 files and folders | "it stopped counting after ..." |
 
+It also asks when a path has a blank in it and no quotes around it, even if everything can be saved or copies are off. In
+the project `C:\code\my shop`, `rm -rf $PWD/old` does not take the folder `old`, but `C:\code\my`, and the question says
+so: "This also deletes "C:\code\my", because the path has a blank and no quotes around it."
+
 A search (`find . -name '*.tmp' -delete`) or a git command that only comes past a folder closed to you does not ask for
 that reason: it cannot look there either. With `sudo`, or after a `chmod` in the same command, it does.
 
@@ -210,7 +215,7 @@ can put them back." **Changes** lists every file, and those that cannot come bac
   through a link or a short Windows name (`C:\Users\RUNNER~1`), files are counted and saved as usual,
   once each, under their real name. macOS's own links (`/tmp`, `/var`) are followed too.
 - **Copies turned off** in Guard mode's settings: the count is still said, nothing is saved, and there is
-  no extra question.
+  no extra question, except for a path with a blank and no quotes (see [When it asks](#when-it-asks)).
 - Like the rest of Guard mode, this helps a lot and is not a wall: an AI tool that works around its hooks
   is not seen at all.
 
