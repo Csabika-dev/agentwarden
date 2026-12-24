@@ -199,7 +199,7 @@ async function uiTests() {
   page.view.mount(el);
   page.view.update(el);
   check(await until('the choices', () => marked(el).join() === 'off'), 'shows the three choices, Off marked', el.textContent);
-  check(has(el, 'It can never allow anything. It blocks an action without asking you only if you choose that below.'), 'says what it can never do');
+  check(has(el, 'It can never allow anything. It blocks an action without asking you only if you choose that below, or on the Strict level, where a step outside your request is refused.'), 'says what it can never do');
   check(has(el, 'This needs the local AI.') && has(el, 'Turn the local AI on in step 1 first.'), 'says that the local AI is needed', el.textContent);
   check(AW.review.notice() === null && page.opts.badge() === null, 'off: nothing to decide on the Protection page, no word in the sidebar');
   check(has(AW.review.row(), 'Off. Reads your task and asks about steps that do not fit.'), 'off: one line in the settings of the Protection page', AW.review.row()?.textContent);
