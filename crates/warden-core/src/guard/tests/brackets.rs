@@ -542,3 +542,39 @@ fn a_pattern_with_a_bracket_is_all_that_any_shell_takes_it_for() {
         ("Bash", "cp logo.(png|svg) public/"),
     ]);
 }
+
+/// What is written to a file with a `$` in its name is that file: its old text is saved first.
+#[test]
+fn a_file_with_a_dollar_in_its_name_is_written_by_that_name() {
+    let id = "c:/users/me/code/shop/src/routes/$id.tsx";
+    for (sh, cmd) in [
+        ("Bash", "mv new.tsx 'src/routes/$id.tsx'"),
+        ("Bash", "mv 'src/routes/$id.tsx' src/old.tsx"),
+        ("Bash", "mv 'lib/$id.tsx' src/routes/"),
+        ("Bash", "cp new.tsx src/routes/\\$id.tsx"),
+        ("Bash", "echo x > 'src/routes/$id.tsx'"),
+        ("Bash", "echo x >> \"src/routes/\\$id.tsx\""),
+        ("Bash", "cat > 'src/routes/$id.tsx' <<'EOF'\nx $y\nEOF"),
+        ("Bash", "echo x | tee 'src/routes/$id.tsx'"),
+        ("Bash", "sed -i 's/a/b/' 'src/routes/$id.tsx'"),
+        ("Bash", "cd src/routes && sed -i 's/a$/b/' '$id.tsx'"),
+        ("PowerShell", "Set-Content 'src/routes/$id.tsx' 'x'"),
+        ("PowerShell", "'x' | Out-File \"src/routes/`$id.tsx\""),
+        ("PowerShell", "'x' > 'src/routes/$id.tsx'"),
+        ("PowerShell", "Move-Item new.tsx 'src/routes/$id.tsx' -Force"),
+        ("cmd", "move new.tsx src\\routes\\$id.tsx"),
+        ("cmd", "echo x > src\\routes\\$id.tsx"),
+    ] {
+        let (changes, unclear) = announced_and_unclear(&shell(sh, cmd), &cfg("casual"), &ctx());
+        assert!(changes.iter().any(|c| c.path.to_string_lossy() == id), "{sh}: {cmd}: {:?}", changes.iter().map(|c| &c.path).collect::<Vec<_>>());
+        assert!(!unclear.iter().any(|u| u.contains('$')), "{sh}: {cmd}: {unclear:?}");
+    }
+    let (_, unclear) = announced_and_unclear(&shell("Bash", "echo x > \"src/routes/$id.tsx\""), &cfg("casual"), &ctx());
+    assert_eq!(unclear, ["src/routes/$id.tsx"]);
+    // A path of the person's stays what it is, in whatever quotes.
+    all_ask(&[
+        ("Bash", "cat '$HOME/.ssh/id_rsa'", Category::Secrets),
+        ("Bash", "cat 'a$b/../../../.ssh/id_rsa'", Category::Secrets),
+        ("Bash", "echo x >> '../$b/../../.bashrc'", Category::System),
+    ]);
+}

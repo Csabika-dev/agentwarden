@@ -156,7 +156,17 @@ struct Split {
     room: Room,
     /// The command, when the line is only one.
     only: Option<usize>,
+    /// The parts of its paths with a `$` in them, and whether that is only a sign there.
+    dollars: Vec<(String, bool)>,
 }
+
+/// The parts of a path, or of `--file=path`, with a `$` in them.
+fn with_dollar(word: &str) -> impl Iterator<Item = &str> {
+    word.split(['/', '\\', '=']).filter(|part| part.contains('$'))
+}
+
+/// Stands for a `$` that is only a sign, while a path is worked out. (No text has it.)
+const A_SIGN: &str = "\u{e0ff}";
 
 /// `$( ... )` and, for Bash, backtick commands inside a quoted text.
 fn inner_commands(text: &str, sh: Sh, out: &mut Vec<String>) {
@@ -403,6 +413,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 if std::mem::take(&mut escaped) {
                     seg.also.push(w.replace('\\', ""));
                 }
+                // `'routes/$id.tsx'`, `\$id`, and every one in cmd.
+                let sign = sh == Sh::Cmd || (m.plain && !m.bare && !m.quoted);
+                out.dollars.extend(with_dollar(&w).map(|part| (part.to_string(), sign)));
                 if let Some(number) = given.take() {
                     out.docs.push((number, w.clone()));
                 }
@@ -2392,6 +2405,9 @@ pub(crate) struct Look<'a> {
     pub stands_in: Option<String>,
     /// Something comes through a pipe to the command that is looked at.
     pub piped: bool,
+    /// The parts of paths in which a `$` is only a sign, and those in which it is a variable.
+    pub signs: std::collections::HashSet<String>,
+    pub variables: std::collections::HashSet<String>,
     /// The variables the line sets itself.
     pub vars: Vars,
     /// The variables of the loops that are open, and whether the loop itself is sure to run.
@@ -2429,7 +2445,18 @@ impl Look<'_> {
     }
 
     fn norm(&self, raw: &str) -> Option<String> {
-        if self.literal { self.pl.norm_literal(raw) } else { self.pl.norm(raw) }
+        if self.literal {
+            return self.pl.norm_literal(raw);
+        }
+        self.pl.norm(raw).or_else(|| Some(self.pl.norm(&self.only_signs(raw)?)?.replace(A_SIGN, "$")))
+    }
+
+    /// `'src/routes/$id.tsx'`: a path whose every `$` is only a sign of a name, wherever the action
+    /// writes it. With another sign for it, so that nothing takes it for a variable. None: it has
+    /// none, or one of them is a variable somewhere.
+    fn only_signs(&self, raw: &str) -> Option<String> {
+        let known = |part: &str| self.signs.contains(part) && !self.variables.contains(part);
+        (raw.contains('$') && with_dollar(raw).all(known)).then(|| raw.replace('$', A_SIGN))
     }
 
     pub fn read_path(&mut self, raw: &str) {
@@ -2609,7 +2636,7 @@ impl Look<'_> {
             let s = self.filled(s).into_iter().next()?.replace('\\', "/");
             let s = s.rsplit_once(':').map_or(s.as_str(), |(_, r)| r);
             let s = if p == "rsync" { s } else { s.trim_end_matches('/') };
-            Some(file_name(s).to_string()).filter(|n| !matches!(n.as_str(), "" | "." | ".." | "*" | "*.*") && !n.contains(['$', '`']))
+            Some(file_name(s).to_string()).filter(|n| !matches!(n.as_str(), "" | "." | ".." | "*" | "*.*") && (!n.contains(['$', '`']) || self.only_signs(n).is_some()))
         };
         let names: Vec<Option<String>> = sources.iter().map(|s| name(s)).collect();
         let place = |s: &str| -> Option<PathBuf> {
@@ -2694,7 +2721,9 @@ impl Look<'_> {
             return self.begins_outside(raw, recursive);
         }
         // The other folders the command may be in when it runs (`cd x; rm *`).
-        let elsewhere = if self.literal { vec![] } else { self.pl.elsewhere(raw) };
+        let sign = self.only_signs(raw);
+        let elsewhere = if self.literal { vec![] } else { self.pl.elsewhere(sign.as_deref().unwrap_or(raw)) };
+        let elsewhere: Vec<Option<String>> = elsewhere.into_iter().map(|e| e.map(|e| e.replace(A_SIGN, "$"))).collect();
         if !self.vars.spend(elsewhere.len() * (raw.len() + 16)) {
             return self.unknown_delete(recursive, raw);
         }
@@ -3016,7 +3045,10 @@ impl Look<'_> {
         let whole = cmd;
         let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
-        let sp = read_line(&cmd, sh);
+        let mut sp = read_line(&cmd, sh);
+        for (part, sign) in sp.dollars.drain(..) {
+            if sign { &mut self.signs } else { &mut self.variables }.insert(part);
+        }
         if cmd.len() < whole.len() || sp.room.over {
             self.hit(Category::Disguised, Medium, "run a command that is too long to check to the end", whole);
         }

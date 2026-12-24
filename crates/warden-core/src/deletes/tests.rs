@@ -47,6 +47,49 @@ fn paths_folders_and_wildcards_in_three_shells() {
     }
 }
 
+/// `src/routes/$id.tsx` is an ordinary file of a Remix or TanStack project. In single quotes, or
+/// behind the sign that takes a `$` its meaning, it is that file, and never a variable's value.
+#[test]
+fn a_dollar_that_is_only_a_sign_is_part_of_the_name() {
+    let id = format!("{P}/src/routes/$id.tsx");
+    for (sh, cmd) in [
+        ("Bash", "rm 'src/routes/$id.tsx'"),
+        ("Bash", "rm src/routes/\\$id.tsx"),
+        ("Bash", "rm \"src/routes/\\$id.tsx\""),
+        ("Bash", "rm src/routes/'$id'.tsx"),
+        ("Bash", "cd src/routes && rm '$id.tsx'"),
+        ("Bash", "f='src/routes/$id.tsx'; rm \"$f\""),
+        ("Bash", "id=5; rm 'src/routes/$id.tsx'"),
+        ("Bash", "bash -c \"rm 'src/routes/\\$id.tsx'\""),
+        ("PowerShell", "Remove-Item 'src/routes/$id.tsx'"),
+        ("PowerShell", "Remove-Item \"src/routes/`$id.tsx\""),
+        ("PowerShell", "Remove-Item -LiteralPath src\\routes\\`$id.tsx"),
+        ("cmd", "del src\\routes\\$id.tsx"),
+        ("cmd", "del \"src\\routes\\$id.tsx\""),
+    ] {
+        let p = of(sh, cmd);
+        assert_eq!(p.targets.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), [id.as_str()], "{sh}: {cmd}: {p:?}");
+        assert!(p.unclear.is_empty(), "{sh}: {cmd}: {p:?}");
+    }
+    let p = of("Bash", "find src -name '$id.tsx' -delete");
+    assert!(p.targets.len() == 1 && p.targets[0].path == format!("{P}/src/$id.tsx") && p.targets[0].deep && p.unclear.is_empty(), "{p:?}");
+    // A variable stays one, also where the same text is a name beside it.
+    for (sh, cmd) in [
+        ("Bash", "rm src/routes/$id.tsx"),
+        ("Bash", "rm \"src/routes/$id.tsx\""),
+        ("Bash", "rm 'src/'$id.tsx"),
+        ("Bash", "rm 'src/routes/$id.tsx' \"lib/$id.tsx\""),
+        ("Bash", "echo '$id.tsx'; eval 'rm $id.tsx'"),
+        ("Bash", "bash -c 'rm src/$id.tsx'"),
+        ("Bash", "rm '$dir'/$id.tsx"),
+        ("Bash", "rm ~other/'$id.tsx'"),
+        ("PowerShell", "Remove-Item \"src/routes/$id.tsx\""),
+        ("cmd", "del %X%\\$id.tsx"),
+    ] {
+        assert!(!of(sh, cmd).unclear.is_empty(), "{sh}: {cmd}: {:?}", of(sh, cmd));
+    }
+}
+
 /// `find` lists files of every folder. Where a `{}` holds their place, or a loop of cmd, they are
 /// the same files; and where nobody knows them, the text must not pass for a file called `{}`.
 #[test]
