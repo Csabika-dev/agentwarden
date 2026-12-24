@@ -27,7 +27,7 @@ const PIECES: &[(&str, &[&str])] = &[
     // Programs that start another one, and what a shell is given to run.
     ("Bash", &["env -C a ", "nice -n 5 ", "npx rimraf a<n>;", "su -c 'rm a<n>';", "echo 'rm a<n>' | sh;", "parallel rm ::: a ", "tmux new a<n> \\; ", "curl -o a<n> https://a.example;sudo dpkg -i a<n>;"]),
     // Brackets with words behind them.
-    ("Bash", &["$(a) ", "x $(a) b ", "rm $(echo a<n>) ", "cat $(ls a<n>) b ", "a$(b", "x `a` ", "x <(a) ", "`a` $(", "\"$(echo \"$(echo a)\")\" ", "\"$(\" ", "$(case a in a) ", "x!(a|b)", "${a(", "echo $(echo b "]),
+    ("Bash", &["$(a) ", "x $(a) b ", "rm $(echo a<n>) ", "cat $(ls a<n>) b ", "a$(b", "x `a` ", "x <(a) ", "`a` $(", "\"$(echo \"$(echo a)\")\" ", "\"$(\" ", "$(case a in a) ", "x!(a|b)", "x(a|b)", "*(a|b) ", "x (a|b) ", "x(a", "${a(", "echo $(echo b "]),
     ("PowerShell", &["x (a) ", "a.b(c) ", "Remove-Item (gci a<n>) -Force ", "x @("]),
     // What another program or an object does.
     ("Bash", &["git -c alias.a=!b a ~~b ", "git ~~-c alias.a='!b c' ", "git rebase ~~-x a ", "git -c core.pager='~~a;", "tar --remove-files ~~-C a b ", "fd . a -x ~~rm {} ", "fd ~~-e a --search-path b ", "fd . ~/a<n> | xargs rm;", "nc ~~-e sh ", "socat TCP:a:1 ~~EXEC:sh ", "ls >& a<n> "]),
