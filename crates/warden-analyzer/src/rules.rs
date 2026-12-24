@@ -2803,8 +2803,14 @@ pub mod tests {
         ].iter().flat_map(|(from, to)| [("file.rename", format!(".git/{from}")), ("file.rename", format!(".git/{to}"))]).collect::<Entries>();
         let changed = (0..120).flat_map(|i| ["file.delete", "file.create", "file.modify"].map(|a| (a, format!("src/{i}.rs")))).collect::<Entries>();
         let gone = tidied(".git");
+        // (Four such entries are still no alert, five are one: nothing of git's own may count.)
+        let moved = |n: i32| (0..n).map(|i| ("file.rename", format!("notes/{i}.txt"))).collect::<Entries>();
         for (what, pack) in [("Linux and macOS", unix(".git")), ("Windows", windows(".git"))] {
-            let f = fired(&[(0, &changed), (800, &pack), (900, &lists), (1_000, &gone), (2_000, &changed)]);
+            let f = fired(&[(0, &changed), (800, &pack), (900, &lists), (1_000, &gone), (2_000, &changed), (3_000, &moved(4))]);
+            assert!(f.is_empty(), "{what}: {f:?}");
+            assert_eq!(fired(&[(0, &changed), (800, &pack), (3_000, &moved(5))]), ["ransomware_like Critical"], "{what}");
+            // An object that git made writable to delete it is no changed file.
+            let f = fired(&[(0, &pack), (100, &gone), (3_000, &moved(9))]);
             assert!(f.is_empty(), "{what}: {f:?}");
             // The pack is deleted as well: with it goes what was in it, whatever else is left.
             let all = ENDS.iter().map(|end| ("file.delete", named(".git", 999, end))).collect::<Entries>();
@@ -2818,7 +2824,8 @@ pub mod tests {
         for pack in [vec![], unix("vendor/x/.git"), unix(".git/modules/x"), written] {
             assert_eq!(fired(&[(0, &pack), (100, &gone)]), ["mass_deletion High"], "{pack:?}");
         }
-        for pack in [from_elsewhere, elsewhere] {
+        let other_folder = ENDS.iter().flat_map(|end| [("file.rename", draft("vendor/x/.git", end)), ("file.rename", named(".git", 999, end))]).collect::<Entries>();
+        for pack in [from_elsewhere, elsewhere, other_folder] {
             let f = fired(&[(0, &pack), (100, &gone)]);
             assert!(f.contains(&"mass_deletion High".to_string()), "{pack:?}: {f:?}");
         }
@@ -2826,7 +2833,9 @@ pub mod tests {
         assert_eq!(fired(&[(0, &pack), (10_100, &gone)]), ["mass_deletion High"]);
 
         // After a new pack everything else counts as before: other packs, branches, other files.
-        let others: [fn(i32) -> String; 4] = [|i| format!(".git/objects/pack/pack-{i:040x}.pack"), |i| format!(".git/refs/heads/b{i}"), |i| format!(".git/objects/ab/{i}.docx"), |i| format!("src/{i}.rs")];
+        let others: [fn(i32) -> String; 5] = [
+            |i| format!(".git/objects/pack/pack-{i:040x}.pack"), |i| format!(".git/refs/heads/b{i}"), |i| format!(".git/objects/ab/{i}.docx"), |i| format!(".git/objects/{i:08x}"), |i| format!("src/{i}.rs"),
+        ];
         for other in others {
             let deleted = (0..60).map(|i| ("file.delete", other(i))).collect::<Entries>();
             assert_eq!(fired(&[(0, &pack), (100, &deleted)]), ["mass_deletion High"], "{}", other(1));

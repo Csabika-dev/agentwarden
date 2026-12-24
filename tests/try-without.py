@@ -1,4 +1,4 @@
-# Temporary: each part of the repair taken out alone must turn a test red.
+# Temporary (second try): each part of the repair taken out alone must turn a test red.
 import re, subprocess, sys
 p = 'crates/warden-analyzer/src/rules.rs'
 whole = open(p, encoding='utf8').read()
