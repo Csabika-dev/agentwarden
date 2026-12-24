@@ -657,12 +657,19 @@ pub(crate) mod cloud {
         fn CfCreatePlaceholders(folder: *const u16, files: *mut OnlyThere, count: u32, flags: u32, done: *mut u32) -> i32;
     }
 
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    extern "system" {
+        fn RtlSetThreadPlaceholderCompatibilityMode(mode: i8) -> i8;
+    }
+
     fn wide(s: &OsStr) -> Vec<u16> {
         s.encode_wide().chain([0]).collect()
     }
 
-    /// A folder and everything in it, kept in step with a cloud until this is dropped.
-    pub(crate) struct Kept(PathBuf);
+    /// A folder and everything in it, kept in step with a cloud until this is dropped. Meanwhile
+    /// this thread sees the marks Windows gives them. From many programs, and on Windows 11 from
+    /// AgentWarden's, Windows hides them, but which ones is its own choice.
+    pub(crate) struct Kept(PathBuf, i8);
 
     impl Kept {
         /// `only_there`: files whose content is gone from this disk afterwards. None: this Windows
@@ -687,7 +694,8 @@ pub(crate) mod cloud {
                 eprintln!("skipped: this Windows makes no cloud folder ({made:#x})");
                 return None;
             }
-            let kept = Kept(root.to_path_buf());
+            // SAFETY: takes and gives a number (2: show them).
+            let kept = Kept(root.to_path_buf(), unsafe { RtlSetThreadPlaceholderCompatibilityMode(2) });
             let sizes: Vec<i64> = only_there.iter().map(|p| std::fs::metadata(p).unwrap().len() as i64).collect();
             only_there.iter().for_each(|p| std::fs::remove_file(p).unwrap());
             let mut folders = vec![root.to_path_buf()];
@@ -717,7 +725,10 @@ pub(crate) mod cloud {
     impl Drop for Kept {
         fn drop(&mut self) {
             // SAFETY: the text ends with a zero and outlives the call.
-            unsafe { CfUnregisterSyncRoot(wide(self.0.as_os_str()).as_ptr()) };
+            unsafe {
+                CfUnregisterSyncRoot(wide(self.0.as_os_str()).as_ptr());
+                RtlSetThreadPlaceholderCompatibilityMode(self.1);
+            }
         }
     }
 }
