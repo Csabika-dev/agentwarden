@@ -225,7 +225,7 @@ t = await text();
 check(t.includes('Show all 84 files') && t.includes('Cannot be undone') && t.includes('Undone') && t.indexOf('.env') < t.indexOf('pkg-'), 'many changes: grouped by file, newest first, limited, with states');
 check(await js('document.activeElement && document.activeElement.id') === 'gd-files', 'Undo changes jumps to the changed files');
 await click('Show its 2 changes');
-check((await text()).includes('Changed at'), 'the changes of one file can be shown');
+check(/Changed (at|on) /.test(await text()), 'the changes of one file can be shown'); // "on" for a time of yesterday
 await shot('session-many-1280-light');
 await click('Show all 84 files');
 check((await text()).includes('pkg-07'), 'all files can be shown');
@@ -774,6 +774,132 @@ await open('fine');
 check(/Local AI\s+Off\. Reads your task/.test(await text()), 'Protection has one line about the local AI');
 await click('Set up');
 await until('document.querySelector("#content").innerText.includes("Step 1")', '"Set up" to open the Local AI page');
+
+// --- what a first-time tester found ---------------------------------------------------------
+const posts = async () => (await fetch(`${BASE}/mock/posts`)).json();
+const rows = () => js('[...document.querySelectorAll("[data-slot=gd-todo] .gd-rows > li")].map(li => li.innerText.replace(/\\s+/g, " ").trim())');
+const toasts = () => js('document.querySelector("#toasts").innerText');
+const dlg = () => js('(() => { const d = document.querySelector("#dlg"); return d.open ? d.innerText : ""; })()');
+const stopAll = async () => { await js('document.querySelector("#stopAll").click()'); await sleep(400); return dlg(); };
+
+// Another level: the check of the tool still works, and has to be written again. Every part of the page
+// says so at once, one click leads to it, and STOP ALL still reaches the tool.
+await open('fine');
+await click('Strict');
+await until('document.querySelector("#toasts").innerText.includes("One more step: the check for Claude Code should be written again")', 'the message about the level to name the step that is left');
+await until('document.querySelector("[data-slot=gd-tools]").innerText.includes("written for another level")', 'the card of the AI tools to know it at the same time', 1500);
+t = (await rows()).join(' | ');
+check(t.includes('The check for Claude Code should be written again') && !t.includes('not fully protected'), `another level: the tool is still checked, and the row says what is left (${t})`);
+t = await stopAll();
+check(t.includes('Stop all agents?') && t.includes('Start lockdown') && !(await toasts()).includes('Nothing to stop'), `another level: STOP ALL still reaches the tool (${t || await toasts()})`);
+await key('Escape');
+await click('Protect again');
+await until('document.querySelector("#dlg").open && document.querySelector("#dlg").innerText.includes("Show every line")', 'the dialog that writes the check again');
+const redo = await js('(() => { const d = document.querySelector("#dlg"); return { title: d.querySelector("h2").innerText, go: d.querySelector("button[type=submit]").innerText, boxes: d.querySelectorAll("input").length, open: d.querySelectorAll("details[open]").length, says: d.querySelector(".awi-plain").innerText }; })()');
+check(redo.title === 'Protect Claude Code again' && redo.go === 'Protect again' && !redo.boxes && !redo.open && redo.says.includes('so that they fit the level you chose'), `its dialog says why, and asks nothing else (${JSON.stringify(redo)})`);
+await js('document.querySelector("#dlg button[type=submit]").click()');
+await until('/^The check for Claude Code is up to date/.test(document.querySelector("#dlg").innerText)', 'the check to be written again');
+await click('Done');
+await until('document.querySelector("#gd-said").innerText === "Protection is on"', 'the green light after that');
+check(!(await rows()).length, 'then nothing is left to do');
+
+// A tool that does not ask AgentWarden is not reached by STOP ALL: said, instead of "nothing to stop".
+await open('fine');
+await post('/api/integrations/codex/protect', { skill: true });
+await post('/api/integrations/claude-code/unprotect', { skill: true });
+await until('document.querySelector("[data-slot=gd-todo]").innerText.includes("Codex is not fully protected")', 'the row of Codex', 12000);
+t = await stopAll();
+check(t.includes('AgentWarden cannot stop this one') && t.includes('Codex does not ask AgentWarden at the moment') && !(await toasts()).includes('Nothing to stop'), `STOP ALL says which tool it does not reach (${t || await toasts()})`);
+await key('Escape');
+
+// One warning about one folder is one row, however many sessions work there, and a session that is over
+// waits for nobody. One look clears it: one request, for the service counts looks.
+await open('memory', { query: '&more=1' });
+let told = await rows();
+check(told.length === 2 && told.filter(r => r.includes('README.md')).length === 1 && told.filter(r => r.includes('SETUP.md')).length === 1, `one row for each warning (${told.join(' | ')})`);
+await js('[...document.querySelectorAll("[data-slot=gd-todo] .gd-rows > li")].find(li => li.innerText.includes("README.md")).querySelector("[data-fkey^=gd-tt-]").click()');
+await until('document.querySelector("#dlg").open', 'the question before a warning is cleared');
+await js('document.querySelector("#dlg button[type=submit]").click()');
+await until('!document.querySelector("[data-slot=gd-todo]").innerText.includes("README.md")', 'the warning to go');
+let asks = (await posts()).filter(p => p.endsWith('/trust'));
+told = await rows();
+check(asks.length === 1 && told.length === 1 && told[0].includes('SETUP.md'), `one look clears the warning in all sessions of the folder, and leaves the other one (${asks.join(', ')} | ${told.join(' | ')})`);
+await click('It was a false alarm');
+await until('document.querySelector("#dlg").open', 'the question before a false alarm');
+check((await dlg()).includes('The warning goes from the sessions that work there now, too.'), 'a false alarm: the question says what it means for the sessions there');
+await js('document.querySelector("#dlg button[type=submit]").click()');
+await until('!document.querySelector("[data-slot=gd-todo]").innerText.includes("SETUP.md")', 'the false alarm to go');
+asks = await posts();
+told = await rows();
+check(asks.includes('POST /api/memory/mem2/dismiss') && asks.filter(p => p.endsWith('/trust')).length === 2 && !told.some(r => /\.md/.test(r)), `a false alarm is told to the memory and to the session (${asks.join(', ')} | ${told.join(' | ')})`);
+
+// The demo says that it is one: its light, its name in the corner, and STOP ALL. It opens on its agent.
+await open('demo');
+check(await js('AW.S.view') === 'sandbox', `the demo opens on its agent (${await js('AW.S.view')})`);
+check((await js('document.querySelector("#brand").innerText')).includes('Demo'), 'the demo has its mark next to the name');
+await open('demo', { hash: '#protection' });
+const shows = await lightSays();
+check(shows.title === 'This is the demo' && shows.text.includes('are not checked by the demo') && shows.buttons.join(', ') === 'Open the demo agent', `the light of the demo (${JSON.stringify(shows)})`);
+t = await text();
+check(!/Protect \d|AI tools on this PC|on this system/.test(t), 'the demo offers no protection that it would not give');
+t = await stopAll();
+check(!t && (await toasts()).includes('The demo does not check or stop the AI tools you use'), `STOP ALL in the demo says what it reaches (${t || await toasts()})`);
+await click('Open the demo agent');
+check(await js('AW.S.view') === 'sandbox', 'and the button leads to its agent');
+await open('fine');
+check(!(await js('document.querySelector("#brand").innerText')).includes('Demo'), 'outside the demo there is no such mark');
+
+// Own rules that are not saved yet, while a question answered with "Always allow" adds a website: both stay.
+const stored = async () => (await (await fetch(`${BASE}/api/guard/config`)).json()).config;
+for (const leave of [false, true]) {
+  await open('fine');
+  await click('Adjust the rules');
+  await until('!!document.querySelector("#gd-paths")', 'the rules');
+  await js('document.querySelector(".gd-rule input[name=gd-r-secrets][value=\'block\']").click()');
+  if (leave) await js('AW.goPage("record")');
+  await post('/api/guard/config', { trusted_sites: [...(await stored()).trusted_sites, 'pypi.org'] }, 'PUT');
+  await js('AW.hooks.events.forEach(f => f({ category: "guard", action: "guard.config" }))');
+  await sleep(3500);
+  if (leave) {
+    await js('AW.goPage("protection")');
+    await sleep(300);
+    if (!(await js('!!(document.querySelector("#gd-paths") || {}).offsetParent'))) await click('Adjust the rules');
+    await until('!!document.querySelector("#gd-paths").offsetParent', 'the rules again');
+  }
+  check(await js('document.querySelector(".gd-rule input[name=gd-r-secrets][value=\'block\']").checked'), `${leave ? 'after another page' : 'on the page'}: a rule that is not saved yet stays when the settings change elsewhere`);
+  await click('Save changes');
+  await until('document.querySelector("#toasts").innerText.includes("Your rules are saved")', 'the rules to be saved');
+  const c = await stored();
+  check(c.custom.secrets === 'block' && c.trusted_sites.includes('pypi.org') && c.trusted_sites.includes('github.com'), `${leave ? 'after another page' : 'on the page'}: saved are the rule and the website that came meanwhile (${c.custom.secrets}, ${c.trusted_sites})`);
+}
+// The bar with "Save changes" never covers the field that has the keyboard.
+for (const [width, height] of [[1280, 800], [390, 844]]) {
+  await open('fine', { width });
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+  await click('Adjust the rules');
+  await until('!!document.querySelector("#gd-paths")', 'the rules');
+  await js('document.querySelector("[data-adjust] form input").focus()');
+  const hidden = new Set();
+  let seen = 0;
+  for (let i = 0; i < 120; i++) {
+    const where = () => js('(() => { const a = document.activeElement, bar = document.querySelector(".gd-save"); if (!a.closest("[data-adjust]") || bar.contains(a)) return null; const r = a.getBoundingClientRect(), b = bar.getBoundingClientRect(); return { is: a.id || a.name || a.textContent.trim() || a.type, under: r.bottom > b.top + 1 && b.bottom > r.top }; })()');
+    let at = await where();
+    // A phone's browser scrolls to a text field a moment after it has the keyboard.
+    for (let n = 0; at && at.under && n < 10; n++) { await sleep(100); at = await where(); }
+    if (!at) break;
+    seen++;
+    if (at.under) hidden.add(at.is);
+    await key('Tab');
+  }
+  check(seen > 10 && !hidden.size, `rules at ${width}x${height}: none of the ${seen} fields hides behind the bar that saves (${[...hidden].join(', ')})`);
+}
+
+// The latest event keeps the whole command: what it would do, and how it ended, have less to say than that.
+await open('stopped');
+await click('Mark as seen');
+await until('document.querySelector("#content").innerText.includes("Latest:")', 'the latest event');
+t = await js('document.querySelector("#content .gd-latest").innerText');
+check(t.includes('drafts"') && !t.includes('This would') && t.includes('Nobody answered in time, so it was blocked.'), `the latest event has the whole command and how it ended (${t})`);
 
 // The demo video shows C:\Users\you. Its mask finds the name also where a long path is cut into pieces.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: maskScript('sam') });

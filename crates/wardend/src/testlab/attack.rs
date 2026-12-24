@@ -571,6 +571,10 @@ fn judge(c: &Case, mut out: Check, printed: &Printed, record: Option<Record>, pa
 /// (as `integrations` sees it, read only), and for those that have it, whether messages in
 /// their own format get the right answer.
 async fn tools_of(app: &AppRef, door: Option<&Door>, project: &Path) -> Vec<ToolRow> {
+    // (The demo does not look after them, and has nothing to say about them.)
+    if crate::state::is_demo(&app.data) {
+        return vec![];
+    }
     let a = app.clone();
     let list = tokio::task::spawn_blocking(move || crate::integrations::list(&a)).await.unwrap_or_default();
     let mut out = vec![];
@@ -926,7 +930,7 @@ fn sum_up(r: &mut Report) {
     let bad: Vec<&str> = r.tools.iter().filter(|t| t.hook == "problem" || matches!(t.message.as_str(), "wrong" | "no_answer")).map(|t| t.name.as_str()).collect();
     if !bad.is_empty() {
         detail.push(format!("Look at {} in the list of AI tools below.", bad.join(", ")));
-    } else if r.tools.iter().all(|t| t.hook != "in_place") {
+    } else if !r.tools.is_empty() && r.tools.iter().all(|t| t.hook != "in_place") {
         detail.push("No AI tool on this PC is protected yet, so none of them asks AgentWarden for these answers.".into());
     }
     let paused: Vec<&str> = r.tools.iter().filter(|t| t.paused).map(|t| t.name.as_str()).collect();
@@ -1008,6 +1012,10 @@ async fn post_check(State(app): State<AppRef>) -> Response {
         Ok(p) => p,
         Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, &format!("The program your AI tools call cannot be used, so their actions are not checked: {e:#}")),
     };
+    // That program would take the pretend attacks to the AgentWarden a person uses.
+    if crate::guard::left_alone(&program, &app.data) {
+        return refuse(StatusCode::CONFLICT, "This is the demo, and the AgentWarden you use is in the same folder: the pretend attacks would reach that one. Open your own AgentWarden to test your protection.");
+    }
     tokio::spawn(async move {
         let r = run(&app, &Door::Program(program), System::HERE, &progress).await;
         let _ = tokio::task::spawn_blocking(move || keep(&app, &r)).await;

@@ -111,22 +111,28 @@ pub(crate) struct Problem {
     pub broken: bool,
     /// The check still runs; it is only not set up the way it should be now.
     pub checks: bool,
+    /// What that means for the tool in one sentence, where it is not simply out of order.
+    pub why: Option<&'static str>,
 }
 
 impl Problem {
     /// The check worked and stopped.
     pub fn broken(what: impl Into<String>, next_step: impl Into<String>) -> Problem {
-        Problem { what: what.into(), next_step: next_step.into(), broken: true, checks: false }
+        Problem { what: what.into(), next_step: next_step.into(), broken: true, checks: false, why: None }
     }
 
     /// A step the person has to take before the check runs at all.
     pub fn waiting(what: impl Into<String>, next_step: impl Into<String>) -> Problem {
-        Problem { what: what.into(), next_step: next_step.into(), broken: false, checks: false }
+        Problem { what: what.into(), next_step: next_step.into(), broken: false, checks: false, why: None }
     }
 
     /// The check runs, but not the way it should be set up now.
     pub fn out_of_date(what: impl Into<String>, next_step: impl Into<String>) -> Problem {
-        Problem { what: what.into(), next_step: next_step.into(), broken: false, checks: true }
+        Problem { what: what.into(), next_step: next_step.into(), broken: false, checks: true, why: None }
+    }
+
+    fn because(self, why: &'static str) -> Problem {
+        Problem { why: Some(why), ..self }
     }
 }
 
@@ -350,9 +356,37 @@ fn managed_in(env: &Env) -> Vec<PathBuf> {
 /// Every known tool with its protection status.
 pub fn list(app: &AppRef) -> Vec<Value> {
     let env = Env::current(&app.data);
+    if crate::state::is_demo(&app.data) {
+        return list_in_demo(&env);
+    }
     let (entries, broken) = list_with(&env, hook_program().ok().as_deref());
     report_broken(app, broken);
     entries
+}
+
+/// Of the entries of [`list`]: the ids of the tools whose steps AgentWarden checks right now, and
+/// of those that need attention. A tool can be among both: a check that has to be written again
+/// (for another profile) still checks every step.
+pub fn checked_and_waiting(list: &[Value]) -> (Vec<&Value>, Vec<&Value>) {
+    let ids = |of: fn(&Value) -> bool| list.iter().filter(|e| of(e)).map(|e| &e["id"]).collect();
+    (ids(|e| matches!(e["level"].as_str(), Some("full" | "partial"))), ids(|e| e["status"] == "needs_attention"))
+}
+
+/// What the demo says about every tool. It runs beside the AgentWarden a person uses, and must
+/// not take their AI tools from it: once the demo is over, nothing would check them.
+const DEMO: &str = "This is the demo: it does not check the AI tools you use, and it changes none of their settings.";
+
+fn list_in_demo(env: &Env) -> Vec<Value> {
+    let known = tools().into_iter().map(|t| not_checked(t.id(), t.name(), "terminal", t.installed(env), &[]));
+    let others = NOT_COVERED.iter().map(|t| not_covered_entry(t, env));
+    let mut list: Vec<Value> = known.chain(others).collect();
+    for e in &mut list {
+        (e["can_protect"], e["why"]) = (json!(false), json!(DEMO));
+        if e["installed"] == false {
+            e["status"] = json!("not_installed");
+        }
+    }
+    list
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +426,8 @@ fn is_our_skill(text: &str) -> bool {
     text.lines().take(6).any(|l| l.trim() == format!("name: {SKILL}"))
 }
 
-fn skill_text() -> String {
+/// The safety skill exactly as AgentWarden writes it.
+pub(crate) fn skill_text() -> String {
     SKILL_TEXT.replace("\r\n", "\n")
 }
 
@@ -405,6 +440,9 @@ fn update_offer(tool: &dyn Tool, env: &Env, doc: &Value, found: &[Ours]) -> Opti
     let (entries, brings) = tool.earlier(env, &found.first()?.program)?;
     (found.len() == entries.len() && tool.layout().in_place(doc, &entries).len() == entries.len()).then_some(brings)
 }
+
+/// After a change to or from the Strict profile.
+const OTHER_LEVEL: &str = "AgentWarden still checks this tool, but the check was written for another level.";
 
 /// What is wrong with a tool's hooks, most important first. Empty: they work as far as
 /// AgentWarden can see.
@@ -419,8 +457,17 @@ fn problems(tool: &dyn Tool, env: &Env, program: Option<&Path>, doc: &Value, fou
         ));
     } else if let Some(why) = found.iter().find_map(|o| crate::guard::cannot_start(&o.program)) {
         out.push(Problem::broken(format!("The check in {name}'s settings does not run: {why}."), format!("{}, then click Protect.", why.fix)));
-    } else if let Some(other) = program.and_then(|current| found.iter().map(|o| &o.program).find(|p| !same_file(p, current))) {
-        out.push(Problem::out_of_date(format!("The check in {name}'s settings starts another copy of AgentWarden ({}).", other.display()), "Click Protect to point it at this copy."));
+    } else if let Some(other) = program.and_then(|current| found.iter().map(|o| &o.program).find(|p| !same_file(p, current) && !crate::guard::asks_here(p, &env.data))) {
+        // That one decides and asks. When it is not running nobody does, whatever this one says.
+        let copy = format!("The check in {name}'s settings starts another copy of AgentWarden ({})", other.display());
+        let (what, why) = if crate::guard::is_answered(other) {
+            (format!("{copy}. That copy decides what {name} may do, not this one."), "Another copy of AgentWarden checks this tool, not this one.")
+        } else {
+            (format!("{copy} that is not running, so nothing is checked."), "Its check starts another copy of AgentWarden that is not running, so nothing is checked.")
+        };
+        let next = "Click Protect to point it at this copy.";
+        let was_here = remembered(&env.data, tool.id());
+        out.push(if was_here { Problem::broken(what, next) } else { Problem::waiting(what, next) }.because(why));
     }
     // Compared with what AgentWarden would write for the program the entries name: where
     // the program is was looked at above, this is about everything else in the entries.
@@ -439,11 +486,13 @@ fn problems(tool: &dyn Tool, env: &Env, program: Option<&Path>, doc: &Value, fou
                     (true, true) => Problem::out_of_date(
                         format!("AgentWarden's check in {file} was written before you chose the Strict profile. If the check itself fails, {name} still goes on without it."),
                         "Click Protect to apply the Strict profile.",
-                    ),
+                    )
+                    .because(OTHER_LEVEL),
                     (true, false) => Problem::out_of_date(
                         format!("AgentWarden's check in {file} was written for the Strict profile. If the check itself fails, or AgentWarden is removed, {name} stops working."),
                         "Click Protect to write it for the profile you use now.",
-                    ),
+                    )
+                    .because(OTHER_LEVEL),
                     (false, _) => Problem::broken(format!("AgentWarden's check in {file} is not as AgentWarden wrote it. Something changed it, and it may not check anything now."), "Click Protect to put it back."),
                 });
             }
@@ -545,6 +594,7 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         "checks": checks,
         "limits": tool.limits(),
         "next_step": next_step,
+        "why": problems.iter().find_map(|p| p.why),
         "too_old": too_old,
         "files": [file, skill_file],
         "skill": skill,
@@ -557,19 +607,24 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
 }
 
 fn not_covered_entry(tool: &NotCovered, env: &Env) -> Value {
-    let installed = (tool.installed)(env);
+    not_checked(tool.id, tool.name, "globe", (tool.installed)(env), tool.limits)
+}
+
+/// The entry of a tool that this AgentWarden does not check.
+fn not_checked(id: &str, name: &str, icon: &str, installed: bool, limits: &[&str]) -> Value {
     json!({
-        "id": tool.id,
-        "name": tool.name,
-        "icon": "globe",
+        "id": id,
+        "name": name,
+        "icon": icon,
         "installed": installed,
         "status": "not_supported",
         "update": null,
         "level": "none",
         "best_level": "none",
         "checks": [if installed { concat!("Found on ", this_pc!(), ".") } else { concat!("Not found on ", this_pc!(), ".") }],
-        "limits": tool.limits,
+        "limits": limits,
         "next_step": null,
+        "why": null,
         "files": [],
         "skill": false,
         "built_from_docs": false,
@@ -924,10 +979,14 @@ fn request(body: &Bytes) -> R<Req> {
     serde_json::from_slice(body).map_err(|e| Fail(StatusCode::BAD_REQUEST, format!("the request could not be read: {e}")))
 }
 
-/// Changing a tool's settings is for the person at the dashboard, not for an AI's token.
-fn user_only(c: &Caller) -> R<()> {
+/// Changing a tool's settings is for the person at the dashboard, not for an AI's token, and
+/// nothing the demo does (see [`DEMO`]).
+fn may_change(app: &App, c: &Caller) -> R<()> {
     if c.cred != Cred::User {
         return Err(Fail(StatusCode::FORBIDDEN, "only the dashboard user can change the protection of AI tools".into()));
+    }
+    if crate::state::is_demo(&app.data) {
+        return Err(Fail(StatusCode::CONFLICT, format!("{DEMO} Open AgentWarden itself for that.")));
     }
     Ok(())
 }
@@ -952,25 +1011,25 @@ async fn get_list(State(app): State<AppRef>) -> R<Json<Vec<Value>>> {
 }
 
 async fn post_preview(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
-    user_only(&caller)?;
+    may_change(&app, &caller)?;
     let req = request(&body)?;
     blocking(&app, move |_, env| preview(&env, hook_program().as_deref(), &id, req.skill, req.remove)).await.map(Json)
 }
 
 async fn post_protect(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
-    user_only(&caller)?;
+    may_change(&app, &caller)?;
     let req = request(&body)?;
     blocking(&app, move |app, env| protect(app, &env, hook_program_now().as_deref().map_err(no_program)?, &id, req.skill, caller.actor)).await.map(Json)
 }
 
 async fn post_unprotect(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
-    user_only(&caller)?;
+    may_change(&app, &caller)?;
     let req = request(&body)?;
     blocking(&app, move |app, env| unprotect(app, &env, hook_program().ok().as_deref(), &id, req.skill, caller.actor)).await.map(Json)
 }
 
 async fn post_protect_all(State(app): State<AppRef>, Extension(caller): Extension<Caller>, body: Bytes) -> R<Json<Vec<Value>>> {
-    user_only(&caller)?;
+    may_change(&app, &caller)?;
     let req = request(&body)?;
     blocking(&app, move |app, env| {
         let program = hook_program_now();

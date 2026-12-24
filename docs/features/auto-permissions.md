@@ -6,8 +6,8 @@ When you send a request to a protected AI tool, AgentWarden works out a **permis
 task: the kinds of steps the task needs. You do not set anything up. For "Fix the failing test" the
 plan is:
 
-> For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites,
-> other folders, connected services.
+> For this task: edit files in this project. Asked first: unknown packages, bigger deletes, uploading, new
+> websites, other folders, connected services.
 
 From then on, until your next request, a step that AgentWarden recognises as outside the plan is not
 allowed silently (see "Honest limits" for what it recognises):
