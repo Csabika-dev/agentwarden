@@ -990,6 +990,55 @@ fn a_pattern_takes_what_the_program_that_reads_it_takes() {
     }
 }
 
+/// PowerShell's delete reads a path that it gets as a text as a pattern: `a[1].txt` takes a1.txt.
+/// (Tried with Windows PowerShell 5.1.) The files themselves come as they are.
+#[test]
+fn a_path_that_powershell_gets_as_a_text_is_a_pattern() {
+    let w = World::new("texts");
+    for f in ["a[1].txt", "a1.txt", "b.txt", "sub/[id]/page.tsx", "sub/i/page.tsx"] {
+        w.put(f, 10);
+    }
+    for cmd in [
+        "gci a*1].txt | select -ExpandProperty FullName | ri",
+        "gci a*1].txt | select -Exp Name | ri",
+        "gci a*1].txt | ? { $_.Length } | select -Exp FullName | ri",
+        "gci a*1].txt -Name | ri",
+        "gci -LiteralPath 'a[1].txt' | select -Exp FullName | ri",
+        "gci -LiteralPath sub/[id] -File | select -Exp FullName | ri",
+        "gci sub -r -File | select -Exp FullName | ri",
+        "ri (gci a*1].txt).FullName",
+    ] {
+        let f = w.look("PowerShell", cmd);
+        assert!(!f.scope.can_undo() && !f.scope.unclear.is_empty() && !f.scope.asks(), "{cmd}: {:?} {:?}", names(&f), f.scope);
+    }
+    let known: [(&str, &[&str]); 5] = [
+        ("gci a*1].txt | ri", &["a[1].txt"]),
+        ("gci a*1].txt | select -First 1 | ri", &["a[1].txt"]),
+        ("gci b* | select -Exp FullName | ri", &["b.txt"]),
+        ("gci sub/i -File | select -Exp FullName | ri", &["page.tsx"]),
+        ("(gci a*1].txt).Delete()", &["a[1].txt"]),
+    ];
+    for (cmd, files) in known {
+        let f = w.look("PowerShell", cmd);
+        assert!(names(&f) == files && f.scope.can_undo(), "{cmd}: {:?} {:?}", names(&f), f.scope);
+    }
+}
+
+/// On Linux and macOS a line break can be a part of a name. What reads line by line cuts it there.
+#[cfg(unix)]
+#[test]
+fn a_name_with_a_line_break_is_cut_there() {
+    let w = World::new("breaks");
+    w.put("a\nb.txt", 10);
+    w.put("b.txt", 10);
+    for cmd in ["ls a* | xargs -d '\\n' rm -f", "ls a* | xargs -I{} rm -f {}", "find . -name 'a*' | xargs rm -f", "rm -f $(ls a*)", "f=$(ls a*); rm -f $f"] {
+        let f = w.look("Bash", cmd);
+        assert!(!f.scope.can_undo() && !f.scope.unclear.is_empty(), "{cmd}: {:?} {:?}", names(&f), f.scope);
+    }
+    let f = w.look("Bash", "find . -name 'a*' -print0 | xargs -0 rm -f");
+    assert!(names(&f) == ["a\nb.txt"] && f.scope.can_undo(), "{:?} {:?}", names(&f), f.scope);
+}
+
 /// A list that starts at a link, or goes through the links it comes to, takes files that are not saved.
 #[cfg(windows)]
 #[test]
