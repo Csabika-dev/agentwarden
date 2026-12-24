@@ -398,6 +398,7 @@ fn problem_text(kind: &str) -> &'static str {
         "failed" => "Part of the checking failed. Some actions may have happened without every check. Restart AgentWarden.",
         "put_back" => "A file AgentWarden needs to check your AI tools was missing. AgentWarden put it back; some actions before that may not have been checked.",
         "copies" => "AgentWarden could not save copies of files before your AI tools changed them, so Undo will not work for those. Check that the disk is not full and that AgentWarden's data folder can be written.",
+        "record_end" => "AgentWarden cannot write the small file that remembers where its activity record ends (audit.head). No entry is missing. But as long as that lasts, AgentWarden may not notice when somebody removes the newest entries while it is stopped. Check that the file is not write-protected and not open in another program.",
         "record" => "AgentWarden cannot write its activity record, so what your AI tools do may be missing from it. Check that the disk is not full and that AgentWarden's data folder can be written.",
         "notes" => "AgentWarden cannot save its notes about what your AI tools change, so after a restart Undo may not work for it. Check that the disk is not full and that AgentWarden's data folder can be written.",
         _ => "AgentWarden could not read its notes about some earlier sessions of your AI tools. They are not listed, and what they changed cannot be undone here. The activity record says where the rest of them is.",
@@ -407,13 +408,17 @@ fn problem_text(kind: &str) -> &'static str {
 /// A problem that stays on the light after the person has looked ("Mark as seen"): it lasts
 /// until it is mended (for most of these, by a restart).
 fn stays(kind: &str) -> bool {
-    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "notes" | "settings_held") || LOST.iter().any(|(held, _)| *held == kind)
+    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "record_end" | "notes" | "settings_held") || LOST.iter().any(|(held, _)| *held == kind)
 }
 
-/// Whether records do not reach the disk right now, or some never will. (A record that was
-/// found damaged at the start is `auditcheck`'s to report.)
-fn record_fails(h: &warden_core::audit::WriteHealth) -> bool {
-    h.failing_since.is_some() || h.dropped > 0
+/// Whether records do not reach the disk right now, or some never will, or only the small file
+/// cannot be written that says where the record ends. (A record that was found damaged at the start
+/// is `auditcheck`'s to report.)
+fn record_fails(h: &warden_core::audit::WriteHealth) -> Option<&'static str> {
+    if h.failing_since.is_some() || h.dropped > 0 {
+        return Some("record");
+    }
+    h.head_error.is_some().then_some("record_end")
 }
 
 static STARTED: OnceLock<PathBuf> = OnceLock::new();
@@ -919,7 +924,7 @@ impl Guard {
             let p = self.problems.lock().unwrap();
             p.iter().find(|k| stays(k)).or(p.first()).copied()
         };
-        let kind = record_fails(&app.audit.write_health()).then_some("record").or_else(known)?;
+        let kind = record_fails(&app.audit.write_health()).or_else(known)?;
         let why = match (kind, &s.settings_unread) {
             ("missed", _) if !s.missed.is_empty() => s.missed.sentence(),
             ("settings" | "settings_held", Some(u)) => u.sentence(),
@@ -1252,12 +1257,15 @@ mod tests {
     fn a_record_that_does_not_reach_the_disk_is_a_problem_of_the_light() {
         let app = crate::approvals::testutil::app("g-record");
         let fine = app.audit.write_health();
-        assert!(!record_fails(&fine));
-        assert!(record_fails(&warden_core::audit::WriteHealth { ok: false, pending: 3, failing_since: Some("2026-12-20T10:00:00Z".into()), ..fine.clone() }));
-        assert!(record_fails(&warden_core::audit::WriteHealth { ok: false, dropped: 1, ..fine.clone() }));
+        let head_error = Some("audit.head: refused".to_string());
+        assert_eq!(record_fails(&fine), None);
+        assert_eq!(record_fails(&warden_core::audit::WriteHealth { ok: false, pending: 3, failing_since: Some("2026-12-20T10:00:00Z".into()), head_error: head_error.clone(), ..fine.clone() }), Some("record"));
+        assert_eq!(record_fails(&warden_core::audit::WriteHealth { ok: false, dropped: 1, ..fine.clone() }), Some("record"));
+        assert_eq!(record_fails(&warden_core::audit::WriteHealth { head_error, ..fine.clone() }), Some("record_end"));
         // Damage found at the start is said by the check of the record itself.
-        assert!(!record_fails(&warden_core::audit::WriteHealth { ok: false, startup_problem: Some("x".into()), ..fine }));
+        assert_eq!(record_fails(&warden_core::audit::WriteHealth { ok: false, startup_problem: Some("x".into()), ..fine }), None);
         assert!(stays("record") && problem_text("record").starts_with("AgentWarden cannot write its activity record"));
+        assert!(stays("record_end") && problem_text("record_end").contains("audit.head"));
     }
 
     #[test]

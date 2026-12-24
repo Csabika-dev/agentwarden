@@ -373,10 +373,9 @@ const ISOLATION_LABEL: &str = "macos:seatbelt";
 const ISOLATION_LABEL: &str = "linux:namespaces+seccomp";
 
 /// Where Windows PowerShell looks for its commands in a sandbox: in its own folder first, then in
-/// the one for all other modules. Without this it takes the computer's list, and other programs put
-/// theirs there: Azure's are dozens of large ones. What PowerShell knows about them from earlier is
-/// closed to a sandbox, so it read them all again for every command, for 16 to 38 seconds, and in
-/// the end did not even find `Write-Output`.
+/// the one for all other modules. By itself it looks the other way round. What it knows about
+/// modules from earlier is closed to a sandbox, so with many of them it read them all again for
+/// every command, for 16 to 42 seconds, and in the end did not even find `Write-Output`.
 #[cfg(windows)]
 pub fn powershell_modules(sysroot: &str) -> (String, String) {
     let programs = std::env::var("ProgramFiles").unwrap_or_else(|_| format!(r"{}\Program Files", sysroot.chars().take(2).collect::<String>()));
@@ -1527,7 +1526,7 @@ mod tests {
         assert_eq!(proxy_url("a b@c:d", 1), "http://warden:a%20b%40c%3Ad@127.0.0.1:1");
     }
 
-    /// Both folders have to be named: when one is missing, PowerShell adds the computer's list.
+    /// Both folders have to be named, in this order: PowerShell puts a missing second one in front.
     #[cfg(windows)]
     #[test]
     fn powershell_looks_in_its_own_folder_first() {
