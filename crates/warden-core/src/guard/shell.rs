@@ -1033,14 +1033,42 @@ fn split(cmd: &str, sh: Sh) -> Split {
     out
 }
 
+/// Without cmd's `@`, which only keeps a command from being shown. It stands where a command
+/// begins: `@rd x`, `@ rd x`, `do @del %f`, `if exist x @rd x`. (`npm i @types/node` keeps its own.)
+fn without_at(s: &mut Seg) {
+    let (mut at, mut alone) = (0, vec![]);
+    while let Some(w) = s.words.get_mut(at).filter(|w| !w.is_empty()) {
+        let name = w.trim_start_matches('@').len();
+        if name == 0 {
+            alone.push(at);
+            at += 1;
+            continue;
+        }
+        w.drain(..w.len() - name);
+        let program = program(w);
+        let Some(skip) = introduces(&program, &s.words[at..], Sh::Cmd) else { break };
+        at += skip.max(1);
+    }
+    // (`@(rd x)`: the command stands in the bracket.)
+    if alone.last().is_some_and(|last| *last + 1 == s.words.len()) {
+        alone.pop();
+    }
+    let stays = |n: &mut usize| {
+        *n += 1;
+        alone.binary_search(&(*n - 1)).is_err()
+    };
+    let (mut words, mut marks) = (0, 0);
+    s.words.retain(|_| stays(&mut words));
+    s.marks.retain(|_| stays(&mut marks));
+}
+
 /// [`split`], and what cmd takes without a blank as words of their own: `rd/s/q x`, `cd..`,
 /// `del /f/q"x"`. (PowerShell has `cd..` and `cd\` as commands of their own.)
 fn read_line(cmd: &str, sh: Sh) -> Split {
     let mut out = split(cmd, sh);
     for s in out.segs.iter_mut().filter(|s| sh != Sh::Bash && !s.words.is_empty()) {
-        // `@rd /s /q x`: without showing the command.
-        if sh == Sh::Cmd && s.words[0].len() > 1 && s.words[0].starts_with('@') {
-            s.words[0].remove(0);
+        if sh == Sh::Cmd {
+            without_at(s);
         }
         // `if exist x rd/s/q x`, `cmd/c rd/s/q x`, `do type.\x`: the command inside, too.
         let condition = if sh == Sh::Cmd && s.words[0].eq_ignore_ascii_case("if") { cmd_condition(&s.words) } else { 0 };
@@ -1367,7 +1395,7 @@ pub(crate) fn command_words(cmd: &str, sh: Sh) -> Vec<Words> {
 /// `if "%a%"=="b"`, `if %a% == b`, `if errorlevel 1`.
 fn cmd_condition(w: &[String]) -> usize {
     // (Up to the next `if`, which has a condition of its own.)
-    let own = w.iter().skip(1).position(|a| a.eq_ignore_ascii_case("if")).map_or(w.len(), |k| k + 1);
+    let own = w.iter().skip(1).position(|a| a.trim_start_matches('@').eq_ignore_ascii_case("if")).map_or(w.len(), |k| k + 1);
     let known = w[..own].iter().enumerate().find_map(|(k, a)| match a.to_ascii_lowercase().as_str() {
         "exist" | "errorlevel" | "defined" | "cmdextversion" | "equ" | "neq" | "lss" | "leq" | "gtr" | "geq" => Some(k + 2),
         a if a.ends_with("==") => Some(k + 2),
