@@ -47,7 +47,6 @@ written down days before (the first of the three problems above), and it was bui
 
 ## The audit on December 23
 
-<!-- POLISH-ROUND: check against what was really merged; add how many of the 101 findings were fixed -->
 When version 0.2.1 was out, nine AI reviewers with different jobs looked at the finished program while it ran. Two judged the design, one the
 words, one the use by keyboard and screen reader. One attacked it, one broke things on purpose, one counted right and wrong questions, one
 played a newcomer and one a hackathon judge. They wrote down 101 findings; some were found by more than one. A few hurt:
@@ -65,9 +64,9 @@ way of working: the parts had been reviewed one by one, but the whole had hardly
 replace real users or a human security expert.
 
 **What became of them.** A checker that had written none of the repairs tried every finding again on the new version. What it still found
-open was repaired after that. {{AUDIT_FIXED}} of the 101 are fixed. One is fixed in part: this project has no licence yet.
+open was repaired after that. 100 of the 101 are fixed. One is fixed in part: this project has no licence yet.
 
-Then {{REVIEWERS}} new reviewers attacked the repaired version, each one part of it: the rules, the service, the record, the pages, the
+Then eight new reviewers attacked the repaired version, each one part of it: the rules, the service, the record, the pages, the
 spending limit, Linux and macOS, the way a newcomer goes, and these texts. Sceptics tried to prove their findings wrong. What was left was
 repaired before the release. Three examples:
 
@@ -81,7 +80,6 @@ repaired before the release. Three examples:
 answers held: 160 strangers on AgentWarden's port learned nothing. But one repair had opened a new gap (after it, `cat .*(v|x)` in a
 Mac's shell read a `.env` without a question), and another had made one thing worse than in 0.2.1 (`uv run` with a web address was no
 longer asked about). Both are closed, each with a test. [More about that night](SECURITY-REVIEW.md#december-24-the-repairs-attacked-again).
-<!-- /POLISH-ROUND -->
 
 ## The working notes
 

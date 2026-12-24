@@ -66,7 +66,6 @@ The dates are those of the commits. Each link goes to a page that also lists the
 - The [video](https://youtu.be/Eo_7oKUtc90), made by [one command](DEMO_SCRIPT.md#make-the-whole-video-in-one-command). (Dec 22)
 - Version 0.2.1: Undo appears as soon as a delete has finished. (Dec 22 and 23)
 
-<!-- POLISH-ROUND: check against what was really merged -->
 **The last round (Dec 23 and 24)**
 
 An audit of the finished product, and checks of what was repaired after it ([how it was done](HOW-IT-WAS-BUILT.md#the-audit-on-december-23)), led to
@@ -93,12 +92,11 @@ these changes:
 - **STOP ALL AGENTS** also offers a lockdown when AI tools are protected.
 - **Claude Code in a sandbox** gets through a first task on all three systems. Its own start, `npm`, `git` and `make` no longer look like
   an attack to the alert watcher.
-- **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer. <!-- TRY-LINK -->
+- **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer.
 - **Real programs:** Guard mode was tried with the real Codex, GitHub Copilot and Gemini CLI, with a script in the place of their AI.
 - **Tests:** one command for all end-to-end tests, which run on Ubuntu and on both kinds of Mac, and an upgrade test.
 
 What changed in each version: [CHANGELOG.md](../CHANGELOG.md).
-<!-- /POLISH-ROUND -->
 
 ## Built before the event (December 11 to 13)
 
