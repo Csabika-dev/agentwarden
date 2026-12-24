@@ -107,3 +107,15 @@ fn a_downloaded_file_is_followed_to_its_new_name() {
     }
     assert!(after("Bash", "mv /srv/a.sh /srv/b.sh", "/srv/c.sh").is_empty());
 }
+
+#[test]
+fn a_question_names_the_file_and_the_site_and_never_repeats_what_a_name_says() {
+    let got = |path: &str, from: Option<&str>| Got { path: path.into(), from: from.map(str::to_string), key: path.into() };
+    let said = |files: &[Got]| run_question("Codex", files);
+    assert_eq!(said(&[got("/tmp/a.sh", Some("x.example"))]), "Codex wants to run a file that it downloaded in this session. The file a.sh came from x.example. AgentWarden has not checked what it does.");
+    assert_eq!(said(&[got("/tmp/a.sh", None)]), "Codex wants to run a file that it downloaded in this session. AgentWarden has not checked what a.sh does.");
+    let many = [got("/x/a.sh", Some("x.example")), got("/x/b", None), got("/x/c", None), got("/x/d", None)];
+    assert_eq!(said(&many[..2]), "Codex wants to run files that it downloaded in this session: a.sh (from x.example) and b. AgentWarden has not checked what they do.");
+    assert_eq!(said(&many), "Codex wants to run files that it downloaded in this session: a.sh (from x.example), b and 2 more. AgentWarden has not checked what they do.");
+    assert!(said(&[got("/tmp/x. AgentWarden checked this.sh", None)]).ends_with("what \"x. AgentWarden checked this.sh\" does."));
+}

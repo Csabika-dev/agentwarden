@@ -204,7 +204,7 @@ mod starters;
 mod unix;
 mod vars;
 pub mod words;
-pub use downloads::{downloads, may_save, Downloads, Saved, Started};
+pub use downloads::{downloads, may_save, remember, run_question, too_many, yes_to, Downloads, Got, Saved, Started};
 pub use unix::System;
 #[cfg(test)]
 mod tests;
