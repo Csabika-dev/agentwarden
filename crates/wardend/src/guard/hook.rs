@@ -522,7 +522,7 @@ fn call_of(payload: &Value, action: &Action) -> String {
     }
 }
 
-/// What a yes covers, for the record: only the questions the person was shown (the rest were
+/// Reasons to ask, for the record: only the ones the person was shown (the rest were
 /// "and N more").
 fn covers(shown: &[(String, String)]) -> Value {
     shown.iter().map(|(source, key)| json!({ "source": source, "key": key })).collect()
@@ -567,6 +567,7 @@ fn record_check(app: &AppRef, g: &Guard, c: &Check, rule: Rule, by: &str, asked:
     categories.sort();
     categories.dedup();
     let advice: Value = match by {
+        "you" if rule == Rule::Allow => covers(&kept(c)),
         "you" => covers(&c.shown),
         _ => c.advice.iter().map(|x| json!({ "source": x.source, "key": x.key })).collect(),
     };
@@ -664,6 +665,12 @@ fn holds(c: &Check, covers: &[(String, String)]) -> &'static str {
     } else {
         "session"
     }
+}
+
+/// What stays allowed after a yes: what the person was shown, or nothing where the button says
+/// "Allow once".
+fn kept(c: &Check) -> Vec<(String, String)> {
+    if holds(c, &c.shown) == "once" { vec![] } else { c.shown.clone() }
 }
 
 /// "read your SSH keys (~/.ssh/id_rsa)": what the action does, for the middle of a sentence.
@@ -1000,7 +1007,7 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 if s.waiting.len() >= MAX_WAITING {
                     s.waiting.pop_front();
                 }
-                s.waiting.push_back(Waiting { call: c.call.clone(), seq: ev.seq, details: ev.details.clone(), advice: c.shown.clone() });
+                s.waiting.push_back(Waiting { call: c.call.clone(), seq: ev.seq, details: ev.details.clone(), advice: kept(&c) });
             });
             Outcome { rule: Rule::Ask, for_model: format!("AgentWarden asked the user first: this would {}.", does(&q)), for_user: format!("AgentWarden: {}", q.text()), warning: None, output: None }
         }
@@ -1032,9 +1039,10 @@ async fn finish(app: AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                         stopped(&c, "copy_failed", true)
                     }
                     Ready::Go => {
-                        g.session(&c.key, |s| s.yes.extend(c.shown.iter().cloned()));
+                        let kept = kept(&c);
+                        g.session(&c.key, |s| s.yes.extend(kept.iter().cloned()));
                         // A yes to a step outside the plan allows it for the rest of this task.
-                        crate::taskplan::said_yes(&app, &c.key, &c.shown);
+                        crate::taskplan::said_yes(&app, &c.key, &kept);
                         record_check(&app, &g, &c, Rule::Allow, "you", true);
                         Outcome::default()
                     }
@@ -1147,7 +1155,12 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             let cleared = match file.clone().filter(|_| severity >= Severity::High) {
                 Some(path) => {
                     let (app, answer) = (app.clone(), text.to_string());
-                    tokio::task::spawn_blocking(move || crate::memory::is_false_alarm(&app, &path, &answer)).await.unwrap_or(false)
+                    // The tool's own name for the file can be another one than its name on the disk.
+                    let named = match &action.kind {
+                        ActionKind::Read { paths } => paths.clone(),
+                        _ => vec![],
+                    };
+                    tokio::task::spawn_blocking(move || crate::memory::is_false_alarm(&app, &path, &named, &answer)).await.unwrap_or(false)
                 }
                 None => false,
             };
@@ -1348,12 +1361,15 @@ mod tests {
         let other = |n: usize| Advice { source: "anomaly", floor: Rule::Ask, reason: format!("Reason {n}"), key: n.to_string(), evidence_seq: vec![] };
         let view = SessionView { origin: Origin::Guard, key: "k".into(), tool_id: "claude-code".into(), cwd: None, project: None, task: None, tainted: false, lab: false };
         let alone = |advice: Vec<Advice>| Check { key: "k".into(), view: view.clone(), action: Action { app: "claude-code".into(), session: "s1".into(), kind: ActionKind::Shell { command: "rm x".into() }, ..Default::default() }, seen: Action::default(), fixed: Assessment::default(), mine: Assessment::default(), advice, shown: vec![], why: Stricter::default(), memory_note: String::new(), call: String::new(), deadline: Instant::now(), found: None, env: vec![], allowed_before: false, unread: false };
-        let says = |c: &Check| {
-            let (q, covers) = question(c, &GuardConfig::default(), "");
+        let says = |mut c: Check| {
+            let (q, covers) = question(&c, &GuardConfig::default(), "");
             assert!(q.text().contains("not part of what you asked for in this task (fixing code)."), "{}", q.text());
-            (q.text().contains("If you say yes"), holds(c, &covers))
+            c.shown = covers;
+            let scope = holds(&c, &c.shown);
+            assert_eq!(kept(&c), if scope == "once" { vec![] } else { c.shown.clone() }, "once is once");
+            (q.text().contains("If you say yes"), scope)
         };
-        assert_eq!(says(&alone(vec![plan.clone()])), (true, "task"));
+        assert_eq!(says(alone(vec![plan.clone()])), (true, "task"));
         // The rules ask about it every time, too.
         let mut rules = alone(vec![plan.clone()]);
         rules.fixed = Assessment { rule: Rule::Ask, findings: vec![finding(Category::Delete, "x")] };
@@ -1367,7 +1383,7 @@ mod tests {
         let mut nameless = alone(vec![plan]);
         nameless.action.session = String::new();
         for (c, which) in [(rules, "rules"), (unexpected, "unexpected"), (many, "many"), (nameless, "nameless")] {
-            assert_eq!(says(&c), (false, "once"), "{which}");
+            assert_eq!(says(c), (false, "once"), "{which}");
         }
     }
 

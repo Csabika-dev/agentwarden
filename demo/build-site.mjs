@@ -79,7 +79,7 @@ put('app/engine.wasm.gz', zlib.gzipSync(bytes, { level: 9 }));
 put('app/index.html', app);
 for (const [name, text] of Object.entries(ui)) put(`app/ui/${name}.js`, text);
 for (const f of ['computer.js', 'pretend.js', 'recorded.json']) fs.copyFileSync(path.join(site, f), path.join(out, 'app', f));
-for (const f of ['index.html', 'site.css', 'site.js', 'stories.js']) if (fs.existsSync(path.join(site, f))) fs.copyFileSync(path.join(site, f), path.join(out, f));
+for (const f of ['index.html', 'site.css', 'site.js', 'stories.js', 'card.jpg']) if (fs.existsSync(path.join(site, f))) fs.copyFileSync(path.join(site, f), path.join(out, f));
 // The page around the dashboard uses the dashboard's own colours, type and corners.
 put('tokens.css', `/* From the dashboard (crates/wardend/static/index.html), by demo/build-site.mjs. */\n${block(html, ':root {')}\n${block(html, '@media (prefers-color-scheme: light) {')}\n`);
 // GitHub Pages: publish the files as they are.

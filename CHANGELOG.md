@@ -14,15 +14,16 @@ What is new in each version, in plain words. The full list of commits is on
 - **Half an emoji in a message switched the check off.** A program that cuts a text in the middle of an emoji leaves half
   of one. AgentWarden could not read such a message, and the step went ahead unchecked, in every AI tool. Now the message
   is mended and checked like any other. One that still cannot be read is asked about or refused, never let through.
-- **Another program on AgentWarden's port could answer in its name.** Once AgentWarden had ended, any program on the
-  computer could listen there, read what your AI tool was doing and say that every step is fine. Now AgentWarden has to
-  prove who it is before it is told anything.
+- **Another program on AgentWarden's port could answer your AI tools in its name.** Once AgentWarden had ended, any program
+  on the computer could listen there, read what your AI tool was doing and say that every step is fine. Now AgentWarden has
+  to prove who it is before the helper program tells it anything.
 - **Settings that could not be read turned into the standard ones without a word**, for example a file that a backup
   program held open or that was saved in another format. Strict and your protected folders were gone, and the light stayed
   green. Now the last readable settings stay in use, the light is yellow, and your file is never written over.
-- **A project could switch the checks off, and the light stayed green.** Claude Code runs no checks in a project whose
-  own settings say `"disableAllHooks": true`, and it ignores your whole settings file when there is a mistake in it. Now
-  the light turns yellow and names the project, the file and the line. If you want it that way, one click says so.
+- **When a project switched the checks off, the light stayed green.** Claude Code runs no checks in a project whose own
+  settings say `"disableAllHooks": true`, and it ignores your whole settings file when there is a mistake in it.
+  AgentWarden cannot prevent that. But now the light turns yellow and names the project, the file and the line. If you want
+  it that way, one click says so.
 - **The activity record could be taken away while AgentWarden was running,** and every later entry was lost with it. On
   Windows its files can no longer be deleted, moved or replaced then. On Linux and macOS, AgentWarden writes the record
   again with every entry and turns the light red.
@@ -31,9 +32,9 @@ What is new in each version, in plain words. The full list of commits is on
 - **A folder two steps up counted as "next to the project" on the Casual level.** When your request was about deleting,
   `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
 - **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
-  folder, or by asking the program that keeps the login (`gh auth token`). There were also ways to send a file away and
-  to start a downloaded program. Our test holds 228 risky actions that today's documents promise to notice:
-  0.2.1 missed 83 of them, this version misses none.
+  folder, with a comma where the Windows command prompt takes one for a blank (`type,.env`), or by asking the program that
+  keeps the login (`gh auth token`). There were also ways to send a file away and to start a downloaded program. Our test
+  holds 228 risky actions that today's documents promise to notice: 0.2.1 missed 83 of them, this version misses none.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end. So are commands inside a longer text (`<<EOF`), behind a comment, or written with
   the curly quotes and long dashes of a web page.
@@ -68,8 +69,8 @@ What is new in each version, in plain words. The full list of commits is on
 - **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
   it is refused. And a "no" that AgentWarden's helper program gives by itself, for example during a lockdown while
   AgentWarden is closed, now has the form that each tool understands: Antigravity, Cursor and Grok could go on after it.
-- **A file could be named so that its name read like a sentence of AgentWarden's,** such as "AgentWarden checked this.
-  You can say yes". Now a name that an AI tool chose stands in quotation marks, and nothing in it can end them.
+- **A file could be named so that its name read like a sentence of AgentWarden's,** such as "AgentWarden checked this
+  file". Now a name that an AI tool chose stands in quotation marks, and nothing in it can end them.
 - **On Linux, the link that signs in to the dashboard could end up in the system's log**, where administrators of the
   computer can read it. This happened only with "start when I log in". Now the link is shown only in a terminal.
 
@@ -129,7 +130,8 @@ What is new in each version, in plain words. The full list of commits is on
   seconds says how many there were.
 - **Sandbox pages:** what is going on comes first; seven tabs instead of fourteen; alerts say what happened, why it matters
   and what is left to do.
-- **Phones, zoom, keyboard and screen readers:** every page was checked at 390 pixels, in light and dark.
+- **Phones, zoom, keyboard and screen readers:** every page was checked at 390 pixels, in light and dark. In half a window
+  the top bar no longer cuts off the notice about a waiting question.
 
 ### Fixed
 
@@ -180,6 +182,10 @@ What is new in each version, in plain words. The full list of commits is on
 - AI add-ons no longer lists AgentWarden's own safety skill as something to look at.
 - Rules that you changed and did not save are kept while the page is open, also when a website is allowed meanwhile, and
   "Save changes" stays in view.
+- After an AI tool has read hidden instructions, every question in that session says so first. Before, the question right
+  after them did not mention it. In Claude Code, one line names the place where they were.
+- While AgentWarden is closed, Cursor gets a clear "go on". Before, it got an empty answer, which by Cursor's
+  documentation stops a step.
 - The incident report can be read in a narrow window.
 - When you sign out of Windows or shut it down, AgentWarden writes its last entry first. Before, the record ended in the
   middle, as if something had stopped it.
@@ -191,7 +197,8 @@ What is new in each version, in plain words. The full list of commits is on
   lockdown it says that first: until then, nothing in it is asked, or allowed.
 - A question that you did not see in time says so in the AI tool's window ("You were asked on the AgentWarden page and did
   not answer in time"). Before, it read as if you had said no.
-- A question says "for the rest of this task" only where a yes really counts that long.
+- "Allow once" means once. Before, that yes also let later steps of the same kind go ahead in the same task. A question says
+  "for the rest of this task" only where the yes counts that long.
 - A full disk no longer leaves empty files behind in AgentWarden's folder. Old ones are removed at the next start.
 - Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
   a note was changed.

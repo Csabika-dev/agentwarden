@@ -195,7 +195,7 @@ pub struct Waiting {
     /// The audit record of the question, and its details.
     pub seq: u64,
     pub details: Value,
-    /// The advisers' (source, key) on the question.
+    /// The (source, key) a yes keeps: none when it counts once.
     pub advice: Vec<(String, String)>,
 }
 

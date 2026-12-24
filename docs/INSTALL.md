@@ -14,8 +14,8 @@ No Rust, no compiler and no administrator rights needed.
 1. Download `AgentWarden-<version>-windows-x64.zip` from the
    **[latest release](https://github.com/Csabika-dev/agentwarden/releases/latest)**.
 2. Unpack the whole zip (right-click > **Extract All**). Setup does not work from inside the zip.
-3. Double-click **`Setup.cmd`** in the folder `AgentWarden-<version>` inside the unpacked folder. It installs for your
-   Windows user, adds an icon next to the clock (maybe behind the small arrow **^**) and opens the dashboard.
+3. Double-click **`Setup.cmd`** in the folder `AgentWarden-<version>` inside the unpacked folder. If you see two files named
+   **Setup**, take the one with the gear wheels. A window with text shows what it does. It installs for your Windows user, adds an icon next to the clock (maybe behind the small arrow **^**) and opens the dashboard.
    The first install also turns on **Start with Windows**; you can turn it off in the menu of the icon. <!-- POLISH-ROUND -->
 4. Go on with the [first steps](#first-steps).
 
@@ -60,7 +60,7 @@ No Rust, no compiler and no administrator rights needed. Which download fits you
 5. Go on with the [first steps](#first-steps).
 
 **Linux** needs glibc 2.34 and OpenSSL 3: Ubuntu 22.04, Debian 12, Fedora 36 or newer. If something is missing, setup names the
-command that installs it and changes nothing. Ubuntu 23.10 and later let no program make a sandbox until an administrator allows it
+command that installs it and changes nothing. Ubuntu 23.10 and later do not let AgentWarden make a sandbox until an administrator allows it
 once; setup shows the command.
 
 **What macOS may say.** The programs are not signed by a developer that Apple knows. A file fetched with `curl`, as above, starts

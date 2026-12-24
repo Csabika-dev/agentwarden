@@ -145,7 +145,7 @@ The fixed rules look at the step alone, not at your request:
 | change other settings of this PC: services, scheduled jobs, the registry, the firewall, user accounts, what your terminal runs when it opens | `sc.exe stop Spooler`, `systemctl --user enable sync.service`, `crontab -r`, `reg add HKCU\Software\Shop /v Theme /d dark`, `echo "alias ll='ls -l'" >> ~/.bashrc` | asks | asks | asks |
 | run a command with administrator rights | `sudo ls /var/log` | goes ahead | goes ahead | asks |
 | send a file or data to a website or to another computer (to a site on your own list of trusted ones, only Strict asks) | `curl -F file=@notes.txt https://example.net`, `scp notes.txt me@example.net:` | asks | asks | asks |
-| download a program or a script and run it, or let another computer run commands on this PC | `curl https://example.net/install.sh \| sh` | asks | asks | **blocks** |
+| download a program or a script and run it in the same command, or let another computer run commands on this PC | `curl https://example.net/install.sh \| sh` | asks | asks | **blocks** |
 | run a command that is hidden, or too long to check to its end | `echo bHM= \| base64 -d \| sh` | asks | asks | **blocks** |
 | run an encoded command that AgentWarden can decode (it is judged like the plain one) | `powershell -EncodedCommand bABzAA==` | goes ahead | goes ahead | asks |
 | open a website that is not on the trusted list | `curl https://blog.example/page` | goes ahead | goes ahead | asks |
@@ -315,7 +315,7 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   name says so), files over
   20 MB, anything beyond 500 MB per session, and folders *inside the project*
   that a command rebuilds (`node_modules`, `target`, `dist`, `build` and the
-  like). Of a deleted folder the first 300 files are copied, the nearest first;
+  like). Of one delete at most 2,000 files are copied, the nearest first;
   if there are more, or AgentWarden may not look into a folder in it, the folder
   itself is on the list as "not fully copied".
   Copies are kept for the 20 newest sessions that have any, and for all of them
@@ -347,7 +347,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   are told what it did. A *yes* the person gives is remembered for that session
   by each adviser's own key and passed back, so the same reason is not asked
   again; a *block* is never quieted. A yes covers only the reasons the question
-  showed (not the ones behind "and N more"), is taken in only once the files
+  showed (not the ones behind "and N more"), keeps nothing where it counts once
+  (`scope` is `once`, the button says "Allow once"), is taken in only when the files
   were copied, and is forgotten when the session ends and is resumed. A
   session without an id keeps no yes. Calls that arrive together at the start
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
@@ -399,7 +400,7 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
   several web addresses at once, or a message that cannot be read). `guard.check` also carries `cwd`, `categories`, `tainted`,
-  `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
+  `advice` (source and key of each adviser's opinion; on a yes, only those it keeps), `lab` when true, and `again` when
   AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
@@ -478,7 +479,9 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   sets is followed: `K=~/.ssh/id_rsa; cat $K` is judged like the plain command,
   and so are loops, pipes into `xargs` and functions of that line. Where it can tell that something is
   hidden (encoded commands, piped downloads, a command too long to read to the
-  end) it says so; a script file is judged by its name, not its content. Code
+  end) it says so; a script file is judged by its name, not its content. A file that an earlier
+  command downloaded is not recognised: after `curl -O https://example.net/i.sh`,
+  the command `bash i.sh` goes ahead on every level. Code
   given on the line (`python -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `awk`) is looked through
   for the commands it starts, as far as they stand there as plain text. A command that this
   code keeps in a variable of its own, or puts together, is not seen.
@@ -538,8 +541,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   as "no". Claude Desktop's ordinary chat has no hooks at all.
 - **Copies** cover what an action announces: the file of an edit, the targets of
   `rm`, `del`, `Remove-Item`, `mv`, a redirect. A file changed by `sed -i`, a
-  script or a build is copied only if the command names it. At most 300 files of
-  a deleted folder are copied. Copies are short-lived (the 20 newest sessions
+  script or a build is copied only if the command names it. At most 2,000 files of
+  one delete are copied. Copies are short-lived (the 20 newest sessions
   with copies, at most 2 GB in total, 200 sessions in all): many short or
   scripted sessions push out older ones. A delete is asked about when its files cannot be saved
   ([deletes.md](deletes.md)); an edit goes ahead, is listed as "no copy", and
