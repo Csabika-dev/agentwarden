@@ -32,6 +32,16 @@ on your computer, with a dashboard in your browser that only this computer can o
   CI's Ubuntu 24.04 and macOS machines, and have not been tried on anybody's own computer. Guard mode, MCP
   servers, the tray icon and automatic updates are Windows only. See [what CI proves](#what-ci-proves-and-what-not).
 
+## This is a real problem: it happened to me
+
+On December 24, 2026, during this hackathon, an AI agent that was testing AgentWarden on my PC ran a command with one wrong quote. It was
+meant to delete a small test folder. Windows read it as "delete the whole drive". **3,375 files of my school's news show were gone, at least
+95 GB**, about 300 to 400 hours of work.
+
+I had not switched AgentWarden on for myself. The sandbox is made to keep an agent away from such files. Guard mode alone would not have
+helped, because the command was inside a script. The accident also showed that AgentWarden misread this command. Version 0.3.0 will read it
+correctly, and always block a command that deletes a whole drive. **[The whole story](docs/WHY.md)**
+
 ## Two levels of protection
 
 | | Sandbox | Guard mode |
