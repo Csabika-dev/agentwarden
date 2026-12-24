@@ -193,6 +193,8 @@ fn kind(harness: Harness, tool: &str, args: &Value) -> Result<ActionKind, &'stat
         (Harness::Shared, "dynamic_workflows_manage") if !text(args, &["run"]).is_empty() => {
             Ok(ActionKind::Shell { command: format!("node -e '{}'", text(args, &["run"]).replace('\'', r"'\''")) })
         }
+        // (`kind_of` asks with none when it cannot read them.)
+        (Harness::Shared, "dynamic_workflows_manage") if args.is_null() => Err(UNREADABLE),
         // Sends input to a shell that is already running.
         (Harness::Shared, "write_powershell" | "write_bash") => Ok(typed(&["input", "command"])),
         (Harness::Shared, "read_resource") => Ok(ActionKind::Mcp { server: text(args, &["server"]).into(), tool: tool.into(), arguments: compact(args) }),
@@ -451,7 +453,8 @@ mod tests {
             assert_eq!((D.refuses(PRE, &p), D.refuses("postToolUse", &p)), (Some(UNREADABLE), None));
         }
         // A known tool whose arguments make no sense: a refusal in the harness's format, never {}.
-        for p in [shared("edit", json!("not json")), shared("view", json!({})), shared("apply_patch", json!("no files here")), shared("web_fetch", json!({ "uri": "x" }))] {
+        let workflow = shared("dynamic_workflows_manage", json!(r#"{"operation":"author","run":"async () => {}","n":1e999}"#));
+        for p in [shared("edit", json!("not json")), shared("view", json!({})), shared("apply_patch", json!("no files here")), shared("web_fetch", json!({ "uri": "x" })), workflow] {
             assert_eq!(json(&D.reply(PRE, &p, &allow())), json!({ "permissionDecision": "deny", "permissionDecisionReason": UNREADABLE }), "{p}");
             assert_eq!(D.refuses(PRE, &p), Some(UNREADABLE), "{p}");
         }
@@ -463,6 +466,7 @@ mod tests {
         assert_eq!(json(&D.reply(PRE, &many, &allow()))["hookSpecificOutput"]["permissionDecisionReason"], ONE_ADDRESS);
         assert_eq!(D.refuses(PRE, &many), Some(ONE_ADDRESS));
         assert_eq!(D.refuses(PRE, &shared("powershell", json!({ "command": "git status" }))), None);
+        assert_eq!(D.refuses(PRE, &shared("dynamic_workflows_manage", json!(r#"{"operation":"list"}"#))), None);
     }
 
     #[test]

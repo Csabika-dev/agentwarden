@@ -31,7 +31,9 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   and exit codes.
 - The contents of HTTPS traffic are not looked at, by design: only site, port, bytes and time.
 - An agent that rewrites 30 or more of your files within ten seconds with a tool that renames them, such as `sed -i`, is paused:
-  ransomware looks the same. Resume it if you asked for that.
+  ransomware looks the same. Resume it if you asked for that. An agent that writes over many files under their own names is not
+  noticed, because `git checkout` does the same. Neither is one that deletes the single objects in a `.git` folder behind a made-up
+  pack, because `git gc` deletes them behind a real one. What it changed can be [undone](features/changes.md).
 - An agent can read the system's own folders, such as `C:\Windows`, `/usr` or `/etc`, because programs need them. Your own folders stay closed.
 - A folder you take back is closed for new file opens. A file the agent already has open stays usable until it is closed; stop the
   agent for a hard end.
@@ -52,7 +54,10 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   AppContainer has not been evaluated.
 - Node.js inside an AppContainer cannot create pipes for the programs it starts (it hangs on "access denied"). The built-in agent uses files
   instead. Other agents built on Node.js may hit this.
-- Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead.
+- Git Bash cannot start inside an AppContainer; Claude Code in the sandbox uses its PowerShell tool instead. PowerShell finds Windows' own
+  modules there and those in `Program Files\WindowsPowerShell\Modules`, not those that other programs keep elsewhere.
+- **On Windows Server, Claude Code and the built-in agent cannot run commands in a sandbox**: no program in a sandbox may open Windows'
+  `NUL` device there, and both need it for every command. The commands fail, so nothing runs unchecked. Guard mode is not affected.
 - Developed and tried on Windows 11 Home only, not on Windows 10.
 
 ### Linux and macOS
@@ -89,7 +94,7 @@ most for your safety:
 - Keys and passwords in an unusual form stay in the record as they were typed.
 - The record is never shortened, and most entries have no limit: every line that a program in a sandbox prints, every file it changes,
   every connection that the rules allow and every tool call it reports is one. A program that does this without a pause makes the record
-  grow by several megabytes a second. Only refused connections and requests to the AI that cost nothing are summed up
+  grow by several megabytes a second. Only refused connections, names that lead nowhere and requests to the AI that cost nothing are summed up
   ([gateway.md](features/gateway.md)).
 
 ## The AI parts

@@ -167,17 +167,29 @@ fn one_record_changed() {
     let v2 = check(&w.input(&a));
     assert_ne!(v2.key, v.key);
     assert_eq!(v2.from_seq, Some(25));
+    // The person may know about the first one: the second one is named too.
+    assert_eq!(v2.sentence, format!("Record #25 was changed after {}. Something is wrong in 1 more place too, at #35.", w.at(20)));
     assert!(v2.notes.iter().any(|n| n.contains("breaks in 2 places")), "{:?}", v2.notes);
     // Seen without any fingerprint too: the chain is broken.
     let v = check(&Input { unreadable: Some("access was refused"), ..w.input(&[]) });
-    assert_eq!(v.sentence, "Record #25 was changed after it was written.");
+    assert!(v.sentence.starts_with("Record #25 was changed after it was written. Something is wrong in 1 more place too"), "{}", v.sentence);
     assert!(v.notes.iter().any(|n| n.contains("access was refused")), "{:?}", v.notes);
     // A line that is no record any more.
     let mut lines: Vec<String> = std::fs::read_to_string(&w.path).unwrap().lines().map(str::to_string).collect();
     lines[14] = "gone".into();
     std::fs::write(&w.path, lines.join("\n") + "\n").unwrap();
     let v = check(&w.input(&a));
-    assert_eq!(v.sentence, format!("Record #15 can no longer be read: it was damaged or changed after {}.", w.at(10)));
+    assert_eq!(v.sentence, format!("Record #15 can no longer be read: it was damaged or changed after {}. Something is wrong in 2 more places too, the last one at #35.", w.at(10)));
+}
+
+#[test]
+fn a_small_file_that_another_program_had_open_is_not_called_damaged() {
+    for (held, said) in [(false, "was missing or damaged"), (true, "another program had the small file open that remembers where the record ends")] {
+        let d = serde_json::json!({ "key": "nohead:30:x", "log_seq": 30, "log_head_hash": "x", "held": held });
+        let own = Own::read("2026-12-20T10:00:00Z", "audit.head_mismatch", &d).unwrap();
+        let sentence = own.sentence(&|_| "then".into());
+        assert!(own.kind() == "no_head" && sentence.contains(said) && sentence.contains("it cannot say whether the newest entries were all there"), "{sentence}");
+    }
 }
 
 #[test]

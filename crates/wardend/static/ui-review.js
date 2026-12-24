@@ -180,7 +180,7 @@ const page = {
   mount(el) {
     el.append(h('div', { class: 'aw-rv page' },
       h('div', {}, h('h1', { id: 'aw-rv-h', class: 'same-name' }, 'Local AI'),
-        h('p', { class: 'aw-rv-lead' }, 'An AI model on your own PC helps AgentWarden judge what your AI tools do. It can never allow anything. It blocks an action without asking you only if you choose that below.')),
+        h('p', { class: 'aw-rv-lead' }, 'An AI model on your own PC helps AgentWarden judge what your AI tools do. It can never allow anything. It blocks an action without asking you only if you choose that below, or on the Strict level, where a step outside your request is refused.')),
       AW.localai && AW.localai.card ? h('div', { class: 'aw-rv-one' }) : null,
       block('Step 2: Get a second opinion before you are asked', 'eye', 'second'),
       block('What it did lately', 'activity', 'lately', 'aw-rv-lately'),

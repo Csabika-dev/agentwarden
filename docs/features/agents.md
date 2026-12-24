@@ -13,7 +13,7 @@ and AI-gateway protection, but without per-tool checks.
   holds your API key and meters spending. Claude Code never sees your key: it gets a
   per-sandbox token that works only with the gateway.
 - **Checks every tool call.** Before Claude Code runs a command, changes a file or fetches a web
-  page, AgentWarden decides whether the call can go ahead, must wait for your approval, or is
+  page, AgentWarden decides whether the call can go ahead, must wait for your answer, or is
   blocked. The decision uses the sandbox's tool settings:
   - Presets:
 
@@ -29,7 +29,7 @@ and AI-gateway protection, but without per-tool checks.
   - Rules for commands by their first word, for example "`npm` commands: allow" or
     "`git` commands: block".
 
-  When you answer an approval with "Always", a rule is added. A block rule on a command applies
+  When you answer a question with "Always", a rule is added. A block rule on a command applies
   to every part of a chained command (`a; b`, `a && b`, `a | b`). An allow rule applies only to
   one simple command.
 - **Shows what the agent is doing in plain words.** The agent's output is turned into readable
@@ -48,10 +48,10 @@ and AI-gateway protection, but without per-tool checks.
    - **When to ask you:** pick a preset, or keep "Automatic", which follows the sandbox profile:
      strict gives careful, developer gives developer, anything else gives balanced.
    - **Task:** what Claude Code should do.
-3. Start the sandbox. When Claude Code wants to do something the settings say to ask about, an
-   approval appears. "Allow once" and "Block" apply to this call only. "Always allow" and
+3. Start the sandbox. When Claude Code wants to do something the settings say to ask about, a
+   question appears. "Allow once" and "Block" apply to this call only. "Always allow" and
    "Always block" add a rule.
-   - For a command, the approval shows the whole command that will run, not a shortened
+   - For a command, the question shows the whole command that will run, not a shortened
      version. A long command scrolls inside its box; read all of it before you answer.
 4. Open the sandbox's **Agent** tab to see every tool call, its decision and its result. Change
    the preset or the rules there and choose **Save rules**. Save keeps rules that were added in the
@@ -201,9 +201,9 @@ replaces them. See `docs/API.md` for the rest of the API.
   It removes them when the sandbox is deleted.
 - **Tool decisions.** The `PreToolUse` payload is untrusted. It is size-limited and validated,
   secrets are redacted, and it is recorded as `tool.request` with the decision and the reason.
-  - An "ask" decision goes to AgentWarden's approvals: it shows in the dashboard and in
+  - An "ask" decision becomes a question for you: it shows in the dashboard and in
     `/api/approvals`, and waits up to 9 minutes. Claude Code's hook timeout is 10 minutes.
-  - For a command, the approval shows the complete command, exactly as it will run. A command
+  - For a command, the question shows the complete command, exactly as it will run. A command
     that cannot be shown that way is blocked instead of asked about, and Claude Code is told why:
     - longer than 4,000 characters (`decided_by: too_long`);
     - something in it looks like a secret key or password (`decided_by: hidden_text`). Hiding it
@@ -211,8 +211,8 @@ replaces them. See `docs/API.md` for the rest of the API.
     - it contains invisible characters, or characters that change the order in which text is
       shown (control characters, zero-width characters, right-to-left overrides and similar;
       `decided_by: hidden_text`). Line breaks and tabs are fine.
-  - For other tools, the approval shows the tool's input. Invisible characters are written out
-    as `\u{...}`. Secrets in it are hidden, and the approval says so.
+  - For other tools, the question shows the tool's input. Invisible characters are written out
+    as `\u{...}`. Secrets in it are hidden, and the question says so.
   - If a tool request is larger than about 900 KB, `warden-bridge` shortens its long strings
     to fit. A rule decided on shortened text might not match what would run, so a shortened
     command is always blocked (`decided_by: too_large`). Other tools are decided by their name,
@@ -283,14 +283,14 @@ replaces them. See `docs/API.md` for the rest of the API.
 - **A link that you made yourself** in place of a granted folder or the project folder also
   stops the sandbox from starting. Grant the real folder instead (AgentWarden resolves links
   when you add a folder).
-- **Approvals show commands of up to 4,000 characters.** Longer commands that need your approval
+- **Questions show commands of up to 4,000 characters.** Longer commands that need your answer
   are blocked. So are commands that contain something that looks like a secret, or invisible
   characters: AgentWarden cannot show them to you in full. A command that legitimately needs a
   key must read it from a file or an environment variable. Look-alike letters (for example a
   Cyrillic "а" in place of a Latin "a") are not detected; they show on screen, but may be hard
   to tell apart.
-- **Approvals for other tools may not show everything.** For a file write or a web request, very
-  long input is cut short (the approval says how much is not shown), and secrets are hidden.
+- **Questions about other tools may not show everything.** For a file write or a web request, very
+  long input is cut short (the question says how much is not shown), and secrets are hidden.
   These tools are decided by their name, and what they do is still limited by the sandbox.
 - **Command-line agents get no per-tool checks.** Codex, Gemini CLI, aider and scripts have no
   hook interface that AgentWarden uses yet. For them, AgentWarden enforces the network, the
@@ -309,7 +309,7 @@ replaces them. See `docs/API.md` for the rest of the API.
   `%APPDATA%\npm` are handled per command-line agent, as before.
 - **Claude Code's own cost estimate** in the summary line is Claude Code's guess. The gateway
   meters the real cost.
-- **Where waiting tool approvals are counted.** They show in the question bar, in the header's count
+- **Where waiting questions are counted.** They show in the question bar, in the header's count
   ("1 question for you") and on the Agent tab. The Network tab counts only connection
   requests.
 
@@ -317,7 +317,7 @@ replaces them. See `docs/API.md` for the rest of the API.
 
 - Unit tests:
   - `cargo test -p wardend agents` covers presets, decisions, shell parsing, policy validation,
-    argv quoting and settings. It also covers the whole command in approvals, blocking
+    argv quoting and settings. It also covers the whole command in questions, blocking
     shortened or too-long commands, the Node.js copy holding only Node.js, drive letters staying
     with their sandbox, and command lines with an unclosed quote.
   - `cargo test -p wardend sandbox` checks that a start is refused when the workspace, the
@@ -337,7 +337,7 @@ replaces them. See `docs/API.md` for the rest of the API.
   - `cargo test -p warden-core hz_agents` covers the event sentences.
 - End to end, against a test daemon and the mock provider (`tests/mock-anthropic.mjs`, no API key
   needed). See the header of `tests/e2e-agents.mjs`:
-  - `claude --answer allow`: Claude Code runs in the sandbox. The approval is answered through
+  - `claude --answer allow`: Claude Code runs in the sandbox. The question is answered through
     the API, PowerShell runs `echo hello`, and the output is readable. The project drive is
     created and removed. With `--no-project` the same without a project folder.
   - `claude --answer deny`: the command does not run, and Claude is told so.

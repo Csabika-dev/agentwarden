@@ -19,6 +19,8 @@ rust, tokio, axum, hyper, windows-appcontainer, win32, linux-namespaces, seccomp
 
 ## Project story (paste into the main description box)
 
+**Try it in your browser, nothing to install:** https://csabika-dev.github.io/agentwarden/ (the real rules on a pretend computer) <!-- TRY-LINK -->
+
 ### Timeline (please read first)
 **My hackathon entry is the work listed under "Built during the event" below.** AgentWarden itself is my starting point: I built it the weekend before the hackathon, December 11 to 13, 2026, over about two to three days. I told the organisers this before the event. I vibe coded it with AI coding agents (Claude Code), which the rules allow.
 
@@ -36,7 +38,7 @@ The largest new part is **Guard mode**: it checks the AI tools you already use. 
 - **Questions that matter.** Before code goes to a new address, before a file changes that runs by itself later, and before a step your task does not need.
 - **Lockdown.** One click pauses every sandbox and lets protected tools only read.
 - **Attack lab.** Pretend attacks go through Guard mode's real check. Four stories play an agent that obeys a trap; that agent is a script, not a real AI.
-- **Linux and macOS**: Guard mode and the sandbox, without administrator rights, tested on GitHub's machines.
+- **Linux and macOS**: Guard mode and the sandbox, tested on GitHub's machines. Only the sandbox on Ubuntu 23.10 and later needs an administrator, once.
 - **Downloads for Windows, Linux and macOS**, no compiler needed. On Windows with one-click setup and a tray icon.
 
 Also new: a local AI as a second opinion, hiding keys from Claude Code, decoy keys, a check of AI add-ons, trust scores, an incident report and more.
@@ -45,14 +47,15 @@ Every feature with its limits: https://github.com/Csabika-dev/agentwarden/blob/m
 Every change since the starting point: https://github.com/Csabika-dev/agentwarden/compare/pre-event...main
 
 <!-- POLISH-ROUND: check against what was really merged -->
-**The last round.** On December 23 nine AI reviewers tried the finished program, among them a judge, a newcomer and a security tester. They wrote down 101 findings. {{AUDIT_FIXED}} of them are fixed, and new reviewers then attacked the result once more. The changes that matter most:
-- `K=~/.ssh/id_rsa; cat $K` no longer reads a private key without a question. Before, even the strictest level missed it. My test holds 228 risky actions that today's documents promise to notice: version 0.2.1 missed 83 of them, this one misses none.
-- Ordinary work causes less than a third of the questions it did before: 27 for 370 ordinary actions, instead of 95.
+**The last round.** On December 23 nine AI reviewers tried the finished program. One played a judge, one a newcomer, one an attacker. They wrote down 101 findings. {{AUDIT_FIXED}} of them are fixed, and new reviewers then attacked the result once more. The changes that matter most:
+- Putting the name of a private key into a variable first no longer gets past the check. Before, even the strictest level missed that.
+- Fewer questions about ordinary work: on the mildest level (Casual) 27 for 370 actions, instead of 95.
+- More risky steps noticed: of 230 that the documents promise to notice on that level, version 0.2.1 missed 85. This one misses none. The rules were repaired with this list, so new tricks can still slip through.
 - AgentWarden knows thousands of well-known packages. It always asks about a name that only looks like one, such as `reqeusts`.
 - Only the person's own words can widen what a task may do. An AI tool also writes notes and prompts to itself, and those no longer count.
 - AgentWarden starts with Windows, and Claude Code says so when it is off.
 - Guard mode was tried with three more real programs: Codex, GitHub Copilot and Gemini CLI. A script stood in for their AI.
-- There are downloads for Linux and macOS, and a web page where you can try the real rules.
+- There is a web page where you can try the real rules.
 <!-- /POLISH-ROUND -->
 
 ### The starting point (built December 11 to 13, before the event)
@@ -61,10 +64,10 @@ AgentWarden ran an agent in a real Windows sandbox, without network and without 
 ### Where AI is used
 Fixed rules decide, not an AI. A model fills in a fixed form that has no word for "allow", so it can only add caution. One exception: Claude, which explains a sandbox's alerts, may lower a low or medium alert by one level. Such alerts never pause an agent.
 
-The most useful AI part is the **second opinion**: a model on your own PC compares each risky step with what you asked for. My first wording warned about nearly everything, so a warning meant nothing. I measured it, rewrote the question, and measured again with 60 new actions in the real program (gemma4:12b): no warning on any of the 24 questions about steps I had asked for, and a warning or a refusal on 26 of 29 attacks. The three it missed were the right command with a wrong target. Claude's part was never tried with a real API key, only with stand-ins.
+The most useful AI part is the **second opinion**: a model on your own PC compares each risky step with what you asked for. My first wording warned about nearly everything, so a warning meant nothing. I measured it, rewrote the question, and measured again with 60 new actions in the real program (gemma4:12b): no warning on any of the 24 questions about steps I had asked for, and a warning on 26 of 30 attacks. Three got a question without a warning: the right command with a wrong target. One got no question at all, because the fixed rules did not know it then. Now they do. Claude's part was never tried with a real API key, only with stand-ins.
 
 ### Measured
-AgentWarden's own Guard mode check, version {{VERSION}}, Developer level: of {{CHECK_TOTAL}} pretend attacks, {{CHECK_ASKED}} are asked about, {{CHECK_REFUSED}} refused and {{CHECK_WARNED}} warned about; one has its key hidden from the AI, and one is not tried because decoy keys are off. All {{QUIET_ACTIONS}} everyday actions pass without a question. Each check adds about {{HOOK_MS}} ms on my PC. A new install starts with the milder Casual level. These are my own test messages, not an independent benchmark.
+AgentWarden's own Guard mode check, version {{VERSION}}, Developer level (the middle one of three): of {{CHECK_TOTAL}} pretend attacks, {{CHECK_ASKED}} are asked about, {{CHECK_REFUSED}} refused and {{CHECK_WARNED}} warned about; one has its key hidden from the AI, and one is not tried because decoy keys are off. All {{QUIET_ACTIONS}} everyday actions pass without a question. Each check adds about {{HOOK_MS}} ms on my PC. A new install starts with the milder Casual level. These are my own test messages, not an independent benchmark.
 
 ### The demo
 The video starts with the event work: Guard mode checks the real Claude Code. The second part shows the sandbox from before the event. The AI's choices are scripted in both parts, so that every take is the same. What AgentWarden does is real.
@@ -90,7 +93,7 @@ Vibe coding does not mean unchecked: more than 1,000 tests run on each of Window
 - **Before the event:** Windows itself refuses the agent's attempts, and an agent that was taken over cannot talk down a high or critical alert.
 
 ### What I learned
-A check that the AI tool asks for itself is cooperation, not a wall. That is why AgentWarden has two levels and says which one you are using. And tests that pass on one system say little about the next: the first runs on Linux and macOS showed how many of my tests quietly assumed Windows.
+A check that the AI tool asks for itself is cooperation, not a wall. That is why AgentWarden has two kinds of protection and says which one you are using. And tests that pass on one system say little about the next: the first runs on Linux and macOS showed how many of my tests quietly assumed Windows.
 
 ### What's next
 Guard mode with the real programs of all seven AI tools, <!-- REAL-TOOLS --> code-signed programs, and automatic updates (built, but still waiting for a key).

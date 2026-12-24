@@ -480,6 +480,8 @@ pub fn with_comparison(app: &AppRef, mut r: VerifyReport) -> Told {
             (state, if known { format!("{} It was marked as known here.", v.sentence) } else { v.sentence })
         }
         _ if now && behind => (Called::NotComplete, format!("New entries do not reach the disk{}. Those that are not written yet are lost when AgentWarden stops.", h.last_error.map(|e| format!(" ({e})")).unwrap_or_default())),
+        _ if r.head_unwritable().is_some() => (Called::NeedsALook, format!(
+            "{all} and none is missing, but AgentWarden cannot write the small file that remembers where the record ends ({}).", r.head_unwritable().unwrap_or_default())),
         _ if now => (Called::Changed, match (r.first_bad_seq, &r.reason) {
             (Some(n), _) => format!("Something is wrong from entry #{n} on: entries were changed, removed, added or moved."),
             (None, why) => format!("It is not as AgentWarden left it{}.", why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()),

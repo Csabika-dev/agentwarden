@@ -41,7 +41,7 @@ part reads those fingerprints back and compares.
   | unchanged | It fits together, and the comparison found nothing. Or it began with this start of AgentWarden |
   | not compared yet | It fits together, and the comparison of this start is not finished |
   | not confirmed | It fits together, but there was nothing to compare it with: entries that were changed or removed while AgentWarden was stopped would not be noticed |
-  | needs a look | "It cannot tell" and "Somebody takes the file away", below |
+  | needs a look | "It cannot tell" and "Somebody takes the file away", below. Or AgentWarden cannot write the small file that remembers where the record ends: no entry is missing then, and the light is yellow until it can |
   | changed or damaged | The chain or the comparison does not fit |
   | not complete | Entries are missing, or new ones do not reach the disk |
 
@@ -79,8 +79,9 @@ part reads those fingerprints back and compares.
     with its data looks like, and also what somebody can make it look like.
   - Fingerprints written under another folder's name fit only a part of the record: the folder is a copy of
     one that went on being used, or the record was changed.
-  - The small file that remembers where the record ends is missing or damaged, and AgentWarden did not end in
-    order the last time. Then nothing shows whether the newest entries are all there.
+  - The small file that remembers where the record ends is missing or damaged, or another program has it open
+    for longer than eight seconds, and AgentWarden did not end in order the last time. Then nothing shows
+    whether the newest entries are all there.
   - Not every fingerprint could be read, because the system's log holds more than 200,000 lines in
     AgentWarden's name or took longer than 45 seconds. Nothing is called intact then.
 - **Try it**: "Show me" copies the newest entries into memory, changes one digit and shows that it is

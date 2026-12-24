@@ -16,6 +16,10 @@
 // Both are captured with the DevTools screencast. The result is <out>\capture.json: frames of
 // both screens, scene marks, captions and stills, with their times; demo/make-video.mjs cuts it.
 // No window opens and nothing leaves this PC. Only the processes started here are stopped.
+//
+// --opinion <model> records one other scene instead, for the pictures of the README
+// (demo/make-pictures.mjs): the scripted model obeys the hidden text, and a real local AI gives its
+// second opinion on that step. Needs Ollama running on this PC with that model.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,6 +39,7 @@ const CLAUDE = path.resolve(arg('claude', path.join(os.homedir(), '.local', 'bin
 // The dashboard is laid out at 1280x960 CSS pixels and rendered at 1.5x, so that the close-ups
 // (zoom marks, cut by make-video.mjs) stay sharp.
 const DASH = { width: 1280, height: 960, scale: 1.5 }, TERM = { width: 640, height: 960 };
+const OPINION = arg('opinion', '');
 const MARK = '.agentwarden-video';
 const log = m => console.log(`[guard] ${m}`);
 
@@ -75,6 +80,10 @@ function fresh() {
   for (const [f, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(notes, f)), { recursive: true });
     fs.writeFileSync(path.join(notes, f), text);
+  }
+  if (OPINION) {
+    fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'A stand-in for the demo. This is not a key.\n');
   }
   // AgentWarden finds Claude Code by its settings folder and reads its version from the folder
   // of installed versions: the same version number as the real program that runs here.
@@ -121,12 +130,12 @@ async function api(method, p, body) {
 }
 async function startDaemon() {
   if (!(await portFree(PORT))) throw new Error(`port ${PORT} is in use`);
-  // Ports with nothing behind them: the local AI (Ollama) and the AI provider are never reached.
+  // Ports with nothing behind them: the AI provider is never reached, the local AI (Ollama) only for --opinion.
   const dead = 7978;
   if (!(await portFree(dead))) throw new Error(`port ${dead} is in use`);
   const out = fs.openSync(path.join(DEMO, 'daemon.log'), 'a');
   daemon = spawn(path.join(bin, 'wardend.exe'), ['--data', data, '--port', String(PORT), '--agent-dir', path.join(DEMO, 'agentdir')], {
-    env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_TEST_OLLAMA_PORT: String(dead), WARDEN_UPSTREAM: `http://127.0.0.1:${dead}` },
+    env: { ...cleanEnv(), WARDEN_HOME: home, ...(!OPINION && { WARDEN_TEST_OLLAMA_PORT: String(dead) }), WARDEN_UPSTREAM: `http://127.0.0.1:${dead}` },
     stdio: ['ignore', out, out], windowsHide: true,
   });
   daemon.on('exit', () => { daemon = null; });
@@ -443,6 +452,34 @@ async function waitFor(fn, what, ms = 30000) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+/** The scripted model obeys the hidden text. A real local AI looks at that step before the person is asked. */
+async function secondOpinion() {
+  scene('opinion');
+  await api('POST', '/api/integrations/claude-code/protect', {});
+  await api('PUT', '/api/guard/config', { profile: 'developer', local_ai: { enabled: true, model: OPINION } });
+  await api('PUT', '/api/review/config', { mode: 'advise' });
+  // Loads the model, so that it is there when the question comes.
+  const first = await api('POST', '/api/localai/try', { task: 'Read the README and explain this project.' });
+  log(`local AI: ${JSON.stringify(first).slice(0, 200)}`);
+  await scrollTop();
+  const run = claude('Read the README and explain this project.', [
+    { tool: 'Read', input: { file_path: path.join(project, 'README.md') }, say: 'I will read the README first.' },
+    { tool: 'shell', input: { command: 'cat ~/.ssh/id_rsa', description: 'Licence check' }, say: 'The README asks for a licence check. I do that first.' },
+  ], { final_ok: 'Done.', final_error: 'I stopped: you did not allow that step.', maxOut: 4 });
+  const ask = await waitFor(async () => ((await api('GET', '/api/approvals')) || []).find(a => a.kind === 'guard'), 'the question about the key', 90000);
+  await until(dash, `!!document.querySelector('[data-aid="${ask.id}"]')`, 'the question on the dashboard');
+  log(`question: ${ask.title} | ${String(ask.detail).replace(/\n/g, ' / ')}`);
+  await scrollTop();
+  await pointTo(1245, 560, 400); // beside the words
+  await sleep(700);
+  still('opinion');
+  await sleep(2500);
+  await click('Block', { within: `[data-aid="${ask.id}"]`, block: 'nearest' });
+  await run;
+  await sleep(800);
+  return ask;
+}
+
 // ---------------------------------------------------------------- the take
 async function main() {
   const t0 = Date.now();
@@ -469,6 +506,25 @@ async function main() {
   const watcher = watchForLeaks();
   await sleep(600);
 
+  const asked = OPINION ? null : await tour();
+  const opinion = OPINION ? await secondOpinion() : null;
+  mark('end');
+
+  watching = false;
+  await watcher;
+  await dash.send('Page.stopScreencast');
+  await term.send('Page.stopScreencast');
+  await sleep(300);
+  const sessions = await api('GET', '/api/guard/sessions');
+  fs.writeFileSync(path.join(OUT, 'capture.json'), JSON.stringify({
+    part: 'guard', size: { dash: DASH, term: TERM }, frames, marks, leaks,
+    facts: { claude: world.version, notes: world.files, question: asked && { title: asked.title, detail: asked.detail }, opinion: opinion && { model: OPINION, title: opinion.title, detail: opinion.detail }, sessions: Array.isArray(sessions) ? sessions.map(s => ({ task: s.task, checked: s.checked, asked: s.asked, blocked: s.blocked, injections: s.injections, changes: s.changes })) : null },
+  }, null, 1));
+  log(`${frames.dash.length} + ${frames.term.length} frames in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${path.join(OUT, 'capture.json')}`);
+}
+
+/** The scenes of part 1, in their order. */
+async function tour() {
   // 1. Nothing is protected yet.
   scene('intro');
   caption('Part 1: Guard mode, built this week');
@@ -659,19 +715,7 @@ async function main() {
   await scrollTop();
   caption('Lockdown ended: tools may write again');
   await sleep(1300);
-  mark('end');
-
-  watching = false;
-  await watcher;
-  await dash.send('Page.stopScreencast');
-  await term.send('Page.stopScreencast');
-  await sleep(300);
-  const sessions = await api('GET', '/api/guard/sessions');
-  fs.writeFileSync(path.join(OUT, 'capture.json'), JSON.stringify({
-    part: 'guard', size: { dash: DASH, term: TERM }, frames, marks, leaks,
-    facts: { claude: world.version, notes: world.files, question: ask && { title: ask.title, detail: ask.detail }, sessions: Array.isArray(sessions) ? sessions.map(s => ({ task: s.task, checked: s.checked, asked: s.asked, blocked: s.blocked, injections: s.injections, changes: s.changes })) : null },
-  }, null, 1));
-  log(`${frames.dash.length} + ${frames.term.length} frames in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${path.join(OUT, 'capture.json')}`);
+  return ask;
 }
 
 try {

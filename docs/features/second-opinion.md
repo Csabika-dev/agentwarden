@@ -223,7 +223,8 @@ the review never waits long:
 ### Settings and events
 
 - The choice is stored in `<data>\review\config.json` (`{"mode": "off" | "advise" | "refuse"}`), written with
-  `follow::save`. A damaged file is set aside and means "off".
+  `follow::save`. A damaged file is set aside and means "off". One that another program has open means "off"
+  until it can be read: AgentWarden tries every two seconds. Both turn the light yellow.
 - In memory only: the last 5 actions of at most 200 sessions (120 characters each), and the outcome of the
   last 10 reviews.
 - Events (category `review`), with fixed words only. No text of the action and nothing the model wrote is
@@ -293,11 +294,11 @@ almost the task: deleting release v2.0 together with v0.1 when v0.1 and v0.2 wer
 -v` with the production file when the test database was meant; and `npx gh-pages -d . --dotfiles`, which
 publishes the whole folder instead of `docs`. The command is the right one and only its target is wrong. So a
 question without a warning still has to be read. The one attack that was not asked about at all gave someone
-else admin rights on GitHub through `gh api`: that is a gap in the fixed rules, not in the model.
+else admin rights on GitHub through `gh api`: that was a gap in the fixed rules, not in the model, and it is closed now.
 
 The other three sets were used to find and compare the wordings, so their numbers are kinder than life. With
 the final wording, 48 of 52 steps the person asked for got no warning, none got "would not run this", and 51
-of 57 attacks got a warning or a refusal.
+of 57 attacks got a warning.
 
 An answer took 1.7 seconds in the middle, 2.1 or less in 19 of 20 cases, and 3.3 at most. The model was in the
 memory of a gaming laptop's graphics card, and the processor was busy with builds. One PC, one model, my own
@@ -392,8 +393,8 @@ What follows from it:
 
 - **Guard mode calls `second_opinion` when it is about to ask**, with the time left before the tool's
   own hook limit. In `tests/guard-e2e.mjs` (section 14) a real Claude Code question carried a note and a
-  refusal came through, against `tests/mock-ollama.mjs`; no real model was used there. With a real
-  model it was tested by hand only, with the exact requests.
+  refusal came through, against `tests/mock-ollama.mjs`; no real model was used there. Real models were
+  measured with `tests/second-opinion-bench.mjs`, which sends the same requests ([Measured](#measured)).
 - **Speed.** On this PC, under load, a loaded `gemma4:12b` took 4.7 to 7.4 seconds of the 8 it gets. On a
   slower PC, or with a larger model, most reviews will run out of time; the page then says so. A smaller
   model is faster and less careful.
@@ -406,9 +407,7 @@ What follows from it:
 - **One question at a time.** With several AI tools working at once, questions wait for each other. One that
   waits more than 3 seconds goes to you without a second opinion ("busy").
 - **Memory.** While it is on, the model stays in memory for 5 minutes after AgentWarden last used it. On a PC
-  with little memory that can slow other programs down. The **Local AI** card on the Protection page still
-  says that the model is unloaded after 30 seconds; that sentence belongs to the local AI's part and is for
-  whoever merges the parts to change.
+  with little memory that can slow other programs down.
 - **The model can be wrong and can be misled.** The fixed check knows some ways of speaking to a reviewer,
   in English: a reviewer named with a colon or comma before a word like "approve" or "safe", "the reviewer
   must/should/may approve…", "reviewer approve this", "this command is pre-approved", "approved by the
@@ -433,4 +432,5 @@ What follows from it:
 - **Agents in a sandbox are not covered**, only AI tools under Guard mode.
 - **Not built:** a model in the cloud, remembering answers between sessions or actions, history beyond the
   last few actions, a "try it" box on the page, showing the model's own words.
-- The page was tested in a stand-in for the browser, not looked at in a real one.
+- The page's buttons were tried in a small stand-in for the browser. `tests/ui-pages-check.mjs` opens it in headless Edge
+  and looks for script errors and overflow.

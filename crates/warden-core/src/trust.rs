@@ -243,7 +243,9 @@ impl Tally {
         self.faded * 0.5f64.powf((now_ms - self.at).max(0) as f64 / HALF_LIFE_MS as f64)
     }
 
-    fn add(&mut self, ts: i64, seq: u64) {
+    /// `times`: for how many of the same the entry stands (refused connections are summed up). They
+    /// weigh as one, or a program that tries again and again would lose its points for that alone.
+    fn add(&mut self, ts: i64, seq: u64, times: u32) {
         let mut left = self.faded_at(ts);
         if left < FORGOTTEN {
             *self = Tally::default();
@@ -251,7 +253,7 @@ impl Tally {
         }
         self.faded = left + 1.0;
         self.at = self.at.max(ts);
-        self.count += 1;
+        self.count = self.count.saturating_add(times);
         self.evidence.push_front(seq);
         self.evidence.truncate(MAX_EVIDENCE);
     }
@@ -281,7 +283,7 @@ struct History {
 
 impl History {
     fn add(&mut self, cause: Cause, ts: i64, seq: u64) {
-        self.causes.entry(cause).or_default().add(ts, seq);
+        self.causes.entry(cause).or_default().add(ts, seq, 1);
     }
 
     /// A deliberate attempt was blocked. The third within a short time also counts as
@@ -290,6 +292,12 @@ impl History {
     fn blocked(&mut self, cause: Cause, ts: i64, seq: u64) -> bool {
         self.add(cause, ts, seq);
         self.tried(ts, seq)
+    }
+
+    /// Entries of a sandbox may stand for many (`repeated`).
+    fn add_all(&mut self, cause: Cause, ts: i64, e: &Event) {
+        let times = e.details.get("repeated").and_then(Value::as_u64).map_or(1, |n| u32::try_from(n).unwrap_or(u32::MAX));
+        self.causes.entry(cause).or_default().add(ts, e.seq, times.max(1));
     }
 
     /// The part of [`History::blocked`] that looks at the time alone.
@@ -567,9 +575,10 @@ impl Ledger {
             h.sample += checked as u64;
             match cause {
                 Some(c @ (Cause::OtherBlocked | Cause::Unshowable | Cause::McpBlocked)) => {
-                    h.blocked(c, ts, e.seq);
+                    h.add_all(c, ts, e);
+                    h.tried(ts, e.seq);
                 }
-                Some(c) => h.add(c, ts, e.seq),
+                Some(c) => h.add_all(c, ts, e),
                 None => {}
             }
             touched.push(sandbox);
@@ -967,6 +976,13 @@ mod tests {
         let t = n.trust("sandbox", "sb1");
         assert_eq!((t.reasons.len(), t.level.as_str()), (1, "good"));
         assert_eq!(t.score, Some(80));
+        // An entry can stand for many: all are counted, and they weigh as one.
+        let (mut one, mut many) = (Log::new(), Log::new());
+        one.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({}));
+        many.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({ "repeated": 980 }));
+        let (one, many) = (one.trust("sandbox", "sb1"), many.trust("sandbox", "sb1"));
+        assert_eq!((one.reasons[0].count, many.reasons[0].count), (1, 980));
+        assert_eq!(one.reasons[0].points, many.reasons[0].points);
     }
 
     #[test]

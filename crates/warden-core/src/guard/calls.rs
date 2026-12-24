@@ -59,6 +59,13 @@ impl Call {
         }
         Sh::guess("", &self.command)
     }
+
+    /// Every shell that may get the text. The same functions ask `sh` on Linux and macOS, and what is
+    /// a blank to cmd (`dir a; rm b`) ends a command there.
+    pub(crate) fn shells(&self) -> impl Iterator<Item = Sh> {
+        let first = self.shell();
+        [first].into_iter().chain((first == Sh::Cmd && self.command.contains(';')).then_some(Sh::Bash))
+    }
 }
 
 /// Calls of one text at most.

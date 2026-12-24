@@ -356,6 +356,9 @@ struct Chain {
 
 static STATES: Mutex<Vec<(PathBuf, Arc<Chain>)>> = Mutex::new(Vec::new());
 
+/// The projects the person marked as not trusted.
+const MARKS: &str = "projects.json";
+
 /// This daemon's state if it was loaded. No disk access: safe on the hook's path.
 fn loaded(app: &AppRef) -> Option<Arc<Chain>> {
     STATES.lock().unwrap().iter().find(|(d, _)| *d == app.data).map(|(_, c)| c.clone())
@@ -378,11 +381,17 @@ fn chain(app: &AppRef) -> Arc<Chain> {
         }
         value.unwrap_or_default()
     }
+    let marks = dir.join(MARKS);
+    let were_there = marks.is_file();
+    let untrusted: Option<Vec<Marked>> = crate::follow::load_or_say(app, &marks, "marks", marks_read);
+    if were_there && untrusted.is_none() {
+        lost.push(MARKS);
+    }
     let c = Arc::new(Chain {
         results: Mutex::new(load(app, &dir, "last_scan.json", &mut lost)),
         baseline: Mutex::new(load(app, &dir, "baseline.json", &mut lost)),
         ignores: Mutex::new(load(app, &dir, "ignores.json", &mut lost)),
-        untrusted: RwLock::new(load(app, &dir, "projects.json", &mut lost)),
+        untrusted: RwLock::new(untrusted.unwrap_or_default()),
         sessions: RwLock::default(),
         cache: Mutex::default(),
         busy: Mutex::default(),
@@ -393,6 +402,15 @@ fn chain(app: &AppRef) -> Arc<Chain> {
     });
     states.push((app.data.clone(), c.clone()));
     c
+}
+
+/// Another program had the list open at the start, and now it could be read. (Nobody could mark a
+/// project meanwhile: see `put_project`.)
+fn marks_read(app: &AppRef, list: Option<Vec<Marked>>) -> bool {
+    let chain = chain(app);
+    *chain.untrusted.write().unwrap() = list.unwrap_or_default();
+    chain.lost.lock().unwrap().retain(|n| *n != MARKS);
+    true
 }
 
 impl Chain {
@@ -1395,7 +1413,9 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     let person = c.cred == Cred::User;
     let ignores = chain.ignores.lock().unwrap().clone();
     let untrusted = chain.untrusted.read().unwrap().clone();
-    let mut problems: Vec<String> = chain.lost.lock().unwrap().iter().map(|name| lost_words(name).to_string()).collect();
+    // (While a file is tried again, it is off the list of those that could not be read for a moment.)
+    let held = |name: &str| (|file: &Path| crate::follow::waits(file) || crate::follow::unread(file))(&chain.dir.join(name));
+    let mut problems: Vec<String> = chain.lost.lock().unwrap().iter().map(|name| lost_words(name, held(name)).to_string()).collect();
     if let Some((why, _)) = &*chain.save_error.lock().unwrap() {
         problems.push(format!("AgentWarden cannot write to its own folder ({}), so what it finds and what you decide here will be forgotten when it restarts. The reason: {}", shown(&chain.dir), rules::clean(why, 160)));
     }
@@ -1452,10 +1472,15 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     }))
 }
 
-/// What to tell the person when one of this part's files could not be read and was begun again.
-fn lost_words(name: &str) -> &'static str {
+/// What to tell the person when one of this part's files could not be read. `held`: another
+/// program has it open. It is whole then, and must not be called lost: whoever makes it again
+/// loses what is in it. Otherwise it was begun again.
+fn lost_words(name: &str, held: bool) -> &'static str {
     match name {
-        "projects.json" => "The list of projects you marked as not trusted could not be read and has been started again. Mark those projects again.",
+        MARKS if held => "The list of projects you marked as not trusted cannot be read, because another program has it open. Your marks are not lost: AgentWarden keeps trying, and does not ask more in those projects until then. Close a program that may have the file open, such as an editor or a backup.",
+        "ignores.json" if held => "The list of findings you chose to ignore could not be read, because another program had it open, so those findings show again. Restart AgentWarden to read it again.",
+        "baseline.json" if held => "What AgentWarden remembered from earlier checks could not be read, because another program had it open, so the next check cannot tell what is new or changed. Restart AgentWarden to read it again.",
+        MARKS => "The list of projects you marked as not trusted could not be read and has been started again. Mark those projects again.",
         "ignores.json" => "The list of findings you chose to ignore could not be read and has been started again, so those findings show again.",
         "baseline.json" => "What AgentWarden remembered from earlier checks could not be read and has been started again, so the next check cannot tell what is new or changed.",
         _ => "The results of the last check could not be read. Check again to see the present state.",
@@ -1578,6 +1603,12 @@ struct ProjectReq {
 async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(b): Json<ProjectReq>) -> R<Json<Value>> {
     user_only(&c)?;
     let chain = chain(&app);
+    // Saved now, a list another program has open would lose the marks that are in it.
+    let (again, file) = (app.clone(), chain.dir.join(MARKS));
+    blocking(move || crate::follow::read_again(&again)).await?;
+    if crate::follow::waits(&file) {
+        return Err(ChainErr(StatusCode::CONFLICT, "Another program has the list of projects you do not trust open (projects.json), so nothing was saved. Close a program that may have it open, such as an editor or a backup, and try again.".into()));
+    }
     let state = b.state.as_str();
     let (path, key) = match state {
         "untrusted" => {
@@ -1646,7 +1677,7 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
         }
         untrusted.clone()
     };
-    chain.save("projects.json", &list).map_err(|e| not_saved(&app, &chain, e))?;
+    chain.save(MARKS, &list).map_err(|e| not_saved(&app, &chain, e))?;
     Ok(Json(json!({ "path": path, "state": state })))
 }
 

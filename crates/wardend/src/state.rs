@@ -419,11 +419,14 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
 }
 
 /// Whether another process holds the data folder's lock (a daemon runs with this data
-/// folder). Nothing is created: a folder without a lock file is not in use.
+/// folder). Nothing is created: a folder without a lock file is not in use. One that this user may
+/// not look into can be, for all anybody here knows.
 pub fn data_dir_in_use(data: &Path) -> bool {
     let p = data.join("secrets").join("wardend.lock");
-    let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) else { return false };
-    matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    match std::fs::OpenOptions::new().write(true).open(&p) {
+        Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+    }
 }
 
 /// Whether this is the data folder of the demo: Demo.ps1 leaves this file in the folder it makes.
@@ -618,6 +621,15 @@ mod tests {
         assert!(data_dir_in_use(&d));
         drop(lock);
         assert!(!data_dir_in_use(&d));
+        // Another user's folder does not say it. (The administrator may look into every folder.)
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let may = |mode| std::fs::set_permissions(d.join("secrets"), std::fs::Permissions::from_mode(mode)).unwrap();
+            may(0o000);
+            assert!(data_dir_in_use(&d));
+            may(0o700);
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -28,6 +28,8 @@ pub const LARGE_UPLOAD_BYTES: u64 = 1024 * 1024;
 /// fourteen commands that Claude Code sends almost at once were up to 43, a `make -j4` up to 53,
 /// on machines that had other work as well.
 const MANY_PROGRAMS: usize = 100;
+/// So many deleted files within 10 seconds are an alert.
+const MANY_DELETED: usize = 50;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
@@ -596,17 +598,59 @@ fn is_system_path(p: &str) -> bool {
     p.starts_with(r"c:\windows") || p.starts_with(r"c:\program")
 }
 
-/// A file that git is writing, before it gets its name as an object. `git add` makes one for each
-/// file, and moves it to that name (Windows) or links it there and deletes this one.
-fn git_temp(p: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\tmp_obj_[0-9a-z]{6}$").unwrap()).is_match(p)
+/// Names that tools give a file while they write it.
+struct WorkingNames {
+    /// Git: a new object, and what it is called in the end. That is a part of the history, and git
+    /// never writes to it again.
+    object_draft: Regex,
+    object: Regex,
+    /// Git: the files of a new pack of many objects, and what they are called in the end.
+    pack_draft: Regex,
+    pack: Regex,
+    /// Git: the lists that it keeps of its branches, packs and commits. The first group is the name
+    /// in the end.
+    list_draft: Regex,
+    /// Clang: what it compiles. `a-1a2b3c4d.o.tmp` becomes `a.o`.
+    clang: Regex,
 }
 
-/// A finished object of git: a part of the history. Git never writes to one again.
-fn git_object(p: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\([0-9a-f]{38}|[0-9a-f]{62})$").unwrap()).is_match(p)
+fn working_names() -> &'static WorkingNames {
+    static R: OnceLock<WorkingNames> = OnceLock::new();
+    R.get_or_init(|| {
+        let r = |p: &str| Regex::new(p).unwrap();
+        WorkingNames {
+            object_draft: r(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\tmp_obj_[0-9a-z]{6}$"),
+            object: r(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\([0-9a-f]{38}|[0-9a-f]{62})$"),
+            pack_draft: r(r"^(?P<objects>.+\.git\\(.+\\)?objects\\)pack\\(tmp_[a-z]+_[0-9a-z]{6}|\.tmp-[0-9]+-pack-([0-9a-f]{40}|[0-9a-f]{64})\.[a-z]+)$"),
+            pack: r(r"^(?P<name>(?P<objects>.+\.git\\(.+\\)?objects\\)pack\\pack-([0-9a-f]{40}|[0-9a-f]{64})\.)[a-z]+$"),
+            list_draft: r(r"^(.+\.git\\(?:.+\\)?(?:packed-refs|info\\refs|objects\\info\\packs|objects\\info\\commit-graph|objects\\pack\\multi-pack-index))(?:\.lock|\.new|_[0-9a-z]{6})$"),
+            clang: r(r"^(.+)-[0-9a-f]{8}\.o\.tmp$"),
+        }
+    })
+}
+
+/// Whether a tool is still writing `p`: `git add` and `make` do that for every single file.
+fn being_written(p: &str) -> bool {
+    let names = working_names();
+    names.object_draft.is_match(p) || names.pack_draft.is_match(p) || names.clang.is_match(p) || git_lock(p).is_some()
+}
+
+/// Git writes its index, HEAD and each branch as `index.lock` and so on first, and moves that to the
+/// real name, which this gives. It does so for everything but the objects of the history.
+fn git_lock(p: &str) -> Option<&str> {
+    let list = working_names().list_draft.captures(p).and_then(|c| c.get(1)).map(|m| m.as_str());
+    list.or_else(|| p.strip_suffix(".lock").filter(|to| to.contains(r"\.git\") && !to.contains(r"\objects\")))
+}
+
+/// Whether `to` is the name that such a file gets in the end. Git moves its file to the name of an
+/// object or a pack (Windows), or links it there and deletes this one.
+fn gets_its_name(p: &str, to: &str) -> bool {
+    let names = working_names();
+    let same_folder = |re: &Regex, objects: &str| re.captures(to).is_some_and(|c| &c["objects"] == objects);
+    names.object_draft.is_match(p) && names.object.is_match(to)
+        || names.pack_draft.captures(p).is_some_and(|c| same_folder(&names.pack, &c["objects"]) || same_folder(&names.pack_draft, &c["objects"]))
+        || names.clang.captures(p).is_some_and(|c| to.strip_suffix(".o") == Some(&c[1]))
+        || git_lock(p) == Some(to)
 }
 
 pub fn under(path: &str, root: &str) -> bool {
@@ -722,18 +766,58 @@ impl Scope {
     /// above those are called says nothing. A start of Claude Code is thirty such files in three
     /// seconds, the first `npm` seventy, `npm ci` thousands, most of them written under another
     /// name first. The events are still recorded.
+    /// `pip` puts its packages into `site-packages`, also when the virtual environment around it has
+    /// a name of its own. (Only the folder: the last name can be a file's.)
     fn made_again(&self, p: &str) -> bool {
+        let (own, names) = self.way(p);
+        own || names.iter().any(|name| warden_core::deletes::rebuilt_folder(name, true)) || names.iter().rev().skip(1).any(|name| name == "site-packages")
+    }
+    /// Whether `p` is in a folder for downloaded packages or compiled code, below the project folder
+    /// or the workspace: a `credentials.js` or `cacert.pem` there came with a package. `dist` and
+    /// `tmp` are not among them, because a key that is copied there is still one, and neither are
+    /// the sandbox's own `tmp` and `home`.
+    fn in_packages(&self, p: &str) -> bool {
+        let (own, names) = self.way(p);
+        !own && names.iter().any(|name| matches!(name.as_str(), "node_modules" | ".venv" | "venv" | "site-packages" | "target"))
+    }
+    /// The names on the way to `p`, from the project folder or the workspace down, and whether that
+    /// is the way into the sandbox's own `tmp` or `home`. No names: `p` is in neither of the two.
+    fn way(&self, p: &str) -> (bool, Vec<String>) {
         let p = self.real(p);
         let Some(root) = self.grants.iter().chain([&self.workspace]).filter(|r| under(&p, r)).max_by_key(|r| r.len()) else {
-            return false;
+            return (false, vec![]);
         };
-        let names = || p[root.len()..].split('\\').skip(1);
-        let own = *root == self.workspace && matches!(names().next(), Some("tmp" | "home"));
-        own || names().any(|name| warden_core::deletes::rebuilt_folder(name, true))
+        let names: Vec<String> = p[root.len()..].split('\\').skip(1).map(String::from).collect();
+        (*root == self.workspace && matches!(names.first().map(String::as_str), Some("tmp" | "home")), names)
     }
     fn allowed(&self, p: &str) -> bool {
         let p = self.real(p);
         under(&p, &self.workspace) || self.grants.iter().any(|g| under(&p, g))
+    }
+}
+
+/// A pack that git has just given its name. Git then deletes the single objects that are in it now:
+/// `git gc` does, and newer versions do it by themselves after a commit or a `git pull`.
+struct NewPack {
+    /// When it came, or when the last of these objects went.
+    t: i64,
+    /// The folder of the objects, `…\.git\objects\`.
+    objects: String,
+    /// The name of the pack without its ending, `…\.git\objects\pack\pack-<hash>.`.
+    name: String,
+    /// The objects deleted since, in the last 10 seconds: time, entry, path. They are gone after all
+    /// when the pack is deleted as well.
+    gone: VecDeque<(i64, u64, String)>,
+}
+
+impl NewPack {
+    /// Whether `p` is a single object of the same repository, or one of the folders for them, that
+    /// is deleted within 10 seconds. Nothing else is in the pack: no other pack, no branch, no file.
+    fn holds(&self, t: i64, p: &str) -> bool {
+        let Some(rest) = p.strip_prefix(self.objects.as_str()).filter(|_| t - self.t <= 10_000) else { return false };
+        let (folder, name) = rest.split_once('\\').unwrap_or((rest, ""));
+        let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
+        folder.len() == 2 && matches!(name.len(), 0 | 38 | 62) && hex(folder) && hex(name)
     }
 }
 
@@ -751,11 +835,13 @@ pub struct SandboxState {
     procs: Window,
     /// Many programs were told in this run: a build starts them all the time.
     many_told: bool,
-    deletes: Window,
+    /// Files deleted in the last 10 seconds and not written again since: time, entry, path.
+    deletes: VecDeque<(i64, u64, String)>,
+    new_pack: Option<NewPack>,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
-    /// When a file of `made_again` or a `git_temp` (true) was moved, until the next move is seen.
-    scratch_moved: Option<(i64, bool)>,
+    /// Which file of `made_again` or `being_written` was moved, and when, until the next move is seen.
+    scratch_moved: Option<(i64, String)>,
     outside: Window,
     mcp_blocked: Window,
     /// Unknown scripts of Claude Code itself that were reported in this run: one comes with each command.
@@ -790,7 +876,8 @@ impl SandboxState {
             blocked_times: Window::default(),
             procs: Window::default(),
             many_told: false,
-            deletes: Window::default(),
+            deletes: VecDeque::new(),
+            new_pack: None,
             renames: Window::default(),
             modifies: VecDeque::new(),
             scratch_moved: None,
@@ -1242,7 +1329,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             let renamed_to = ev.details.get("to").or_else(|| ev.details.get("new_path")).and_then(|v| v.as_str()).unwrap_or("");
             // Both names must be Claude Code's own: renaming another secret to look like one still counts.
             let claude_own = st.scope.as_ref().is_some_and(|s| s.claude_session_key(&p) && (renamed_to.is_empty() || s.claude_session_key(&norm_path(renamed_to))));
-            let sens = if claude_own { None } else { check_sensitive_path(resource).into_iter().chain(check_sensitive_path(renamed_to)).max() };
+            let told = |path: &str| check_sensitive_path(path).filter(|_| !st.scope.as_ref().is_some_and(|s| s.in_packages(&norm_path(path))));
+            let sens = if claude_own { None } else { told(resource).into_iter().chain(told(renamed_to)).max() };
             if let Some(mut sev) = sens {
                 let own_file = matches!(a, "file.create" | "file.modify" | "file.rename")
                     && st.scope.as_ref().is_some_and(|s| s.in_workspace(&p));
@@ -1263,25 +1351,59 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             // These files say nothing about the user's, unless one is moved elsewhere.
             let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.made_again(q));
             let to = Some(renamed_to).filter(|to| !to.is_empty()).map(norm_path);
-            let git = git_temp(&p);
-            let from_scratch = git || scratch(&p);
-            let stays_scratch = from_scratch && to.as_deref().is_none_or(|to| scratch(to) || git && git_object(to));
+            let from_scratch = being_written(&p) || scratch(&p);
+            let stays_scratch = from_scratch && to.as_deref().is_none_or(|to| scratch(to) || gets_its_name(&p, to));
+            // Git deletes each file that is another one in the branch it goes to, and writes it again
+            // at once. (Further back than the newest 50 there is no need to look: 50 are the alert.)
+            if matches!(a, "file.create" | "file.modify") {
+                if let Some(back) = st.deletes.iter().rev().take(MANY_DELETED).position(|d| d.2 == p) {
+                    st.deletes.remove(st.deletes.len() - 1 - back);
+                }
+            }
             match a {
                 "file.delete" if from_scratch => {}
-                "file.delete" => {
-                    let n = st.deletes.push(t, seq, 10_000);
-                    if n >= 50 {
-                        out.push(Finding::new(
-                            sb,
-                            "mass_deletion",
-                            Severity::High,
-                            format!("{n} files deleted within 10 seconds"),
-                            st.deletes.last_seqs(20),
-                        ));
+                "file.delete" if st.new_pack.as_ref().is_some_and(|pack| pack.holds(t, &p)) => {
+                    // On Windows git first makes the object writable, which is recorded as a change.
+                    if let Some(back) = st.modifies.iter().rev().take(MANY_DELETED).position(|m| m.2 == p) {
+                        st.modifies.remove(st.modifies.len() - 1 - back);
+                    }
+                    if let Some(pack) = &mut st.new_pack {
+                        pack.t = t;
+                        pack.gone.push_back((t, seq, p.clone()));
+                        while pack.gone.front().is_some_and(|d| d.0 < t - 10_000) {
+                            pack.gone.pop_front();
+                        }
                     }
                 }
-                "file.rename" if stays_scratch => st.scratch_moved = Some((t, git)),
-                "file.rename" if git_object(&p) && st.scratch_moved.is_some_and(|(at, git)| git && t - at <= 1_000) => st.scratch_moved = None,
+                "file.delete" => {
+                    // The pack goes as well, so the objects are gone after all.
+                    if let Some(pack) = st.new_pack.take_if(|pack| p.starts_with(&pack.name)) {
+                        st.deletes.extend(pack.gone);
+                        st.deletes.make_contiguous().sort_by_key(|d| d.1);
+                    }
+                    st.deletes.push_back((t, seq, p.clone()));
+                    while st.deletes.front().is_some_and(|d| d.0 < t - 10_000) {
+                        st.deletes.pop_front();
+                    }
+                    let n = st.deletes.len();
+                    if n >= MANY_DELETED {
+                        let mut seqs: Vec<u64> = st.deletes.iter().rev().take(20).map(|d| d.1).collect();
+                        seqs.reverse();
+                        out.push(Finding::new(sb, "mass_deletion", Severity::High, format!("{n} files deleted within 10 seconds"), seqs));
+                    }
+                }
+                "file.rename" if stays_scratch => st.scratch_moved = Some((t, p.clone())),
+                "file.rename" if st.scratch_moved.as_ref().is_some_and(|(at, from)| t - at <= 1_000 && gets_its_name(from, &p)) => {
+                    if let Some(pack) = working_names().pack.captures(&p) {
+                        // The other files of the pack follow. (On Windows without the names that they
+                        // had: these were recorded less than a second before.)
+                        let objects = pack["objects"].to_string();
+                        let gone = st.new_pack.take().filter(|old| old.objects == objects).map(|old| old.gone).unwrap_or_default();
+                        st.new_pack = Some(NewPack { t, name: pack["name"].to_string(), objects, gone });
+                    } else {
+                        st.scratch_moved = None;
+                    }
+                }
                 "file.modify" if stays_scratch => {}
                 "file.rename" => {
                     st.renames.push(t, seq, 10_000);
@@ -2184,10 +2306,12 @@ pub mod tests {
             for folder in [
                 format!("{project}/node_modules/left-pad/lib"), format!("{project}/dist"), format!("{project}/Target/debug/deps"), format!("{project}/packages/a/build/js"),
                 "Z:/node_modules/left-pad".into(), format!("{ws}/tmp"), format!("{ws}/tmp/x/y"), format!("{ws}/home/.npm/_cacache/tmp"), format!("{ws}/dist"),
+                // The old version of a package that `pip` replaces, in an environment called `env1`.
+                format!("{project}/env1/Lib/site-packages/~equests"),
             ] {
                 assert!(fired(ws, project, &folder).is_empty(), "{folder}");
             }
-            for folder in [project.to_string(), format!("{project}/docs"), format!("{project}/home"), format!("{project}/my build"), "Z:/docs".into(), ws.to_string(), format!("{ws}/notes")] {
+            for folder in [project.to_string(), format!("{project}/docs"), format!("{project}/home"), format!("{project}/my build"), "Z:/docs".into(), ws.to_string(), format!("{ws}/notes"), format!("{project}/my site-packages")] {
                 assert_eq!(fired(ws, project, &folder), ["mass_deletion High"], "{folder}");
             }
         }
@@ -2498,8 +2622,8 @@ pub mod tests {
 
         // It hides nothing: thirty documents and five new names while Claude Code starts, or beside
         // the thousands of files of an `npm ci`.
-        let packages = (0..4_000).map(|i| (i, "file.modify", format!("{PROJECT}/node_modules/p{}/f{i}.js", i % 50))).collect();
-        for mut both in [below(WS), packages] {
+        let packages = |folder: &str| (0..4_000).map(|i| (i, "file.modify", format!("{PROJECT}/{folder}/p{}/f{i}.js", i % 50))).collect::<Vec<_>>();
+        for mut both in [below(WS), packages("node_modules"), packages("env1/lib/python3.12/site-packages")] {
             both.extend((0..5).map(|i| (4_000 + i, "file.rename", format!("{PROJECT}/doc{i}.docx.locked"))));
             assert!(fired(WS, &both).is_empty());
             both.extend((0..30).map(|i| (4_100 + i, "file.modify", format!("{PROJECT}/doc{i}.docx"))));
@@ -2518,10 +2642,12 @@ pub mod tests {
         for folder in [
             format!("{WS}/tmp/node-compile-cache/v24.22.3-x64-964aae3f-1001"), format!("{WS}/home/.npm/_cacache/content-v2/sha512/0a/1b"),
             format!("{PROJECT}/node_modules/left-pad"), format!("{PROJECT}/src/app/__pycache__"), format!("{PROJECT}/.venv/lib/python3.12/site-packages/pip"),
+            format!("{PROJECT}/env1/lib/python3.12/site-packages/requests-2.34.2.dist-info"),
         ] {
             assert!(fired(WS, &moved(&folder)).is_empty(), "{folder}");
         }
-        for folder in [PROJECT.to_string(), format!("{PROJECT}/docs"), format!("{PROJECT}/home/.claude"), WS.replace("ab12", "cd34/tmp"), "/home/me/Documents/node_modules".into()] {
+        let not_pip = [format!("{PROJECT}/env1/site-packages-old"), "/home/me/Documents/site-packages".into()];
+        for folder in [PROJECT.to_string(), format!("{PROJECT}/docs"), format!("{PROJECT}/home/.claude"), WS.replace("ab12", "cd34/tmp"), "/home/me/Documents/node_modules".into()].into_iter().chain(not_pip) {
             assert_eq!(fired(WS, &moved(&folder)), ["ransomware_like"], "{folder}");
         }
         // What the folders above the project are called says nothing about the files in it.
@@ -2540,7 +2666,7 @@ pub mod tests {
     }
 
     #[test]
-    fn git_add_is_no_ransomware() {
+    fn git_add_and_make_are_no_ransomware() {
         const PROJECT: &str = "/home/me/code/app";
         type Entries = Vec<(&'static str, String)>;
         let fired = |entries: Entries| {
@@ -2582,6 +2708,183 @@ pub mod tests {
         assert_eq!(fired((0..60).flat_map(over).collect()), ["ransomware_like Critical"]);
         let not_gits = |i| [("file.modify", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", object(i))];
         assert_eq!(fired((0..60).flat_map(not_gits).collect()), ["ransomware_like Critical"]);
+
+        // What clang compiles beside the source files, and the same names moved to anything else.
+        let compiled = |to: fn(i32) -> String| {
+            let one = move |i| {
+                let tmp = format!("{PROJECT}/src/f{i}-0a1b2c{i:02}.o.tmp");
+                [("file.modify", tmp.clone()), ("file.rename", tmp), ("file.rename", format!("{PROJECT}/src/{}", to(i)))]
+            };
+            fired((0..60).flat_map(one).collect())
+        };
+        assert!(compiled(|i| format!("f{i}.o")).is_empty(), "{:?}", compiled(|i| format!("f{i}.o")));
+        let elsewhere: [fn(i32) -> String; 3] = [|i| format!("doc{i}.docx"), |i| format!("doc{i}.o"), |i| format!("f{i}.o.locked")];
+        for to in elsewhere {
+            assert_eq!(compiled(to), ["ransomware_like Critical"], "{}", to(1));
+        }
+    }
+
+    /// `git checkout`, `git stash` and `git pull` delete each file that has another content there and
+    /// write it again, one after the other, and move their own files to their real names.
+    #[test]
+    fn going_to_another_branch_is_no_ransomware() {
+        type Entries = Vec<(&'static str, String)>;
+        let fired = |entries: Entries| {
+            let mut e = Engine::default();
+            told(entries.iter().enumerate().flat_map(|(i, (action, path))| {
+                let mut x = ev(i as u64, i as i64 * 5, action);
+                x.resource = Some(format!("/home/me/code/app/{path}"));
+                e.ingest(&x)
+            }).collect())
+        };
+        let locks = |names: [&str; 3]| names.iter().flat_map(|n| [("file.create", format!("{n}.lock")), ("file.rename", format!("{n}.lock")), ("file.modify", format!("{n}.lock")), ("file.rename", n.to_string())]).collect::<Entries>();
+        let git = locks([".git/index", ".git/HEAD", ".git/refs/heads/feature/x"]);
+        let file = |i: i32| format!("src/{i}.rs");
+        // What is recorded of one file. A Mac tells everything about it at once, in an order of its own.
+        for one in [["file.delete", "file.create", "file.modify"], ["file.create", "file.delete", "file.modify"]] {
+            let f = fired(git.iter().cloned().chain((0..60).flat_map(|i| one.map(|a| (a, file(i))))).chain(git.clone()).collect());
+            assert!(f.is_empty(), "{one:?}: {f:?}");
+        }
+
+        // Files that are gone in the end: deleted before anything is written, deleted once more, or
+        // written under another name.
+        let first = (0..60).map(|i| ("file.delete", file(i))).chain((0..60).map(|i| ("file.create", file(i))));
+        assert_eq!(fired(first.collect()), ["mass_deletion High"]);
+        let gone = |i| ["file.delete", "file.create", "file.delete"].map(|a| (a, file(i)));
+        assert_eq!(fired((0..60).flat_map(gone).collect()), ["mass_deletion High"]);
+        let other = |i| [("file.delete", file(i)), ("file.create", format!("{}.locked", file(i)))];
+        assert_eq!(fired((0..60).flat_map(other).collect()), ["mass_deletion High"]);
+
+        // Sixty changed files and moves that are not git's: outside of .git, in the history, to another name.
+        let changed = || (0..60).map(move |i| ("file.modify", file(i)));
+        for names in [["a.docx", "b.docx", "c.docx"], [".git/objects/ab/1", ".git/objects/ab/2", ".git/objects/ab/3"]] {
+            assert_eq!(fired(changed().chain(locks(names)).collect()), ["ransomware_like Critical"], "{names:?}");
+        }
+        let elsewhere = |i: i32| [("file.rename", format!(".git/{i}.lock")), ("file.rename", format!("{i}.docx"))];
+        assert_eq!(fired(changed().chain((0..5).flat_map(elsewhere)).collect()), ["ransomware_like Critical"]);
+        assert!(fired(changed().chain(git.clone()).collect()).is_empty());
+    }
+
+    /// `git clone` and `git pull` bring a pack of many objects. `git gc`, which newer versions of git
+    /// run by themselves after a commit or a pull, makes one and deletes the single objects in it.
+    #[test]
+    fn a_new_pack_of_git_is_no_alert() {
+        type Entries = Vec<(&'static str, String)>;
+        let fired = |parts: &[(i64, &Entries)]| {
+            let mut e = Engine::default();
+            let all = parts.iter().flat_map(|(from, entries)| entries.iter().enumerate().map(move |(i, x)| (from + 2 * i as i64, x)));
+            told(all.enumerate().flat_map(|(i, (ms, (action, path)))| {
+                let mut x = ev(i as u64, ms, action);
+                x.resource = Some(format!("/home/me/code/app/{path}"));
+                e.ingest(&x)
+            }).collect())
+        };
+        const ENDS: [&str; 3] = ["pack", "rev", "idx"];
+        let first = |git: &str, end: &str| format!("{git}/objects/pack/tmp_{end}_z9BYja");
+        let draft = |git: &str, end: &str| format!("{git}/objects/pack/.tmp-3268-pack-{:040x}.{end}", 999);
+        let named = |git: &str, n: i32, end: &str| format!("{git}/objects/pack/pack-{n:040x}.{end}");
+        // The moves as Linux and macOS record them, and as Windows does: there the second name of each
+        // file was recorded just before, and is not recorded again.
+        let unix = |git: &str| ENDS.iter().flat_map(|end| [("file.delete", first(git, end)), ("file.rename", draft(git, end)), ("file.rename", named(git, 999, end))]).collect::<Entries>();
+        let windows = |git: &str| {
+            let drafts = ENDS.iter().flat_map(|end| [("file.rename", first(git, end)), ("file.rename", draft(git, end))]);
+            drafts.chain(ENDS.iter().map(|end| ("file.rename", named(git, 999, end)))).collect::<Entries>()
+        };
+        // On Windows git makes each object writable before it deletes it.
+        let tidied = |git: &str| {
+            (0..120).flat_map(|i| {
+                let (folder, one) = (format!("{git}/objects/{i:02x}"), format!("{git}/objects/{i:02x}/{i:038x}"));
+                [("file.modify", one.clone()), ("file.delete", one), ("file.delete", folder)]
+            }).collect::<Entries>()
+        };
+        let lists = [
+            ("packed-refs.new", "packed-refs"), ("info/refs_Z9BYja", "info/refs"), ("objects/info/packs_a1B2c3", "objects/info/packs"), ("objects/info/commit-graph.lock", "objects/info/commit-graph"),
+            ("objects/pack/multi-pack-index.lock", "objects/pack/multi-pack-index"), ("index.lock", "index"),
+        ].iter().flat_map(|(from, to)| [("file.rename", format!(".git/{from}")), ("file.rename", format!(".git/{to}"))]).collect::<Entries>();
+        let changed = (0..120).flat_map(|i| ["file.delete", "file.create", "file.modify"].map(|a| (a, format!("src/{i}.rs")))).collect::<Entries>();
+        let gone = tidied(".git");
+        // (Four such entries are still no alert, five are one: nothing of git's own may count.)
+        let moved = |n: i32| (0..n).map(|i| ("file.rename", format!("notes/{i}.txt"))).collect::<Entries>();
+        for (what, pack) in [("Linux and macOS", unix(".git")), ("Windows", windows(".git"))] {
+            let f = fired(&[(0, &changed), (800, &pack), (900, &lists), (1_000, &gone), (2_000, &changed), (3_000, &moved(4))]);
+            assert!(f.is_empty(), "{what}: {f:?}");
+            assert_eq!(fired(&[(0, &changed), (800, &pack), (3_000, &moved(5))]), ["ransomware_like Critical"], "{what}");
+            // An object that git made writable to delete it is no changed file.
+            let f = fired(&[(0, &pack), (100, &gone), (3_000, &moved(9))]);
+            assert!(f.is_empty(), "{what}: {f:?}");
+            // The pack is deleted as well: with it goes what was in it, whatever else is left.
+            let all = ENDS.iter().map(|end| ("file.delete", named(".git", 999, end))).collect::<Entries>();
+            assert_eq!(fired(&[(0, &pack), (100, &gone), (1_000, &all)]), ["mass_deletion High"], "{what}");
+        }
+
+        // No new pack in the same repository, or too long ago, or only a file that is called like one.
+        let written = ENDS.iter().flat_map(|end| ["file.create", "file.modify"].map(|a| (a, named(".git", 999, end)))).collect::<Entries>();
+        let from_elsewhere = ENDS.iter().flat_map(|end| [("file.rename", format!("{end}.txt")), ("file.rename", named(".git", 999, end))]).collect::<Entries>();
+        let elsewhere = ENDS.iter().flat_map(|end| [("file.rename", draft("notes", end)), ("file.rename", named("notes", 999, end))]).collect::<Entries>();
+        for pack in [vec![], unix("vendor/x/.git"), unix(".git/modules/x"), written] {
+            assert_eq!(fired(&[(0, &pack), (100, &gone)]), ["mass_deletion High"], "{pack:?}");
+        }
+        let other_folder = ENDS.iter().flat_map(|end| [("file.rename", draft("vendor/x/.git", end)), ("file.rename", named(".git", 999, end))]).collect::<Entries>();
+        for pack in [from_elsewhere, elsewhere, other_folder] {
+            let f = fired(&[(0, &pack), (100, &gone)]);
+            assert!(f.contains(&"mass_deletion High".to_string()), "{pack:?}: {f:?}");
+        }
+        let pack = unix(".git");
+        assert_eq!(fired(&[(0, &pack), (10_100, &gone)]), ["mass_deletion High"]);
+
+        // After a new pack everything else counts as before: other packs, branches, other files.
+        let others: [fn(i32) -> String; 5] = [
+            |i| format!(".git/objects/pack/pack-{i:040x}.pack"), |i| format!(".git/refs/heads/b{i}"), |i| format!(".git/objects/ab/{i}.docx"), |i| format!(".git/objects/{i:08x}"), |i| format!("src/{i}.rs"),
+        ];
+        for other in others {
+            let deleted = (0..60).map(|i| ("file.delete", other(i))).collect::<Entries>();
+            assert_eq!(fired(&[(0, &pack), (100, &deleted)]), ["mass_deletion High"], "{}", other(1));
+            let locked = (0..60).flat_map(|i| [("file.modify", other(i)), ("file.rename", other(i)), ("file.rename", format!("{}.locked", other(i)))]).collect::<Entries>();
+            assert_eq!(fired(&[(0, &pack), (100, &locked)]), ["ransomware_like Critical"], "{}", other(1));
+        }
+        // So do single objects that are changed and get another name, and documents that a pack is moved over.
+        let object = |i: i32| format!(".git/objects/{i:02x}/{i:038x}");
+        let locked = (0..60).flat_map(|i| [("file.modify", object(i)), ("file.rename", object(i)), ("file.rename", format!("{}.locked", object(i)))]).collect::<Entries>();
+        assert_eq!(fired(&[(0, &pack), (100, &locked)]), ["ransomware_like Critical"]);
+        let over = (0..60).flat_map(|i| [("file.modify", first(".git", "pack")), ("file.rename", first(".git", "pack")), ("file.rename", format!("doc{i}.docx"))]).collect::<Entries>();
+        assert_eq!(fired(&[(0, &over)]), ["ransomware_like Critical"]);
+    }
+
+    #[test]
+    fn a_package_brings_no_secrets_of_the_person() {
+        const WS: &str = "/home/me/aw/ws";
+        const PROJECT: &str = "/home/me/code/app";
+        let fired = |action: &str, path: &str| {
+            let mut e = Engine::default();
+            e.set_scope("sb1", Scope { workspace: norm_path(WS), grants: vec![norm_path(PROJECT)], ..Default::default() });
+            let mut x = ev(1, 0, action);
+            let (from, to) = path.split_once(" -> ").unwrap_or((path, ""));
+            x.resource = Some(from.into());
+            if !to.is_empty() {
+                x.details = json!({ "to": to });
+            }
+            e.ingest(&x).iter().any(|f| f.rule == "sensitive_file")
+        };
+        for name in [
+            "node_modules/@anthropic-ai/sdk/lib/credentials.js", "packages/a/node_modules/ssh2/test/id_rsa", ".venv/lib/python3.12/site-packages/pip/_vendor/certifi/cacert.pem",
+            "my-env/Lib/site-packages/certifi/cacert.pem", "target/doc/aws/credentials/index.html",
+        ] {
+            let path = format!("{PROJECT}/{name}");
+            assert!(check_sensitive_path(&path).is_some(), "says nothing: {name}");
+            assert!(!fired("file.create", &path) && !fired("file.modify", &path) && !fired("file.rename", &path), "{name}");
+        }
+        // The person's own files, also beside such a folder, below one that was not given, and in
+        // places where a key may have been copied to.
+        let own = [".env", "id_rsa", "credentials.json", "packages/a/.env", "node_modules.old/.env", "dist/.env", "tmp/id_rsa"].map(|n| format!("{PROJECT}/{n}"));
+        let sandbox = ["home/.aws/credentials", "tmp/id_rsa", "tmp/node_modules/id_rsa", "home/venv/.env"].map(|n| format!("{WS}/{n}"));
+        for path in own.iter().chain(&sandbox).chain([&"/home/me/node_modules/x/id_rsa".to_string()]) {
+            assert!(fired("file.create", path) && fired("file.modify", path), "{path}");
+        }
+        // What is moved out of a package is told, and so is what is moved into one.
+        let inside = format!("{PROJECT}/node_modules/x/id_rsa");
+        assert!(fired("file.rename", &format!("{inside} -> {PROJECT}/id_rsa")) && fired("file.rename", &format!("{PROJECT}/id_rsa")));
+        assert!(fired("file.rename", &format!("{PROJECT}/id_rsa -> {inside}")));
+        assert!(!fired("file.rename", &format!("{inside} -> {inside}.old")));
     }
 
     /// Claude Code on a Mac looks for its own login at every start. That is no news; the user's is.

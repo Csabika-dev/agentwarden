@@ -37,8 +37,9 @@ objections were fixed again. The most important ones:
 Before a part was merged, agents that had not written it tried to break it, often three of them with different tasks. Examples of
 what they found, all fixed:
 
-- **Guard mode:** the same key file can be named in many ways, such as with a backslash, a pattern, a variable or a trailing dot. A
-  command can also delete a folder that contains AgentWarden's own files.
+- **Guard mode:** the same key file can be named in many ways, such as with a backslash, a pattern, `$HOME` or a trailing dot. (A
+  variable that the same line sets was found only in the audit on December 23.) A command can also delete a folder that contains
+  AgentWarden's own files.
 - **Lockdown:** an agent that was just being started, and the tool servers of a paused agent, went on running.
 - **Network view:** an address without `http://` was not recognised when it was written with percent signs, in full-width letters or
   as an IPv6 form of an IPv4 address.
