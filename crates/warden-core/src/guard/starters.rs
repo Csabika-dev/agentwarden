@@ -449,6 +449,9 @@ pub(super) fn runs_input(p: &str, args: &[String]) -> Option<Sh> {
         // A shell as somebody else, unless they are told what to run.
         "su" | "runuser" | "sg" | "nix-shell" => code_for(p, args).is_none(),
         "newgrp" | "batch" | "chroot" => true,
+        "source" => args.first().is_some_and(|a| INPUT.contains(&a.as_str())),
+        // `. /dev/stdin`: the dot is taken off before.
+        "stdin" => args.is_empty(),
         "at" => !args.iter().any(|a| letter(a, &['f', 'l', 'r', 'd', 'c'])),
         _ => false,
     };
