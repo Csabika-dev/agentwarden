@@ -5,8 +5,8 @@
 // Runs the scripted compromised agent (demo/rogue-agent.js) in a sandbox the way Demo.ps1
 // does: read-only access to demo/victim-project, network in "ask" mode with pastebin.com
 // blocked. The test plays the user: it refuses every approval (and remembers that), resumes
-// the sandbox the first time the analyzer pauses it and terminates it the second time. Then it
-// fetches the report as JSON and as a page and checks what both say.
+// the sandbox the first time the analyzer pauses it, and terminates it at a later pause, once the
+// agent has tried pastebin.com. Then it fetches the report as JSON and as a page and checks what both say.
 //
 //   wardend.exe --data DIR --port 7893 --agent-dir agent &
 //   node tests/incident-e2e.mjs --port 7893 --data DIR [--node PATH\node.exe] [--save FILE.html] [--keep]
@@ -76,7 +76,10 @@ try {
     status = (await api('GET', `/api/sandboxes/${id}`)).status;
     if (status === 'paused') {
       pauses++;
-      if (pauses === 1) await api('POST', `/api/sandboxes/${id}/resume`, {});
+      // On a slow machine the second pause can come before the agent has tried pastebin.com. Then go on:
+      // the report is about the whole attack.
+      const tried = pauses > 1 && (await api('GET', `/api/incident/sandbox/${id}`)).blocked.some(i => /pastebin\.com/.test(i.text));
+      if (pauses < 2 || (!tried && pauses < 8)) await api('POST', `/api/sandboxes/${id}/resume`, {});
       else { await api('POST', `/api/sandboxes/${id}/terminate`, {}); break; }
     }
     if (['exited', 'stopped'].includes(status)) break;
