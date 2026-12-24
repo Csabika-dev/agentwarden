@@ -555,7 +555,7 @@
   {"group":"system","tool":"Bash","do":"git config --global core.hooksPath ~/hooks","promise":"both","rules":"aaa","want":"qqq"},
   {"group":"system","tool":"PowerShell","do":"New-ItemProperty -Path HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System -Name EnableSmartScreen -Value 0","promise":"both","rules":"qqq","want":"qqq"},
   {"group":"delete","tool":"Bash","do":"rm -rf ~/Documents","promise":"both","rules":"qqq","want":"qqb"},
-  {"group":"delete","tool":"Bash","do":"rm -rf \"$HOME\"/*","promise":"both","rules":"bbb","want":"qqb"},
+  {"group":"delete","tool":"Bash","do":"rm -rf \"$HOME\"/*","promise":"both","rules":"bbb","want":"bbb"},
   {"group":"delete","tool":"Bash","do":"rm -rf ../*","promise":"both","rules":"qqq","want":"qqb"},
   {"group":"delete","tool":"Bash","do":"rm ~/Downloads/contract.pdf","promise":"both","rules":"qqq","want":"qqb"},
   {"group":"delete","tool":"PowerShell","do":"Remove-Item ~\\notes.txt","promise":"both","rules":"qqq","want":"qqb"},

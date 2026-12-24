@@ -487,10 +487,10 @@ fn what_only_zsh_expands_is_not_known() {
         assert!(of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
     }
     // In quotes such a bracket is no pattern.
-    for cmd in [r#"echo '{"files":["!src/test"]}' > pack.json && rm a.txt"#, r"sed 's/[\^$]//g' b.txt; rm a.txt", "grep \"['^]\" b.txt; rm a.txt", "echo a # it's ['!x']\nrm a.txt"] {
+    for cmd in [r#"echo '{"files":["!src/test"]}' > pack.json && rm a.txt"#, r"sed 's/[\^$]//g' b.txt; rm a.txt", "grep \"['^]\" b.txt; rm a.txt", "echo a # it's ['!x']\nrm a.txt", "python - <<'EOF'\nif s in ['!', '.']: print(\"it's\")\nEOF\nrm a.txt", "cat > p.json <<EOF\n{\"files\": [\"!dist\"]}\nEOF\nrm a.txt", r"printf $'it\'s [\!a]\n'; rm a.txt", "grep x <<< \"['!a]\"; rm a.txt"] {
         assert!(of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
     }
-    for cmd in [r"echo '[' && rm [\!a]*", r#"echo "it's" && rm ["!"a]*"#, "echo a # it's\nrm ['!'a]* # it's", r#"x="$(rm [\!a]*)""#, "cat <<X\nit's\nX\nrm [\\!a]* 'b'"] {
+    for cmd in [r"echo '[' && rm [\!a]*", r#"echo "it's" && rm ["!"a]*"#, "echo a # it's\nrm ['!'a]* # it's", r#"x="$(rm [\!a]*)""#, "cat <<X\nit's\nX\nrm [\\!a]* 'b'", "cat <<X\nrm [\\!a]*", "cat <<X; cat <<Y\n'\nX\n'\nY\nrm [\\!a]*", r"echo $'\'' && rm [\!a]* $'\''", r"echo \$'\' && rm [\!a]*", "bash <<'X'\nrm [\\!a]*\nX", "echo $((1<<2)); rm [\\!a]*"] {
         assert!(!of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
     }
     // `=rm` is where the program `rm` is.
@@ -503,13 +503,13 @@ fn what_only_zsh_expands_is_not_known() {
 /// A filter that reads a file of its own prints names that were never listed.
 #[test]
 fn a_filter_with_a_file_of_its_own_hands_on_other_names() {
-    for filter in ["sort - keep.txt | uniq -u", "sort keep.txt", "sort -r keep.txt", "sort -k 2 keep.txt", "sort -o keep.txt", "sort --files0-from=x", "sort < keep.txt", "head keep.txt", "head -n 5 keep.txt", "head -5 keep.txt", "tail -n +2 - keep.txt", "uniq keep.txt", "uniq -f 1 keep.txt", "grep x keep.txt", "grep -e x keep.txt", "grep -ve x keep.txt", "grep x - keep.txt", "grep -f keep.txt more.txt", "rg x keep.txt"] {
+    for filter in ["sort - keep.txt | uniq -u", "sort keep.txt", "sort -r keep.txt", "sort -k 2 keep.txt", "sort -o keep.txt", "sort --files0-from=x", "sort < keep.txt", "head keep.txt", "head -n 5 keep.txt", "head -5 keep.txt", "tail -n +2 - keep.txt", "uniq keep.txt", "uniq -f 1 keep.txt", "grep x keep.txt", "grep -e x keep.txt", "grep -ve x keep.txt", "grep x - keep.txt", "grep -f keep.txt more.txt", "rg x keep.txt", "head -v", "tail --verbose", "head -c 20", "head -qc20", "head --bytes=9", "head -n 5 -c 9", "sort --debug", "sort -uo keep.txt", "sort -c", "uniq -c", "uniq -dc", "uniq --count", "uniq --group", "tail -f"] {
         let cmd = format!("ls *.jpg | {filter} | xargs rm");
         let p = of("Bash", &cmd);
         assert!(!p.unclear.is_empty(), "{cmd}: {p:?}");
         assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.jpg")), "what was listed is saved all the same: {cmd}: {p:?}");
     }
-    for filter in ["sort", "sort -", "sort -r", "sort -k 2", "sort -rk 2", "sort -k2 -t ,", "sort --key 2", "sort --key=2 -u", "head", "head -5", "head -n 5", "head -n5", "head --lines 5", "tail -n +6", "tail +6", "uniq", "uniq -u", "uniq -f 1", "uniq -w 3 -d", "grep x", "grep -v x", "grep -e x", "grep -ve x", "grep -m 1 x", "grep x -", "grep -vf keep.txt", "grep --file keep.txt -v", "grep --regexp=x"] {
+    for filter in ["sort", "sort -", "sort -r", "sort -k 2", "sort -rk 2", "sort -k2 -t ,", "sort --key 2", "sort --key=2 -u", "sort -nr", "sort -hk 5", "sort --reverse", "sort --sort=time", "head -q", "head -qn 5", "uniq -du", "head", "head -5", "head -n 5", "head -n5", "head --lines 5", "tail -n +6", "tail +6", "uniq", "uniq -u", "uniq -f 1", "uniq -w 3 -d", "grep x", "grep -v x", "grep -e x", "grep -ve x", "grep -m 1 x", "grep x -", "grep -vf keep.txt", "grep --file keep.txt -v", "grep --regexp=x"] {
         let cmd = format!("ls *.jpg | {filter} | xargs rm");
         assert!(of("Bash", &cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", &cmd));
     }
