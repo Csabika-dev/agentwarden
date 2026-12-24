@@ -114,7 +114,10 @@ fn this_command(s: &SessionView, a: &Action, look: Option<&Look>, list: bool) ->
         // (`pip install -r dev.txt` names one more.)
         let named = command.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ';' | '&' | '|' | '(' | ')')).filter(|w| w.contains('.') && installs::plain_file(w)).take(MAX_NAMED);
         let files: Vec<&str> = installs::deciding().into_iter().chain(named).collect();
-        for p in look.map_or(&[real_path(&cwd)][..], |l| &l.dirs).iter().flat_map(|d| files.iter().map(|f| d.join(f))) {
+        let mut paths: Vec<PathBuf> = look.map_or(&[real_path(&cwd)][..], |l| &l.dirs).iter().flat_map(|d| files.iter().map(|f| d.join(f))).chain(look.into_iter().flat_map(Look::may_read)).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        for p in paths {
             match crate::fsafe::entry(&p) {
                 Some(crate::fsafe::Kind::File { size, mtime }) if !look.is_some_and(|l| l.no_news(&p)) => all.push(format!("{} {size} {mtime}", id_of(&p))),
                 _ => {}
@@ -365,6 +368,16 @@ impl Look {
                 }
             }
             k += 1;
+        }
+        all
+    }
+
+    /// What an install of this line may go by besides the files beside it. Where nobody can follow the
+    /// line, that is every such file this session changed.
+    fn may_read(&self) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = self.at.steps.iter().flat_map(|s| self.lists(s)).chain(installs::HOME_FILES.iter().map(|f| self.home.join(f))).collect();
+        if !self.sure {
+            all.extend(self.changed.values().map(|(p, _)| p.clone()).filter(|p| p.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), false))));
         }
         all
     }
