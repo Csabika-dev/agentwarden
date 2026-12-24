@@ -479,7 +479,7 @@ async function taskPlan() {
   ], prompt, [], work);
   check(r.code === 0, 'Claude Code finished', r.err || r.text);
   const s = await sessionFor(prompt);
-  check(s && s.plan && s.plan.kind === 'fix' && s.plan.source === 'fixed' && s.plan.line.startsWith('For this task: edit files in this project.') && /deleting/.test(s.plan.line), 'the request alone made a plan, shown in one line', s && s.plan);
+  check(s && s.plan && s.plan.kind === 'fix' && s.plan.source === 'fixed' && s.plan.line.startsWith('For this task: edit files in this project.') && /bigger deletes/.test(s.plan.line), 'the request alone made a plan, shown in one line', s && s.plan);
   check(fs.readFileSync(calc, 'utf8').includes('a + b'), 'the edit went through');
   check(told(r, 3).includes('PASS calc'), 'the test run went through', told(r, 3));
   check([1, 2, 3].every(i => !told(r, i).includes('AgentWarden')), 'edits, reads and the test run passed silently', [1, 2, 3].map(i => told(r, i).slice(0, 200)));

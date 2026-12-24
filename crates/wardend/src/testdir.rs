@@ -153,3 +153,12 @@ fn folders_go_when_a_test_passes_and_stay_when_it_fails() {
     assert!(kept.join("sub").join("f").is_file());
     std::fs::remove_dir_all(&kept).unwrap();
 }
+
+/// An address at which nobody answers. Its port stays taken for as long as the first value lives:
+/// one that is only looked up and given back can belong to another test's service a moment later.
+pub fn nobody() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+    let taken = tokio::net::TcpSocket::new_v4().unwrap();
+    taken.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = taken.local_addr().unwrap();
+    (taken, address)
+}
