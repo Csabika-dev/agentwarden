@@ -48,7 +48,7 @@ jobs:
           echo "CLAUDE_EXE=$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe" >> "$GITHUB_ENV"
       - name: The watcher's own tests
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p warden-analyzer 2>&1 | grep -E '^error|FAILED|panicked|test result|^warning: unused' -A6 | head -60
+        run: cargo test --locked -p warden-analyzer 2>&1 | grep -E '^error|FAILED|panicked|test result' -A6 | head -60
       - name: The first run
         if: ${{ !cancelled() }}
         run: node tests/all.mjs target/debug --only claude-first-run --out "$RUNNER_TEMP/logs/as-it-is" || true
