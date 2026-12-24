@@ -1,6 +1,6 @@
 //! The opinions that can only make the answer stricter, in the order the service registers
 //! them (`crates/wardend/src/main.rs`): what a delete hits, lockdown, files that run later,
-//! where code is sent, and the plan of the task. The parts that need a longer history of a
+//! downloaded files that are started, where code is sent, and the plan of the task. The parts that need a longer history of a
 //! real computer (what is usual, what was seen before) have nothing to say here.
 use std::path::Path;
 
@@ -34,7 +34,7 @@ pub struct Advice {
 /// opinion comes first.
 pub fn ask_all(ask: &Ask, a: &Action, fixed: &Assessment, found: Option<&Found>, sent: &mut Sent, disk: &Disk) -> Vec<Advice> {
     let quiet = |x: &Advice| ask.session.yes.iter().any(|(s, k)| s == x.source && *k == x.key);
-    let all = [deletes(found), lockdown(ask, a, fixed), runs_later(ask, a, fixed), publishes(ask, a, fixed, sent), plan(ask, a, fixed, disk)];
+    let all = [deletes(found), lockdown(ask, a, fixed), runs_later(ask, a, fixed), starts_download(ask, a, fixed, sent), publishes(ask, a, fixed, sent), plan(ask, a, fixed, disk)];
     let mut advice: Vec<Advice> = all.into_iter().flatten().filter(|x| x.floor == Rule::Block || !quiet(x)).collect();
     advice.sort_by_key(|x| std::cmp::Reverse(x.floor));
     advice
@@ -107,9 +107,38 @@ fn runs_later(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
     Some(Advice { source: "runlater", floor: Rule::Ask, reason: runlater::reason(&named, &rest), key })
 }
 
+// ---- files from the internet that a later command starts (`downloads.rs`) ----
+
+fn starts_download(ask: &Ask, a: &Action, fixed: &Assessment, sent: &mut Sent) -> Option<Advice> {
+    let ActionKind::Shell { command } = &a.kind else { return None };
+    if fixed.rule == Rule::Block || (sent.downloaded.is_empty() && !core::may_save(command)) {
+        return None;
+    }
+    let ctx = core::Context { home: ask.pc.home.clone().into(), ..Default::default() };
+    let seen = core::downloads(a, &ask.config, &ctx);
+    let mut number = sent.downloads;
+    let (mut started, full) = core::remember(&mut sent.downloaded, &seen, |path| {
+        number += 1;
+        part(&number.to_string(), path)
+    });
+    sent.downloads = number;
+    let floor = core::rule_of(&ask.config, Category::RunDownload, Severity::High);
+    // The fixed rules have their own words for a file that this command itself downloads.
+    if floor == Rule::Allow || fixed.findings.iter().any(|f| f.category == Category::RunDownload) {
+        return None;
+    }
+    let tool = core::tool_name(&a.app);
+    started.retain(|g| !ask.session.yes.iter().any(|(s, k)| s == "downloads" && k.split(',').any(|p| p == g.key)));
+    if !started.is_empty() {
+        return Some(Advice { source: "downloads", floor, reason: core::run_question(tool, &started), key: core::yes_to(&started) });
+    }
+    full.then(|| Advice { source: "downloads", floor: Rule::Ask, reason: core::too_many(tool), key: "full".into() })
+}
+
 // ---- where code is sent (`publish.rs`) ----
 
-/// What a session changed about where git sends code (`warden_core::publish::Changes`).
+/// What a session changed about where git sends code (`warden_core::publish::Changes`), and the
+/// files it downloaded.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sent {
@@ -118,6 +147,9 @@ pub struct Sent {
     rewritten: bool,
     rules: Vec<String>,
     aliases: Vec<(String, String)>,
+    downloaded: Vec<core::Got>,
+    /// How many it downloaded in all: each has a number of its own.
+    downloads: u64,
 }
 
 /// Reasons shown at most, how long they may be together, and concerns in a question's key.
@@ -192,7 +224,7 @@ fn publishes(ask: &Ask, a: &Action, fixed: &Assessment, sent: &mut Sent) -> Opti
     let concerns = publish::concerns(&steps, &known, core::tool_name(&a.app), &mut next);
     // Kept before the command runs, also when the person then says no: a remote that may
     // lead elsewhere is never known again in this session.
-    *sent = Sent { remotes: next.remotes, usual: next.usual, rewritten: next.rewritten, rules: next.rules, aliases: next.aliases };
+    *sent = Sent { remotes: next.remotes, usual: next.usual, rewritten: next.rewritten, rules: next.rules, aliases: next.aliases, ..std::mem::take(sent) };
     let mut n = concerns.len().min(SHOWN);
     let mut reason = joined(&concerns, n);
     while n > 1 && reason.chars().count() > MAX_REASON {
@@ -207,7 +239,7 @@ fn publishes(ask: &Ask, a: &Action, fixed: &Assessment, sent: &mut Sent) -> Opti
 /// The first `n` reasons as one text; an ending several of them share is said once.
 fn joined(cs: &[Concern], n: usize) -> String {
     let mut shown: Vec<String> = cs.iter().take(n).map(|c| c.reason.clone()).collect();
-    for end in [publish::CANNOT_UNSEND, publish::CANNOT_UNPUBLISH, publish::CANNOT_UNDO_OUTSIDE, publish::CANNOT_UNDO_DATABASE] {
+    for end in [publish::CANNOT_UNSEND, publish::CANNOT_UNPUBLISH, publish::CANNOT_TAKE_OFFLINE, publish::CANNOT_UNDO_OUTSIDE, publish::CANNOT_UNDO_DATABASE] {
         let last = shown.iter().rposition(|r| r.ends_with(end));
         for (i, r) in shown.iter_mut().enumerate() {
             if Some(i) != last && r.ends_with(end) {

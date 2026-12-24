@@ -3,6 +3,8 @@
 //! together by someone who remembers the first (wardend's `downloads`).
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
+
 use super::paths::{self, file_name, Places};
 use super::shell::Look;
 use super::{Action, Context, GuardConfig, System};
@@ -53,6 +55,67 @@ pub struct Started {
     names: HashSet<String>,
     /// Those without a folder: a program of this name can be an installed one.
     programs: HashSet<String>,
+}
+
+/// Files remembered for one session. When there are more, the next download asks.
+const KEPT: usize = 200;
+/// Files one question names, and characters of a name.
+const NAMED: usize = 2;
+const NAME: usize = 60;
+
+/// A file on the list of its session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Got {
+    pub path: String,
+    /// The site it came from, where the command said it.
+    pub from: Option<String>,
+    /// What a yes covers: this file as it was downloaded then, under every name it gets.
+    pub key: String,
+}
+
+/// What a command does with the list of its session: the files on it that it starts, and whether it
+/// downloads more than there is room for. Its own are on the list afterwards, each with a new key.
+pub fn remember(files: &mut Vec<Got>, seen: &Downloads, mut new_key: impl FnMut(&str) -> String) -> (Vec<Got>, bool) {
+    let mut started: Vec<Got> = files.iter().rev().filter(|g| seen.started.has(&g.path)).cloned().collect();
+    let mut once = HashSet::new();
+    started.retain(|g| once.insert(g.key.clone()));
+    // Another name for a file that is on the list.
+    let mut new: Vec<Got> = files.iter().flat_map(|g| seen.taken_to(&g.path).into_iter().map(|path| Got { path, ..g.clone() })).collect();
+    new.extend(seen.saved.iter().map(|x| Got { path: x.path.clone(), from: x.from.clone(), key: new_key(&x.path) }));
+    let mut full = false;
+    for g in new {
+        files.retain(|x| x.path != g.path);
+        full |= files.len() >= KEPT;
+        if !full {
+            files.push(g);
+        }
+    }
+    (started, full)
+}
+
+/// What a yes to these files is kept by.
+pub fn yes_to(files: &[Got]) -> String {
+    files.iter().map(|g| g.key.as_str()).collect::<Vec<_>>().join(",")
+}
+
+/// What the question says about these files.
+pub fn run_question(tool: &str, files: &[Got]) -> String {
+    let name = |g: &Got| super::named(&crate::runlater::short(file_name(&g.path), NAME), usize::MAX);
+    let site = |g: &Got| g.from.as_deref().map(|s| crate::runlater::short(s, NAME));
+    if let [one] = files {
+        let from = site(one).map_or(String::new(), |s| format!("The file {} came from {s}. ", name(one)));
+        let what = if from.is_empty() { name(one) } else { "it".to_string() };
+        return format!("{tool} wants to run a file that it downloaded in this session. {from}AgentWarden has not checked what {what} does.");
+    }
+    let shown: Vec<String> = files.iter().take(NAMED).map(|g| name(g) + &site(g).map_or(String::new(), |s| format!(" (from {s})"))).collect();
+    let more = files.len().saturating_sub(NAMED);
+    let list = if more > 0 { format!("{} and {more} more", shown.join(", ")) } else { shown.join(" and ") };
+    format!("{tool} wants to run files that it downloaded in this session: {list}. AgentWarden has not checked what they do.")
+}
+
+/// The question when there is no room for more.
+pub fn too_many(tool: &str) -> String {
+    format!("{tool} wants to download more files than AgentWarden can remember. It downloaded over {KEPT} files in this session, and AgentWarden could not warn you when one of the new ones is started.")
 }
 
 /// `cd $(mktemp -d) && curl -O https://...`
