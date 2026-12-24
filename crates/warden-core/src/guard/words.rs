@@ -100,6 +100,15 @@ impl Question {
         self
     }
 
+    /// The same question where a yes counts this once: no reason says that it counts for longer.
+    pub fn once(mut self) -> Question {
+        for r in &mut self.reasons {
+            *r = before_yes(r).to_string();
+        }
+        self.reasons.retain(|r| !r.is_empty());
+        self
+    }
+
     /// "Claude Code wants to read your SSH keys". Also reads well after "Allowed:" and "Blocked:".
     pub fn title(&self) -> String {
         format!("{} wants to {}", self.tool, self.action)

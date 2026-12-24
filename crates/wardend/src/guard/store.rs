@@ -418,6 +418,11 @@ fn parse_time(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
 }
 
+/// "14:05", in this PC's own time: when a pause ends, as the person reads it.
+pub fn clock(until: &str) -> String {
+    parse_time(until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default()
+}
+
 fn rfc3339(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -899,8 +904,7 @@ impl Guard {
         let (light, reason) = if let Some((light, why, _)) = first {
             (light, why)
         } else if let Some(p) = &paused {
-            let until = parse_time(&p.until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-            ("yellow", hz_light::paused(p.tool.as_deref(), &until))
+            ("yellow", hz_light::paused(p.tool.as_deref(), &clock(&p.until)))
         } else if let Some(c) = crate::integrations::concern(&tools) {
             let c = concern.insert(c);
             ("yellow", c.todo.iter().fold(c.what.clone(), |said, todo| format!("{said} {todo}")))
