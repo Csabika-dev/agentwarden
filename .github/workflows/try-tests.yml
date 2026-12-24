@@ -23,3 +23,8 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
       - run: cargo test --locked -p warden-core --lib -- downloads auditcheck
       - run: cargo test --locked -p warden-try --lib && cargo test --locked -p wardend --bin wardend downloads
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: cargo build --locked -p wardend -p warden-analyzer -p warden-platform
+      - run: node tests/all.mjs target/debug --only second-opinion,docs,integrations --out "$RUNNER_TEMP/logs" || { grep -h FAIL "$RUNNER_TEMP"/logs/*.log; exit 1; }
