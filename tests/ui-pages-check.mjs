@@ -869,6 +869,12 @@ try {
     await reload();
     await look('record-missing', 'protection', { want: ['Entries of the activity record are missing', gone, 'I know about this', 'Export the record'], not: ['was changed'] });
   }, '*/api/auditcheck');
+  // Its file was taken away while AgentWarden ran, and AgentWarden wrote it again.
+  const away = 'While AgentWarden was running, the file of its activity record was deleted, moved or replaced (noticed on Dec 5, 14:02). AgentWarden still had it open and wrote it again, so no entry is missing. A clean-up program or an older copy that was put back can cause that, and so can somebody who wants entries gone.';
+  await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'mismatch', kind: 'put_back', sentence: away, key: 'test' } }, async () => {
+    await reload();
+    await look('record-put-back', 'protection', { want: ['The file of the activity record was taken away', away, 'I know about this', 'Export the record'], not: ['was changed', 'are missing'] });
+  }, '*/api/auditcheck');
   // Where a harmless explanation cannot be told from the other one.
   const doubt = 'An earlier record is gone: on Dec 5, 14:02, it went up to #40, the present one begins today, 09:00. Either AgentWarden was removed together with its data, or somebody replaced the record.';
   await withState({ phase: 'done', known: false, seen: false, verdict: { ...ac.verdict, state: 'unclear', kind: 'started_over', sentence: doubt, key: 'test' } }, async () => {
@@ -909,6 +915,9 @@ try {
     ['entries-missing', { state: 'changed' }, { ok: false, first_bad_seq: 307, reason: gone, state: 'not_complete', says: gone }, 'AgentWarden is running,Activity record not complete',
       { want: ['Entries of the record are missing', gone, 'Export the record now and keep the file. If you know the reason, say so in Settings.'], not: ['changed', 'damaged'] },
       { state: 'mismatch', kind: 'cut', sentence: gone, key: 'test' }],
+    ['file-put-back', { state: 'unclear' }, null, 'AgentWarden is running,Activity record needs a look',
+      { want: ['The file of the record was taken away', away, 'If you know the reason, say so in Settings. If not, export the record now and keep the file.'], not: ['unchanged', 'was changed', 'damaged'] },
+      { state: 'mismatch', kind: 'put_back', sentence: away, key: 'test' }],
     // The person said that they know: no alarm at the top of every page, and it is still told.
     ['gap-known', { state: 'gap', checked_seq: 199000 }, null, 'AgentWarden is running',
       { want: ['Unchanged, apart from what you know about', gone, 'the first 199,000 checked'], not: ['The record is unchanged', 'damaged', 'Export the record now'], settings: 'Unchanged, apart from what you know about', compared: 'Apart from what you know about, the record is unchanged since Dec 3. ' + gone + ' You said ' },

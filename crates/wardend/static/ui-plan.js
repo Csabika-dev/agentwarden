@@ -18,6 +18,8 @@
     visits_websites: 'new websites', sends_data: 'uploading or publishing', uses_connected_services: 'changes in connected services',
   };
   const text = v => (typeof v === 'string' ? v : '');
+  // What passes outside a plan (crates/wardend/src/taskplan.rs): said wherever the plan is explained.
+  const SMALL = 'When the task changes files, two small things pass, except in Strict: deleting a few single files that AgentWarden saved first, and adding a well-known package.';
 
   AW.plan = {
     /** What a session's latest task may do without a question, in one line; null when there is no plan yet. */
@@ -28,7 +30,7 @@
       const proposed = (Array.isArray(p.proposed) ? p.proposed : []).map(n => NEED[n]).filter(Boolean);
       const tip = [
         `Task ${Number(p.task) || 1} of this session: ${text(p.kind_words) || 'this task'}, ${SOURCE[p.source] || SOURCE.fixed}.`,
-        'AgentWarden asks before actions outside this plan (Strict blocks them), even if your level allows them. It recognises the tool\'s own file edits, common shell edits and uploads such as git push; a change made out of sight, for example inside a script, is not counted. The plan never allows what your level does not.',
+        `AgentWarden asks before actions outside this plan (Strict blocks them), even if your level allows them. ${SMALL} It recognises the tool\'s own file edits, common shell edits and uploads such as git push; a change made out of sight, for example inside a script, is not counted. The plan never allows what your level does not.`,
         proposed.length ? `The local AI thinks this task may also need ${proposed.join(', ')}: AgentWarden asks when it comes up.` : '',
         'A new request starts a new plan; a reply that goes on with the task keeps it, and adds what it names ("you can also delete files").',
       ].filter(Boolean).join(' ');
@@ -40,7 +42,7 @@
     /** The whole plan, for the session's page. */
     whole(s) {
       const line = s && s.plan && text(s.plan.line);
-      return line ? h('div', {}, line, h('div', { class: 'gd-sub' }, 'AgentWarden asks before actions outside this plan (Strict blocks them), even if your level allows them. A new request starts a new plan.')) : null;
+      return line ? h('div', {}, line, h('div', { class: 'gd-sub' }, `AgentWarden asks before actions outside this plan (Strict blocks them), even if your level allows them. ${SMALL} A new request starts a new plan.`)) : null;
     },
   };
 })();

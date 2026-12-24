@@ -382,11 +382,16 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
 
 /// Whether another process holds the data folder's lock (a daemon runs with this data
 /// folder). Nothing is created: a folder without a lock file is not in use.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn data_dir_in_use(data: &Path) -> bool {
     let p = data.join("secrets").join("wardend.lock");
     let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) else { return false };
     matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// Whether this is the data folder of the demo: Demo.ps1 leaves this file in the folder it makes.
+/// The demo runs beside the AgentWarden a person uses, and must not take over anything of theirs.
+pub fn is_demo(data: &Path) -> bool {
+    data.join(".agentwarden-demo").is_file()
 }
 
 /// Cached loopback-exemption state. Checking it means starting

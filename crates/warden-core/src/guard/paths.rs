@@ -4,8 +4,9 @@
 //!
 //! Everything works on text only. Nothing here touches the disk, so a link inside the
 //! project that points elsewhere is judged by its name, not by where it leads.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
 
 use super::unix::{self, meant, System};
 use crate::event::Severity;
@@ -40,7 +41,9 @@ pub(crate) struct Places {
     /// command that runs whether or not the ones before it worked (`cd x && rm a; rm b`).
     held: RefCell<Vec<Option<String>>>,
     /// `pushd` / `Push-Location`: where `popd` goes back to.
-    stack: RefCell<Vec<(Base, Vec<Option<String>>)>>,
+    stack: RefCell<Option<Rc<Left>>>,
+    /// A command may be in more folders than are told apart.
+    lost: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -57,16 +60,21 @@ pub(crate) struct Folder {
     base: Base,
     alts: Vec<Option<String>>,
     held: Vec<Option<String>>,
-    stack: Vec<(Base, Vec<Option<String>>)>,
+    stack: Option<Rc<Left>>,
 }
 
-/// One more folder a command can be in; more than a few are one that is not known.
-fn add_folder(list: &mut Vec<Option<String>>, dir: Option<String>) {
-    let dir = if list.len() < 4 { dir } else { None };
-    if !list.contains(&dir) {
-        list.push(dir);
-    }
+/// A folder left with `pushd`, and the ones left before it.
+struct Left {
+    base: Base,
+    alts: Vec<Option<String>>,
+    before: Option<Rc<Left>>,
+    count: usize,
 }
+
+/// The folders one command may be in that are told apart, and those `pushd` leaves behind. (More
+/// than that are said to be too many.)
+const MAX_FOLDERS: usize = 64;
+const MAX_LEFT: usize = 1_000;
 
 /// Forward slashes, `.` and `..` resolved, no slash at the end; lower case when `lower`. On
 /// Windows also what only Windows does with a name.
@@ -429,7 +437,8 @@ impl Places {
             base: RefCell::new(Base::Project),
             alts: RefCell::new(vec![]),
             held: RefCell::new(vec![]),
-            stack: RefCell::new(vec![]),
+            stack: RefCell::new(None),
+            lost: Cell::new(false),
         };
         pl.other_names = ctx.other_names.iter().map(|(given, real)| (t(given), t(real), named(real))).filter(|(g, r, _)| g != r && g.len() > 1 && is_absolute(g) && is_absolute(r)).collect();
         pl.other_names.sort_by_key(|(g, ..)| std::cmp::Reverse(g.len()));
@@ -595,25 +604,49 @@ impl Places {
         if before != self.here() || before.is_none() {
             let into = if certain { &self.held } else { &self.alts };
             let mut v = into.borrow_mut();
-            add_folder(&mut v, before);
+            self.may_be_in(&mut v, before);
         }
+    }
+
+    /// One more folder a command can be in; more than are told apart are one that is not known.
+    fn may_be_in(&self, list: &mut Vec<Option<String>>, dir: Option<String>) {
+        if list.contains(&dir) {
+            return;
+        }
+        let more = list.len() >= MAX_FOLDERS;
+        if more {
+            self.lost.set(true);
+        }
+        if !more || !list.contains(&None) {
+            list.push(dir.filter(|_| !more));
+        }
+    }
+
+    /// Whether a command may have been in more folders than were looked at.
+    pub fn lost_count(&self) -> bool {
+        self.lost.get()
     }
 
     /// `pushd x`: as `cd x`, and `popd` comes back.
     pub fn push_folder(&self, to: Option<String>, certain: bool) {
-        if self.stack.borrow().len() < 16 {
-            let saved = (self.base.borrow().clone(), self.alts.borrow().clone());
-            self.stack.borrow_mut().push(saved);
+        let before = self.stack.borrow_mut().take();
+        let count = before.as_ref().map_or(0, |l| l.count) + 1;
+        if count > MAX_LEFT {
+            self.lost.set(true);
+            *self.stack.borrow_mut() = before;
+        } else {
+            let left = Left { base: self.base.borrow().clone(), alts: self.alts.borrow().clone(), before, count };
+            *self.stack.borrow_mut() = Some(Rc::new(left));
         }
         self.change_folder(to, certain);
     }
 
     pub fn pop_folder(&self) {
-        if let Some((base, alts)) = self.stack.borrow_mut().pop() {
-            *self.base.borrow_mut() = base;
-            *self.alts.borrow_mut() = alts;
-            self.held.borrow_mut().clear();
-        }
+        let Some(left) = self.stack.borrow_mut().take() else { return };
+        *self.base.borrow_mut() = left.base.clone();
+        *self.alts.borrow_mut() = left.alts.clone();
+        self.held.borrow_mut().clear();
+        *self.stack.borrow_mut() = left.before.clone();
     }
 
     /// A command ended with `;`, `||` or a new line: what comes next runs also when a change
@@ -622,7 +655,7 @@ impl Places {
         let held: Vec<_> = self.held.borrow_mut().drain(..).collect();
         let mut alts = self.alts.borrow_mut();
         for h in held {
-            add_folder(&mut alts, h);
+            self.may_be_in(&mut alts, h);
         }
     }
 
@@ -689,7 +722,7 @@ impl Places {
         let here = self.here();
         let mut alts = self.alts.borrow_mut();
         for d in dirs.into_iter().chain([last]).filter(|d| *d != here) {
-            add_folder(&mut alts, d);
+            self.may_be_in(&mut alts, d);
         }
     }
 
@@ -697,7 +730,7 @@ impl Places {
         *self.base.borrow_mut() = Base::Project;
         self.alts.borrow_mut().clear();
         self.held.borrow_mut().clear();
-        self.stack.borrow_mut().clear();
+        *self.stack.borrow_mut() = None;
     }
 
     pub fn in_project(&self, p: &str) -> bool {

@@ -140,6 +140,7 @@ impl Tool for Copilot {
         vec![
             "If the check takes longer than Copilot waits, Copilot goes on without it.",
             "If AgentWarden's helper program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
+            "If AgentWarden is not running, Copilot goes on without the check, and nothing in Copilot tells you.",
             "VS Code's older \"Local\" session type runs no checks in a folder you have not marked as trusted, and it cannot hide what a tool returned; AgentWarden can only add a warning there.",
             "A repository's own settings can switch all hooks off for work in that repository (in the terminal: once you have trusted its folder in Copilot).",
             "Copilot does not show AgentWarden's questions. While it only says \"Working\", look in AgentWarden: a question may be waiting there.",
