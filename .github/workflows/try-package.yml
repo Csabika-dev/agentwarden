@@ -1,0 +1,29 @@
+# Temporary: the published Windows download, installed, used and removed on a clean Windows 11, by the check of its own version.
+name: Try package
+on:
+  push:
+    branches: [unix-tests]
+    paths: [.github/workflows/try-package.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    name: the 0.2.1 download on Windows 11
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v0.2.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.2.1 --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/zip" && ls -la "$RUNNER_TEMP/zip"
+      - run: |
+          export TEMP="$(cygpath -wl "$TEMP")"; export TMP="$TEMP"
+          node tests/package-check.mjs "$RUNNER_TEMP/zip/AgentWarden-0.2.1-windows-x64.zip"
