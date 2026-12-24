@@ -94,13 +94,32 @@ fn check(e: &Event) -> String {
             None => format!("{who} wanted to {doing}. Allowed: nothing risky found."),
         },
     };
-    // A delete that went on, and every file it took had been copied.
-    let all_saved = |s: &&Value| s["can_undo"] == true && s["saved"] == s["files"] && s["rebuilt"].as_array().is_none_or(Vec::is_empty);
-    match d(e, "deletes").filter(|_| ds(e, "rule").as_deref() == Some("allow")).filter(all_saved).and_then(|s| s["files"].as_u64()) {
-        Some(1) => format!("{said} AgentWarden saved the file first, so Undo can put it back."),
-        Some(2..) => format!("{said} AgentWarden saved the files first, so Undo can put them back."),
-        _ => said,
+    match about_undo(e) {
+        Some(more) => format!("{said} {more}"),
+        None => said,
     }
+}
+
+/// What a delete that went on says about Undo. Where nothing is promised it says that, too: to say
+/// nothing would be read as a promise. None: it is no delete, or nothing was there.
+fn about_undo(e: &Event) -> Option<String> {
+    let s = d(e, "deletes").filter(|_| ds(e, "rule").as_deref() == Some("allow"))?;
+    let n = |k: &str| s[k].as_u64().unwrap_or(0);
+    let (files, saved) = (n("files"), n("saved"));
+    let rebuilt: Vec<String> = s["rebuilt"].as_array().into_iter().flatten().filter_map(Value::as_str).take(3).map(|r| clip(r, 40)).collect();
+    let (rebuilt, one) = (rebuilt.join(", "), files == 1);
+    let (the_files, them) = if one { ("the file", "it") } else { ("the files", "them") };
+    Some(match (s["can_undo"] == true && saved == files, files) {
+        (true, 0) if rebuilt.is_empty() => return None,
+        (true, 0) => format!("AgentWarden keeps no copy of what a command can rebuild ({rebuilt})."),
+        (true, _) if rebuilt.is_empty() => format!("AgentWarden saved {the_files} first, so Undo can put {them} back."),
+        (true, _) => format!("AgentWarden saved {the_files} first, so Undo can put {them} back, but not what a command can rebuild ({rebuilt})."),
+        _ if n("unclear") > 0 => "AgentWarden could not work out beforehand which files this deletes, so Undo may not bring all of them back.".into(),
+        _ if saved == 0 && files > 0 => format!("AgentWarden has no copy of {the_files}, so Undo cannot bring {them} back."),
+        _ if saved < files || !s["stopped"].is_null() || n("behind") > 0 || s["lost"].as_array().is_some_and(|l| !l.is_empty()) => "AgentWarden could not save everything this deletes, so Undo cannot bring all of it back.".into(),
+        _ if s["git"] == true => "Undo cannot bring back changes from before this session that were never committed.".into(),
+        _ => return None,
+    })
 }
 
 /// What an AI tool read, to follow "Claude Code read".
@@ -391,8 +410,24 @@ mod tests {
         assert!(deletes("allow", "you", all.clone()).ends_with("You allowed it. AgentWarden saved the files first, so Undo can put them back."));
         assert!(deletes("allow", "rule", json!({ "files": 1, "saved": 1, "can_undo": true })).ends_with("AgentWarden saved the file first, so Undo can put it back."));
         let not = |more: Value| { let mut d = all.clone(); d.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); deletes("allow", "you", d) };
-        for s in [not(json!({ "can_undo": false })), not(json!({ "saved": 23 })), not(json!({ "files": 0, "saved": 0 })), not(json!({ "rebuilt": ["node_modules"] })), deletes("ask", "tool", all.clone()), deletes("block", "you", all)] {
-            assert!(!s.contains("saved"), "{s}");
+        // Where nothing is promised it says so, and never that all of it can be put back.
+        for (more, says) in [
+            (json!({ "can_undo": false, "unclear": 1 }), "AgentWarden could not work out beforehand which files this deletes, so Undo may not bring all of them back."),
+            (json!({ "can_undo": false, "unclear": 1, "files": 0, "saved": 0 }), "which files this deletes, so Undo may not bring all of them back."),
+            (json!({ "can_undo": false, "saved": 23, "lost": [{ "why": "secret", "files": 1, "bytes": 9 }] }), "AgentWarden could not save everything this deletes, so Undo cannot bring all of it back."),
+            (json!({ "can_undo": false, "saved": 0 }), "AgentWarden has no copy of the files, so Undo cannot bring them back."),
+            (json!({ "can_undo": false, "stopped": "time" }), "so Undo cannot bring all of it back."),
+            (json!({ "can_undo": false, "behind": 1 }), "so Undo cannot bring all of it back."),
+            (json!({ "can_undo": false, "git": true }), "Undo cannot bring back changes from before this session that were never committed."),
+            (json!({ "rebuilt": ["dist"] }), "so Undo can put them back, but not what a command can rebuild (dist)."),
+            (json!({ "files": 0, "saved": 0, "rebuilt": ["dist"] }), "AgentWarden keeps no copy of what a command can rebuild (dist)."),
+        ] {
+            let s = not(more);
+            assert!(s.ends_with(says) && !s.contains("back. "), "{s}");
+        }
+        // Nothing was there. And of a delete that did not run there is nothing to say.
+        for s in [not(json!({ "can_undo": false, "files": 0, "saved": 0, "missing": 1 })), deletes("ask", "tool", all.clone()), deletes("block", "you", all)] {
+            assert!(!s.contains("Undo") && !s.contains("saved"), "{s}");
         }
         let quiet = ev("guard.check", "daemon", json!({ "tool_id": "codex", "kind": "read", "target": "C:\\proj\\a.txt", "rule": "allow", "decided_by": "rules", "findings": [] }));
         assert_eq!(sentence(&quiet).unwrap(), "Codex wanted to read a file: C:\\proj\\a.txt. Allowed: nothing risky found.");
