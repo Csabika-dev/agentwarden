@@ -22,7 +22,7 @@ use std::time::SystemTime;
 use warden_core::event::Severity;
 use warden_core::guard::{named, tainted_asks, Action, ActionKind, Category, Finding};
 use warden_core::packages::place::{self, Place};
-use warden_core::packages::{known, Named, Registry};
+use warden_core::packages::{known, looks_like, slips_named, Named, Registry};
 use warden_core::taskplan::asked::{asked, Asked, Judged};
 use warden_core::taskplan::installs::{self, Fetch, Install, Places, Step};
 use warden_core::taskplan::TaskPlan;
@@ -58,21 +58,30 @@ pub(super) fn news<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a 
 
 /// The same in a task that calls for installs. Nobody is asked about a name there. What stays a
 /// question: this session changed a list, a lock file or a setting, and now packages come from
-/// another place than the registry. And after hidden instructions a tool the project does not have,
+/// another place than the registry, or one has almost the name of a well-known package. And after
+/// hidden instructions a tool the project does not have,
 /// or a list that is not as it was. (What a command itself names, a place or something new, the
 /// fixed rules ask about.)
 pub(super) fn though_asked_for<'a>(app: &AppRef, s: &SessionView, a: &Action, findings: &'a [Finding]) -> Option<Asked<'a>> {
     let installs: Vec<&Finding> = findings.iter().filter(|f| f.category == Category::Install).collect();
     let finding = *installs.first()?;
     let (said, look) = (said(app, s), Look::new(app, s, a));
-    if let Some((file, mut from)) = look.as_ref().and_then(|l| l.elsewhere(a)) {
-        from.retain(|p| !said.contains(&p.id()));
-        let (parts, covers) = match from.len() {
-            0..=MAX_PLACES => (from.iter().map(Place::id).collect(), "what comes from there is allowed for the rest of this task"),
-            _ => (vec![this_command(s, a, look.as_ref(), true)], "this command is allowed for the rest of this task, until the list of packages changes"),
+    let (file, mut from) = look.as_ref().and_then(|l| l.elsewhere(a)).unwrap_or_default();
+    from.retain(|p| !said.contains(&p.id()));
+    let (list, mut slips) = look.as_ref().and_then(Look::slips).unwrap_or_default();
+    slips.retain(|n| !said.contains(&n.id()));
+    if !from.is_empty() || !slips.is_empty() {
+        let (parts, covers) = match (from.len(), slips.len()) {
+            (n, m) if n + m > MAX_PLACES => (vec![this_command(s, a, look.as_ref(), true)], "this command is allowed for the rest of this task, until the list of packages changes"),
+            (n, m) => {
+                let covers = if n > 0 && m > 0 { "both are allowed for the rest of this task" } else if n > 0 { "what comes from there is allowed for the rest of this task" } else if m > 1 { "these packages are allowed for the rest of this task" } else { "this package is allowed for the rest of this task" };
+                (from.iter().map(Place::id).chain(slips.iter().map(Named::id)).collect(), covers)
+            }
         };
-        if !from.is_empty() && !parts.iter().all(|p| said.contains(p)) {
-            return Some(Asked { finding, unknown: format!("{file} was changed in this session, and now packages come from {}. {}", place::shown(&from), place::NOT_KNOWN), parts, covers });
+        if !parts.iter().all(|p| said.contains(p)) {
+            let places = (!from.is_empty()).then(|| format!("{file} was changed in this session, and now packages come from {}. {}", place::shown(&from), place::NOT_KNOWN));
+            let names = (!slips.is_empty()).then(|| format!("{list} was changed in this session and now names {}", slips_named(&slips)));
+            return Some(Asked { finding, unknown: places.into_iter().chain(names).collect::<Vec<_>>().join(" "), parts, covers });
         }
     }
     // (One reason is enough: where the rules ask because of the hidden instructions, they say so.)
@@ -322,6 +331,37 @@ impl Look {
         let mut seen = HashSet::new();
         from.retain(|x| !before.contains(x) && seen.insert(x.clone()));
         (!from.is_empty()).then_some((file, from))
+    }
+
+    /// The first list this session changed that names something almost as a well-known package is
+    /// called, and all such names. What stood there before the session is none of them.
+    fn slips(&self) -> Option<(String, Vec<Named>)> {
+        let (mut file, mut all, mut seen) = (None, vec![], HashSet::new());
+        for s in &self.at.steps {
+            let Some(d) = s.works_in().map(|d| real_path(&d)) else { continue };
+            let lists: Vec<&str> = match &s.what {
+                Install::Fetch(f) => f.lists.iter().map(String::as_str).collect(),
+                _ => vec!["package.json", "requirements.txt"],
+            };
+            let below = format!("{}/", id_of(&d));
+            let parts = self.changed.iter().filter(|(n, _)| lists.contains(&"package.json") && n.starts_with(&below) && n.ends_with("/package.json") && !n.contains("/node_modules/")).map(|(_, (p, _))| p.clone());
+            for p in self.up(&d).flat_map(|x| lists.iter().map(|l| x.join(l)).collect::<Vec<_>>()).chain(parts) {
+                if !seen.insert(id_of(&p)) || !there(&p) || self.same(&p) {
+                    continue;
+                }
+                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let names = |text: Option<String>| text.map(|t| installs::names_in(&name, &t)).unwrap_or_default();
+                let before: HashSet<String> = names(self.before(&p)).iter().map(Named::id).collect();
+                let new: Vec<Named> = names(text_of(&p, MAX_LIST)).into_iter().filter(|n| !before.contains(&n.id()) && looks_like(n.registry, &n.name).is_some()).collect();
+                if !new.is_empty() {
+                    file.get_or_insert(named(&name, 60));
+                    all.extend(new);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        all.retain(|n| seen.insert(n.id()));
+        file.map(|f| (f, all))
     }
 
     /// A tool that is not there yet comes from the registry.

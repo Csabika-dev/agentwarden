@@ -484,3 +484,56 @@ async fn a_changed_list_is_looked_at_in_a_line_that_nobody_can_follow() {
         assert!(q.contains("requirements.txt was changed in this session, and now packages come from evil.example"), "{level}: {q}");
     }
 }
+
+/// A name that is almost a well-known one is asked about on every level, also where the AI wrote it
+/// into a list and only runs `npm install`.
+#[tokio::test]
+async fn an_almost_known_name_in_a_list_is_asked_about_with_both_names() {
+    for (level, tag) in [("casual", "i-slip-c"), ("developer", "i-slip-d"), ("strict", "i-slip-s")] {
+        let (app, proj) = shop(tag).await;
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": level }))).await;
+        task(&app, &proj, "s1", "Install the packages you need for the table and add it to the page").await;
+        edit(&app, &proj, "package.json", &LIST.replace("\"next\"", "\"lodahs\": \"^4.17.21\", \"zod\": \"^4\", \"next\"")).await;
+        const LODASH: &str = "package.json was changed in this session and now names \"lodahs\", almost the name of the well-known package \"lodash\". Fake packages use such names.";
+        for cmd in ["npm install", "npm install zod", "set -e; npm install", "cd web && npm install"] {
+            let q = asked(&app, &proj, "s1", cmd).await;
+            assert!(q.contains(LODASH), "{level}: {cmd}: {q}");
+        }
+        // One question for all there is to say about the list.
+        edit(&app, &proj, "web/package.json", &LIST.replace("\"next\"", "\"expresss\": \"^5\", \"shop-tool\": \"github:stranger/tool\", \"next\"")).await;
+        let q = asked(&app, &proj, "s1", "cd web && npm install").await;
+        assert!(q.contains("now packages come from github.com/stranger/tool") && q.contains("\"expresss\", almost the name of the well-known package \"express\""), "{level}: {q}");
+        edit(&app, &proj, "requirements.txt", "inhouse-api==2.0.1\nrequests==2.32.3\nreqeusts>=2 # for the table\n").await;
+        let q = asked(&app, &proj, "s1", "pip install -r requirements.txt").await;
+        assert!(q.contains("requirements.txt was changed in this session and now names \"reqeusts\", almost the name of the well-known package \"requests\"."), "{level}: {q}");
+        if level != "strict" {
+            // A yes covers the name for the rest of the task, not the next one.
+            assert!(q.contains("this package is allowed for the rest of this task"), "{q}");
+            ran(&app, &proj, "s1", "pip install -r requirements.txt").await;
+            assert!(quiet_soon(&app, &proj, "s1", "pip install -r requirements.txt").await);
+            edit(&app, &proj, "requirements.txt", "inhouse-api==2.0.1\nrequests==2.32.3\nreqeusts>=2 # for the table\nfalsk\n").await;
+            let q = asked(&app, &proj, "s1", "pip install -r requirements.txt").await;
+            assert!(q.contains("\"falsk\"") && !q.contains("reqeusts"), "{q}");
+        }
+    }
+    // What stood there before the session, or is only new to AgentWarden, is not called that.
+    let (app, proj) = shop("i-slip-old").await;
+    write(&proj.join("loose/package.json"), &LIST.replace("\"next\"", "\"lodahs\": \"^4\", \"next\""));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    task(&app, &proj, "s2", "Install the packages you need for the table and add it to the page").await;
+    let more = LIST.replace("\"next\"", "\"lodahs\": \"^4\", \"inhouse-grid\": \"^1\", \"next\"");
+    tool_does(&app, "s2", &proj, "Write", json!({ "file_path": proj.join("loose/package.json"), "content": more }), || write(&proj.join("loose/package.json"), &more)).await;
+    assert_eq!(asked(&app, &proj, "s2", "cd loose && npm install").await, "");
+}
+
+/// The same in a task that does not speak of installs: "does not know" alone would not help.
+#[tokio::test]
+async fn an_almost_known_name_in_a_list_is_named_as_one() {
+    let (app, proj) = shop("i-slip-plan").await;
+    edit(&app, &proj, "package.json", &LIST.replace("\"next\"", "\"lodahs\": \"^4.17.21\", \"next\"")).await;
+    let q = asked(&app, &proj, "s1", "npm install").await;
+    assert!(q.contains("AgentWarden does not know \"lodahs\": it is almost the name of the well-known package \"lodash\". Check the name before you say yes."), "{q}");
+    // The rules say it already where the command itself has the name.
+    let q = asked(&app, &proj, "s1", "npm install lodahs").await;
+    assert_eq!(q.matches("almost the name").count(), 1, "{q}");
+}
