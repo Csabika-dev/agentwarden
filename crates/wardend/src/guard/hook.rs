@@ -681,7 +681,9 @@ fn does(q: &Question) -> String {
 fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
     let open = crate::asks::MAX_PENDING_PER_SANDBOX;
     let not_asked = format!("The user was not asked about it, because {open} other questions of this session were already waiting for an answer.");
+    let never = by == "rule" && c.mine.findings.iter().any(core::never_allowed);
     let because_of = match by {
+        _ if never => "AgentWarden never lets an AI tool do this, whatever the settings are.",
         "you" => "The user was asked and said no.",
         "no_answer" => "The user was asked and did not answer in time.",
         "too_many" => &not_asked,
@@ -714,6 +716,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         ),
         // The question stood on the page only, and is gone from it: the person may never have seen it.
         "no_answer" => (stop, " You were asked on the AgentWarden page and did not answer in time.".to_string()),
+        _ if never => (stop, " No AI tool may do that. If you really want it, do it yourself.".to_string()),
         _ => (stop, String::new()),
     };
     Outcome {

@@ -168,6 +168,19 @@ async fn everyday_work_passes_silently_and_is_recorded() {
     assert!(call(&app, "GET", &format!("/api/guard/sessions/{key}"), None).await.1["ended"].is_null());
 }
 
+/// Casual only asks about deletes, but not about this one. (The line is judged; nothing runs it.)
+#[tokio::test]
+async fn a_whole_drive_is_refused_without_a_question() {
+    let (app, proj) = setup("g-drive");
+    let line = r#"cmd /c "rd /s /q \"%CD%\old\"""#;
+    let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "PowerShell", json!({ "command": line }))).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny", "{r}");
+    let reason = r["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+    assert!(reason.starts_with("AgentWarden blocked this action: it would delete a whole drive (") && reason.contains("never lets an AI tool do this") && reason.contains("tell the user"), "{reason}");
+    let said = r["systemMessage"].as_str().unwrap();
+    assert!(said.starts_with("AgentWarden blocked this: it would delete a whole drive (") && said.ends_with("If you really want it, do it yourself."), "{said}");
+}
+
 #[tokio::test]
 async fn risky_actions_ask_in_claude_code_or_are_blocked() {
     let (app, proj) = setup("g-risky");
