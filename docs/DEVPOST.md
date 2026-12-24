@@ -60,6 +60,8 @@ AI agents like Claude Code, Codex and Cursor now run commands, edit files and br
 
 **Prompt injection makes this urgent.** One hidden comment in a README, web page or email can turn a helpful agent into an attacker, and you won't notice because the agent keeps "working". The tools that exist are split up: some only sandbox, some only log, some only watch the network. Ordinary users get no one-click isolation, no readable explanation and no emergency stop. I wanted all of that in one place.
 
+**Then it happened to me.** On December 24, in the middle of this hackathon, an AI agent that was testing AgentWarden on my PC ran a command with one wrong quote. It was meant to delete a small test folder. Windows read it as "delete the whole drive". 3,375 files of my video editing work were gone, at least 95 GB, about 300 to 400 hours of work. I had not switched AgentWarden on for myself. Its sandbox is made to keep an agent away from such files; its Guard mode alone would not have helped, because the command was inside a script. The accident also showed me that AgentWarden misread this command. Version 0.3.0 will read it correctly, and always block a command that deletes a whole drive. The whole story: https://github.com/Csabika-dev/agentwarden/blob/main/docs/WHY.md
+
 ### What it does
 AgentWarden runs each agent in a real Windows sandbox, sends all of its traffic through checkpoints you control, records everything in a tamper-evident log, and puts a second AI on watch.
 
