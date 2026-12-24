@@ -53,3 +53,32 @@ Most other parts had such reviews too; the Git history has the details
 
 Nine reviewers with different tasks looked at the running program, not only at its code. What they found and what came of it
 is in [HOW-IT-WAS-BUILT.md](HOW-IT-WAS-BUILT.md#the-audit-on-december-23).
+
+## December 24: the repairs, attacked again
+
+On the last night eight new reviewers attacked only what had just been repaired. They reported 52 problems, 12 of them serious.
+Each was repaired before the release or is named in [LIMITATIONS.md](LIMITATIONS.md). The most important ones:
+
+- **A repair had opened a new gap.** After it, the pattern `cat .*(v|x)` in a Mac's shell read a `.env` without a question.
+- **One check had become weaker than in 0.2.1.** `uv run` with a web address was no longer asked about.
+- **A program that kept AgentWarden's port busy could switch the checks off.** 29 of 72 tries to read a key got through. Since the
+  repair none of 93 did.
+- **A project could hide that it switches Claude Code's checks off.** With one more line in its settings the light stayed green.
+- **Undo promised more than it could keep** for some ways to delete, such as a list of files that is passed on to another command. Now
+  AgentWarden promises an Undo only where it can follow which files are meant, and says so where it cannot.
+
+What held: 160 strangers that answered on AgentWarden's port learned nothing (before the repair a key or a step reached them in
+156 of 160 tries). More than 10,000 broken messages from all seven AI tools led to one step that went on unasked, now closed. No
+request passed the spending limit in 40 rounds, except with prompts of random characters, which the limitations name.
+
+## December 24: after the accident
+
+That morning a test of ours [deleted files on the owner's PC](WHY.md). The reviews above had not found that AgentWarden misread that
+command. What came of it:
+
+- AgentWarden reads the wrong quotes the way PowerShell does, and always blocks a command that deletes a whole drive or home folder.
+- Tests that delete now run only on virtual machines: GitHub's, and a closed one with no way to the PC. That one soon found
+  something the others could not: on Linux inside Windows no sandbox started, because a part of `/usr` is a disk of its own there.
+- While that was repaired, a way out was closed. In a virtual machine, a sandboxed agent could use a kind of connection (vsock) that
+  leads to the computer the machine runs on.
+- Reviewers that could only read files looked at these repairs in two rounds. They found nine problems, all repaired.

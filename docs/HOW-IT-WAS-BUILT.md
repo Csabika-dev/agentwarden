@@ -64,8 +64,8 @@ These findings became the list for [the last round](SUBMISSION.md#built-during-t
 way of working: the parts had been reviewed one by one, but the whole had hardly been used. The nine were AI agents too. They do not
 replace real users or a human security expert.
 
-**What became of them.** A checker that had written none of the repairs tried every finding again on the new version: {{AUDIT_FIXED}} of the
-101 are fixed, {{AUDIT_PARTLY}} in part, and {{AUDIT_LEFT}} stay as they are on purpose.
+**What became of them.** A checker that had written none of the repairs tried every finding again on the new version. What it still found
+open was repaired after that. {{AUDIT_FIXED}} of the 101 are fixed. One is fixed in part: this project has no licence yet.
 
 Then {{REVIEWERS}} new reviewers attacked the repaired version, each one part of it: the rules, the service, the record, the pages, the
 spending limit, Linux and macOS, the way a newcomer goes, and these texts. Sceptics tried to prove their findings wrong. What was left was
@@ -76,6 +76,11 @@ repaired before the release. Three examples:
 - Undo could write through a folder that had become a link in the meantime, for example into the folder with the SSH keys.
 - While AgentWarden was off, another user of the same computer could answer in its name. Now it has to prove who it is before the hook
   program tells it anything.
+
+**Then the repairs themselves.** On the last night eight more reviewers attacked only what had just been repaired. The proof of who
+answers held: 160 strangers on AgentWarden's port learned nothing. But one repair had opened a new gap (after it, `cat .*(v|x)` in a
+Mac's shell read a `.env` without a question), and another had made one thing worse than in 0.2.1 (`uv run` with a web address was no
+longer asked about). Both are closed, each with a test. [More about that night](SECURITY-REVIEW.md#december-24-the-repairs-attacked-again).
 <!-- /POLISH-ROUND -->
 
 ## The working notes
