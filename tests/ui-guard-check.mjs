@@ -883,6 +883,9 @@ check(t.includes('Stop all agents?') && /Claude Code works without AgentWarden i
 await open('project-off');
 await click('What it cannot stop');
 check((await text()).includes('Claude Code works without AgentWarden in shop, so lockdown does not stop it there.'), 'and so does the emergency switch');
+await open('project-perhaps');
+await click('What it cannot stop');
+check((await text()).includes('Claude Code may work without AgentWarden in linked, team and huge, so lockdown may not stop it there.'), 'where it is not sure, it says so');
 
 // The demo says that it is one: its light, its name in the corner, and STOP ALL. It opens on its agent.
 await open('demo');

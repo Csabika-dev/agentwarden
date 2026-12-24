@@ -1413,7 +1413,9 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     let person = c.cred == Cred::User;
     let ignores = chain.ignores.lock().unwrap().clone();
     let untrusted = chain.untrusted.read().unwrap().clone();
-    let mut problems: Vec<String> = chain.lost.lock().unwrap().iter().map(|name| lost_words(name, crate::follow::unread(&chain.dir.join(name))).to_string()).collect();
+    // (While a file is tried again, it is off the list of those that could not be read for a moment.)
+    let held = |name: &str| (|file: &Path| crate::follow::waits(file) || crate::follow::unread(file))(&chain.dir.join(name));
+    let mut problems: Vec<String> = chain.lost.lock().unwrap().iter().map(|name| lost_words(name, held(name)).to_string()).collect();
     if let Some((why, _)) = &*chain.save_error.lock().unwrap() {
         problems.push(format!("AgentWarden cannot write to its own folder ({}), so what it finds and what you decide here will be forgotten when it restarts. The reason: {}", shown(&chain.dir), rules::clean(why, 160)));
     }
