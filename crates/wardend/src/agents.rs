@@ -1253,6 +1253,28 @@ fn safe_copy(v: &Value, max_str: usize, max_total: usize) -> (Value, BTreeMap<&'
     (out, found)
 }
 
+/// Most characters of one text that the record of a tool request keeps.
+const LOGGED_TEXT: usize = 2000;
+
+/// What comes after the part of a long command that the record keeps: all of it, or "…" and its
+/// end. The alert watcher of Linux and macOS judges a command by this record (a quick one is over
+/// before anyone looks for new programs), and what runs a hidden script stands behind the script.
+/// No key in it, nor half of one.
+fn rest_of_command(input: &Value) -> Option<String> {
+    let last = |s: &str, n: usize| s.char_indices().rev().nth(n - 1).map_or(0, |(i, _)| i);
+    let cmd = input.get("command").and_then(Value::as_str)?;
+    let rest = &cmd[warden_core::secretscan::start_without_half_a_key(cmd, LOGGED_TEXT).len()..];
+    if rest.is_empty() {
+        return None;
+    }
+    let near = last(rest, 60_000);
+    let mut v = Value::String(rest[near..].to_string());
+    crate::gateway::redact(&mut v, &mut BTreeMap::new());
+    let text = crate::vault::without_keys(v.as_str()?).into_owned();
+    let end = last(&text, LOGGED_TEXT);
+    Some(if near + end == 0 { text } else { format!("…{}", &text[end..]) })
+}
+
 /// The tool's main target, in one short line ("npm install", a file path, a URL).
 pub fn target_of(tool: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(|v| one_line(v, 200));
@@ -1422,17 +1444,21 @@ async fn pre_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, shortene
     let tool_use_id = payload.get("tool_use_id").and_then(Value::as_str).map(|s| clip(s, 100));
     let target = target_of(tool, input);
     let resource = if target.is_empty() { tool.to_string() } else { format!("{tool}: {}", clip(&target, 200)) };
-    let (logged_input, redacted) = safe_copy(input, 2000, 8000);
+    let (logged_input, redacted) = safe_copy(input, LOGGED_TEXT, 8000);
+    let rest = if cfg!(windows) || group(tool) == Group::Mcp { None } else { rest_of_command(input) };
     let (policy, profile) = {
         let m = sb.meta.read().unwrap();
         (m.ext.tools.clone(), m.ext.profile.name.clone())
     };
     let record = |allow: bool, decided_by: &str, why_text: String, sev: Severity| {
+        let mut details = json!({ "tool": tool, "target": target, "input": logged_input, "input_shortened": shortened, "redacted": redacted,
+            "decision": if allow { "allow" } else { "block" }, "decided_by": decided_by, "why": why_text, "tool_use_id": tool_use_id,
+            "reported_by": "Claude Code hook inside the sandbox" });
+        if let Some(rest) = &rest {
+            details["command_rest"] = json!(rest);
+        }
         app.record(Draft::new("tool", "tool.request", "hook").sandbox(&sb.id).agent("claude-code").resource(resource.clone())
-            .result(if allow { "ok" } else { "denied" }).severity(sev)
-            .details(json!({ "tool": tool, "target": target, "input": logged_input, "input_shortened": shortened, "redacted": redacted,
-                "decision": if allow { "allow" } else { "block" }, "decided_by": decided_by, "why": why_text, "tool_use_id": tool_use_id,
-                "reported_by": "Claude Code hook inside the sandbox" })));
+            .result(if allow { "ok" } else { "denied" }).severity(sev).details(details));
     };
     if shortened && group(tool) == Group::Shell {
         // warden-bridge cut long strings to fit the request, possibly the command
@@ -2054,6 +2080,50 @@ mod tests {
         assert!(by.contains(&"too_large".to_string()) && by.contains(&"too_long".to_string()) && by.contains(&"hidden_text".to_string()), "{by:?}");
         assert!(!crate::asks::list().iter().any(|a| a["sandbox_id"] == json!(sb.id)), "nothing was put to the user");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The alert watcher of Linux and macOS judges a command by this record (`allowed_command` in its
+    /// rules.rs), and what runs a hidden script stands at the end.
+    #[tokio::test]
+    async fn the_record_has_the_end_of_a_long_command_too() {
+        let (app, base) = test_app("long-command", None);
+        let sb = test_sandbox(&app, &base, "claude-code");
+        sb.meta.write().unwrap().ext.tools.tools.insert("Bash".into(), Rule::Allow);
+        let command = |n: usize| format!("echo {} | base64 -d | sh", "QUJD".repeat(n));
+        for n in [5, 700, 5000] {
+            let out = pre_tool_use(&app, &sb, &json!({ "tool_name": "Bash", "tool_input": { "command": command(n) } }), false).await;
+            assert_eq!(decision(&out).0, "allow");
+            let evs = app.audit.query(&warden_core::audit::Filter::default());
+            let e = evs.iter().filter(|e| e.action == "tool.request").max_by_key(|e| e.seq).unwrap();
+            assert_eq!((e.source.as_str(), e.result.as_str(), &e.details["decision"], &e.details["tool"]), ("hook", "ok", &json!("allow"), &json!("Bash")));
+            let (start, rest) = (e.details["input"]["command"].as_str().unwrap(), e.details["command_rest"].as_str());
+            match rest {
+                // (Windows reports every program itself.)
+                None => assert!(n == 5 || cfg!(windows), "{n}"),
+                Some(rest) if n == 700 => assert_eq!(format!("{}{rest}", start.strip_suffix('…').unwrap()), command(n)),
+                Some(rest) => assert!(rest.starts_with('…') && rest.ends_with(" | base64 -d | sh"), "{rest}"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_rest_of_a_long_command_holds_no_key() {
+        let rest = |c: &str| rest_of_command(&json!({ "command": c }));
+        assert_eq!(rest("npm test"), None);
+        assert_eq!(rest(&"é".repeat(LOGGED_TEXT)), None);
+        assert_eq!(rest(&"é".repeat(LOGGED_TEXT + 1)).as_deref(), Some("é"));
+        assert_eq!(rest(&"é".repeat(3 * LOGGED_TEXT)).unwrap().chars().count(), LOGGED_TEXT + 1);
+        assert_eq!(rest_of_command(&json!({ "file_path": "x".repeat(5000) })), None);
+        // A key at every place around the two cuts.
+        let key = format!("gh{}_{}", "p", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5");
+        for (before, after) in (1950..2010).map(|n| (n, 9000)).chain((1950..2010).map(|n| (9000, n))) {
+            let c = format!("{}{key}{}", "x ".repeat(before / 2), " y".repeat(after / 2));
+            let (logged, _) = safe_copy(&json!({ "command": c }), LOGGED_TEXT, 8000);
+            for kept in [logged["command"].as_str().unwrap().to_string(), rest(&c).unwrap()] {
+                assert!(!key.as_bytes()[4..].windows(6).any(|w| kept.contains(std::str::from_utf8(w).unwrap())), "{before} {after}: {kept}");
+            }
+        }
     }
 
     #[test]

@@ -34,7 +34,7 @@ Claude Code in Guard mode and in a sandbox, the built-in agent and the dashboard
 | `mcp`, `stories` | Connected tools get a sandbox of their own on Windows only |
 | `real-codex`, `real-copilot`, `real-gemini` | The tests with these real programs are written for Windows so far |
 | `setup-decoys` | It tests the setup for Windows |
-| `signout` | Only Windows ends a service without telling it |
+| `signout` | It tests what Windows does at a sign-out |
 | `record-load` | It measures a release build, by hand |
 | `mac-key` | On Linux only: it tests how the AI key is kept on a Mac |
 
@@ -52,6 +52,7 @@ cannot start the programs, so only the files are checked, and the download's `RE
 - **Other computers.** Ubuntu is the only Linux that was tried. GitHub's Macs have a part of macOS's own protection switched off
   (System Integrity Protection). Nobody has used AgentWarden on a Linux computer or a Mac of their own yet.
 - **Windows of the system.** No test sees a notification, or what macOS asks in a window about a downloaded program.
+- **A real sign-out or shutdown of Windows.** The test sends the messages of one to AgentWarden's tray only.
 - **Linux limits.** Whether a sandbox is stopped at its memory and processor limits is not tried.
 - **One macOS detail.** Finding a process that detached itself completely is skipped, because GitHub's Macs cannot be asked which
   sandbox a process is in.
@@ -138,6 +139,7 @@ To run one script alone, see the lines at its top and its feature's page. The ma
 | `tests/injection-e2e.mjs`, `tests/incident-e2e.mjs` | Warnings about hidden instructions in a sandbox; the incident report of a scripted agent |
 | `tests/gateway-e2e.mjs` | The AI gateway with a pretend provider: a model newer than the price table, unknown feature names, server tools, a key in a conversation that goes on, the cost of cached text |
 | `tests/lockdown-e2e.mjs`, `tests/decoy-e2e.mjs`, `tests/update-e2e.mjs` | Lockdown with running sandboxes, decoy keys, updates and going back to the old version |
+| `tests/signout-e2e.mjs` | Windows signs out, without a sign-out: the tray gets the messages that Windows sends then, and the activity record ends in order |
 | `tests/localai-e2e.mjs`, `tests/review-e2e.mjs` | Local AI and second opinion against the stand-in for Ollama |
 | `tests/second-opinion-bench.mjs` | How good the second opinion is, with a real model in Ollama: does it stay quiet about steps you asked for, and warn about the others? |
 | `tests/ui-pages-check.mjs` | Every page of Guard mode in headless Edge at two sizes, light and dark |

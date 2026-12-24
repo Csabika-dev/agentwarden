@@ -591,7 +591,17 @@ fn seen_twice_is_one_finding() {
     let v = r.verdict();
     // A fingerprint shows the missing entries up to #9, the head file up to #10.
     assert_eq!((v.state, v.kind, v.also.len()), (State::Mismatch, Some("cut_and_continued"), 1), "{v:?}");
-    assert!(v.sentence.contains("the record went up to #9, but only #1 to #6 are left of what it held then"), "{}", v.sentence);
+    let left = "the record went up to #9, but only #1 to #6 are left of what it held then";
+    assert!(v.sentence.contains(left), "{}", v.sentence);
+    // A fast computer does all of that in the millisecond that the entry about it names.
+    let named = ts(&r.log().snapshot().found.unwrap().ts).unwrap();
+    let mut close = r.anchors();
+    assert_eq!(close.iter().map(|a| a.seq).collect::<Vec<_>>(), [0, 9, 7]);
+    for (n, a) in close.iter_mut().enumerate() {
+        a.time = named + Duration::microseconds(300 * n as i64 + 1);
+    }
+    let c = r.verdict_with(&close, None, &[]);
+    assert!(c.sentence.contains(left), "{}", c.sentence);
     let key = v.key.clone().unwrap();
     assert!(v.also[0].starts_with("head:10:") && v.also[0] != key);
     // One answer closes both.
@@ -686,6 +696,28 @@ fn a_file_that_was_emptied_and_taken_away_is_not_called_complete() {
     r.answer(KNOWN_ACTION, serde_json::json!({ "key": v.key }));
     let v = r.verdict();
     assert!(v.gap() && v.known.is_none() && v.sentence.contains("A part of it had been removed before that. AgentWarden wrote the rest again, so entries are missing."), "{v:?}");
+}
+
+/// A number as high as numbers go: there is none after it, and that must not stop anything (a
+/// debug build ended there).
+#[test]
+fn a_planted_number_is_only_a_finding() {
+    for (at, name) in [(10, "the last entry"), (5, "one in the middle")] {
+        let mut r = Runs::new();
+        r.start(10).kill();
+        let mut lines = r.lines();
+        let mut e: Event = serde_json::from_str(&lines[at - 1]).unwrap();
+        e.seq = u64::MAX;
+        e.hash = compute_hash(&e);
+        lines[at - 1] = serde_json::to_string(&e).unwrap();
+        std::fs::write(&r.path, lines.join("\n") + "\n").unwrap();
+        r.start(3);
+        let v = r.verdict();
+        assert_eq!((v.state, v.records), (State::Mismatch, r.lines().len() as u64), "{name}: {v:?}");
+        let c = r.log().check_full();
+        assert!(!c.report.ok && !c.mark.is_empty() && !verify_file(&r.path).ok && r.log().query(&crate::audit::Filter::default()).len() > 3, "{name}: {c:?}");
+        assert_eq!(check_file(&r.path).result, FileResult::Broken, "{name}");
+    }
 }
 
 #[test]

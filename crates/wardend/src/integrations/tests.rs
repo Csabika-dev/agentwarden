@@ -839,7 +839,9 @@ async fn a_project_without_agentwarden_turns_the_light_yellow_until_it_is_mended
     // Everywhere else it is checked, and "Protect again" would not help here.
     let entry = claude().await;
     assert_eq!((entry["status"].as_str(), entry["level"].as_str(), &entry["gap"], &entry["next_step"]), (Some("protected"), Some("full"), &Value::Null, &Value::Null));
-    let folder = code.join("shop").display().to_string();
+    // Its real place: on a Mac, the folder for temporary files is a link.
+    let folder = entry["unchecked"][0]["folder"].as_str().unwrap().to_string();
+    assert_eq!(std::fs::canonicalize(&folder).unwrap(), std::fs::canonicalize(code.join("shop")).unwrap());
     assert_eq!(entry["unchecked"], json!([{ "name": "shop", "folder": folder, "file": shop, "line": 3, "on_purpose": false }]));
     assert_eq!(yellow["protected"], json!(["claude-code"]));
     // "Mark as seen" does not take that away. It is recorded once, not at every look.

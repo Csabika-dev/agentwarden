@@ -561,7 +561,12 @@ fn nobody_can_take_away_what_the_daemon_has_open() {
 #[test]
 fn a_log_that_is_taken_away_all_the_time_is_written_again_now_and_then() {
     let d = Dir::with(20);
-    let log = d.open_as(Limits { again: Duration::from_millis(500), ..SMALL });
+    // Half a minute, which no computer is too slow for. The test itself sets the clock forward.
+    let log = d.open_as(Limits { again: Duration::from_secs(30), ..SMALL });
+    let half_a_minute_later = || {
+        let mut g = log.inner.lock().unwrap();
+        g.brought_back = g.brought_back.unwrap().checked_sub(Duration::from_secs(30));
+    };
     let take = || std::fs::remove_file(d.log()).unwrap();
     take();
     log.record(draft(21));
@@ -571,7 +576,7 @@ fn a_log_that_is_taken_away_all_the_time_is_written_again_now_and_then() {
     // Not yet: the record waits, and that is no secret.
     assert!(!d.log().exists() && log.look() == 1 && log.write_health().pending == 1 && !log.write_health().ok);
     assert_eq!(log.query(&Filter { limit: Some(1), ..Default::default() })[0].resource.as_deref(), Some("thing-23."));
-    std::thread::sleep(Duration::from_millis(550));
+    half_a_minute_later();
     assert_eq!((log.look(), d.events().len()), (2, 24));
     assert!(log.verify().ok && log.write_health().ok);
     // There is no later time for the last one.

@@ -24,7 +24,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Local, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, SubsecRound, TimeZone, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -266,6 +266,12 @@ pub struct Input<'a> {
 /// Allowed between a record's own time and the time of its fingerprint.
 const SLACK: Duration = Duration::seconds(2);
 
+/// The time of a fingerprint as the record would have written it: with milliseconds, the rest cut
+/// off. Compared as it is, it would seem to be later than an entry of the same millisecond.
+fn as_recorded(t: DateTime<Utc>) -> DateTime<Utc> {
+    t.trunc_subsecs(3)
+}
+
 fn local(t: DateTime<Utc>) -> DateTime<Local> {
     t.with_timezone(&Local)
 }
@@ -424,7 +430,7 @@ impl Own {
     /// The records in question.
     fn range(&self) -> (Option<u64>, Option<u64>) {
         match self.what {
-            What::Missing { up_to } => (Some(self.end.0 + 1), Some(up_to)),
+            What::Missing { up_to } => (Some(self.end.0.saturating_add(1)), Some(up_to)),
             What::Another { seq } => (None, Some(seq)),
             What::NoHead | What::PutBack { .. } => (None, None),
         }
@@ -446,7 +452,7 @@ impl Own {
             What::Missing { up_to } => {
                 let ended = if self.end.0 == 0 { "was empty".into() } else { format!("ended at #{}", self.end.0) };
                 format!("{}: AgentWarden had written up to #{up_to}, but when it started{on}, the record {ended}. {LOST}",
-                    if up_to == self.end.0 + 1 { "The newest entry is missing" } else { "The newest entries are missing" })
+                    if up_to == self.end.0.saturating_add(1) { "The newest entry is missing" } else { "The newest entries are missing" })
             }
             What::Another { seq } => format!("The record is not the one that AgentWarden left: when it started{on}, entry #{seq} was another one than it had noted. An older copy that was put back can cause that, and so can somebody who changes the record."),
             What::NoHead => format!("When AgentWarden started{on}, the small file that remembers where the record ends was missing or damaged. So it cannot say whether the newest entries were all there. A power cut can cause that, and so can somebody who removes entries."),
@@ -611,9 +617,9 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     // Where the record ended when a later start opened it, if that was before this fingerprint's
     // place: no more than that is left of what there was. Only that tells two seconds apart.
     let ended = |a: &Anchor| {
-        let noticed = own.iter().filter_map(|o| Some((o.at?, o.end.0)));
-        let began = good.iter().filter(|s| s.why == Why::Start).map(|s| (s.time, s.seq));
-        noticed.chain(began).filter(|(t, end)| *t >= a.time && *end < a.seq).map(|(_, end)| end).min()
+        let noticed = own.iter().filter(|o| o.at.is_some_and(|t| t >= as_recorded(a.time))).map(|o| o.end.0);
+        let began = good.iter().filter(|s| s.why == Why::Start && s.time >= a.time).map(|s| s.seq);
+        noticed.chain(began).filter(|end| *end < a.seq).min()
     };
     // Its place now holds a record written after the fingerprint: the old one is gone.
     let written_later = |a: &Anchor| ended(a).is_some() || time_at.get(&a.seq).copied().flatten().is_some_and(|x| x > a.time + SLACK);
@@ -640,11 +646,11 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         }
     } else if let Some(low) = rewritten.iter().min_by_key(|a| a.seq) {
         let t = rewritten.iter().map(|a| a.time).max().expect("not empty");
-        let floor = known_good(low.seq, Some(low.time)).map_or(0, |a| a.seq);
+        let from = known_good(low.seq, Some(low.time)).map_or(0, |a| a.seq).saturating_add(1);
         while_stopped = true;
         v.kind = Some("rewritten");
-        (v.from_seq, v.to_seq) = (Some(floor + 1), Some(low.seq));
-        v.sentence = format!("The record was rewritten after {}: something in {} was changed, added or removed.", when(t), records(floor + 1, low.seq));
+        (v.from_seq, v.to_seq) = (Some(from), Some(low.seq));
+        v.sentence = format!("The record was rewritten after {}: something in {} was changed, added or removed.", when(t), records(from, low.seq));
         v.notes.push("Its own chain was recomputed to fit, so only the fingerprint kept outside AgentWarden's folder shows it.".into());
         if reached > end {
             v.notes.push(format!("It also ends too early: it once went up to #{reached}, now it ends at #{end}."));
@@ -655,17 +661,17 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         while_stopped = true;
         if ours.iter().all(|a| a.seq > end) && kept == end {
             v.kind = Some("cut");
-            (v.from_seq, v.to_seq) = (Some(end + 1), Some(reached));
+            (v.from_seq, v.to_seq) = (Some(end.saturating_add(1)), Some(reached));
             v.sentence = format!("The newest entries are missing: on {}, the record went up to #{reached}, now it ends at #{end}. {LOST}", when(t));
         } else {
             v.kind = Some("cut_and_continued");
-            (v.from_seq, v.to_seq) = (Some(kept + 1), Some(reached));
+            (v.from_seq, v.to_seq) = (Some(kept.saturating_add(1)), Some(reached));
             v.sentence = format!("Entries are missing: on {}, the record went up to #{reached}, but only #1 to #{kept} are left of what it held then. Everything after that is newer. {LOST}", when(t));
         }
     } else if let Some((s, _)) = i.head.as_ref().filter(|(s, h)| i.pending == 0 && (*s != end || *h != end_hash)) {
         if *s > end {
             v.kind = Some("cut");
-            (v.from_seq, v.to_seq) = (Some(end + 1), Some(*s));
+            (v.from_seq, v.to_seq) = (Some(end.saturating_add(1)), Some(*s));
             v.sentence = format!("The newest records are missing from the file: AgentWarden's own count is at #{s}, but the file ends at #{end}.");
         } else {
             v.kind = Some("rewritten");
@@ -786,7 +792,7 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     let last = |o: &Own, why: Why| good.iter().any(|a| a.why == why && a.seq == o.end.0 && a.hash == o.end.1);
     let mut open: Vec<&Own> = vec![];
     for o in &own {
-        match answers.get(&o.key).filter(|a| a.proof.is_some() || oldest.is_none_or(|t| a.at.is_some_and(|x| x < t))) {
+        match answers.get(&o.key).filter(|a| a.proof.is_some() || oldest.is_none_or(|t| a.at.is_some_and(|x| x < as_recorded(t)))) {
             Some(a) if a.person => v.past.push(Past { kind: o.kind(), sentence: o.sentence(&when), known: rfc(a.proof.or(a.at).unwrap_or(i.now)) }),
             Some(_) => {}
             // The run before ended in order with exactly this record, and none began after it.

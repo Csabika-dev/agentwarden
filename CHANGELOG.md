@@ -32,8 +32,8 @@ What is new in each version, in plain words. The full list of commits is on
   `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
 - **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
   folder, or by asking the program that keeps the login (`gh auth token`). There were also ways to send a file away and
-  to start a downloaded program. Our test holds {{MISS_TOTAL}} risky actions that the documents promise to notice: 0.2.1
-  missed {{MISS_OLD}} of them, this version misses {{MISS_NEW}}.
+  to start a downloaded program. Our test holds 228 risky actions that today's documents promise to notice:
+  0.2.1 missed 83 of them, this version misses none.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end. So are commands inside a longer text (`<<EOF`), behind a comment, or written with
   the curly quotes and long dashes of a web page.
@@ -63,8 +63,8 @@ What is new in each version, in plain words. The full list of commits is on
   `git push https://<key>@github.com/me/x`. Now everything in front of the `@` is hidden.
 - **A very long command was checked only up to a certain point,** and one nested very deeply could end the program that
   answers. Now AgentWarden asks about a command that it cannot check to the end, and Strict refuses it.
-- **A yes to a command with many steps also counted for another one** that began with the same six steps. Now it counts
-  for that command only.
+- **A yes to a command with many steps also counted for another one** that began with the same six steps, and a yes to a
+  very long address for every other that began like it. Now it counts for that command, or that address, only.
 - **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
   it is refused. And a "no" that AgentWarden's helper program gives by itself, for example during a lockdown while
   AgentWarden is closed, now has the form that each tool understands: Antigravity, Cursor and Grok could go on after it.
@@ -108,8 +108,8 @@ What is new in each version, in plain words. The full list of commits is on
   told not to follow what it says.
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
   pass otherwise. The same goes for "don't delete anything".
-- **Fewer questions about ordinary work:** of {{DAY_TOTAL}} ordinary actions in our test, the Casual level asks about
-  {{DAY_NEW}}. Version 0.2.1 asked about {{DAY_OLD}} of the same ones. One yes to a project's `.env` file counts for the session.
+- **Fewer questions about ordinary work:** of 370 ordinary actions in our test, the Casual level asks about 27.
+  Version 0.2.1 asked about 95 of the same ones. One yes to a project's `.env` file counts for the session.
 - **The Casual level asks before a delete outside the project,** and before one whose files it cannot save first. Taking
   back your changes to single files with `git restore` needs no question: they are saved, and Undo brings them back.
 - **A tool that your project already has** is no longer called an install when an AI tool runs it with `npx`. The question
@@ -143,8 +143,12 @@ What is new in each version, in plain words. The full list of commits is on
   other hidden script still pauses the agent.
 - Claude Code works in a sandbox without a project folder, too. Before, on Windows, it could not write a file, and its
   commands ended with "Access is denied".
-- What Claude Code starts by itself with each command no longer counts towards the alert "20 programs started within 10
-  seconds". An ordinary run could reach it.
+- An ordinary build, or a few quick commands, no longer pauses the agent. The alert for many new programs comes from 100
+  within 10 seconds (before: 20), once in a run and without a pause, and what Claude Code starts by itself does not count.
+  "Many files deleted" leaves out the sandbox's own temporary files and folders that a command makes again, such as
+  `node_modules` and `target`.
+- On Linux and macOS, a suspicious command of Claude Code in a sandbox could be over before the alert watcher saw it. Now
+  its commands are checked before they run.
 - With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
 - An agent that you stop, or that ends, takes its open questions with it. Before, they stayed on the page, and a late
   "Always allow" still put the site on its list.
@@ -173,9 +177,16 @@ What is new in each version, in plain words. The full list of commits is on
 - The incident report can be read in a narrow window.
 - When you sign out of Windows or shut it down, AgentWarden writes its last entry first. Before, the record ended in the
   middle, as if something had stopped it.
+- When the activity record cannot be opened, for example because another program is using it, AgentWarden names the file
+  and says what to do. Before, it was "Access is denied" and nothing else.
 - The record no longer says "You" for what the security test did with its own sandbox.
 - A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
-- In Claude Code, the line about what a task may do now says that it comes from AgentWarden.
+- In Claude Code, the line about what a task may do now says that it comes from AgentWarden. During a pause or a
+  lockdown it says that first: until then, nothing in it is asked, or allowed.
+- A question that you did not see in time says so in the AI tool's window ("You were asked on the AgentWarden page and did
+  not answer in time"). Before, it read as if you had said no.
+- A question says "for the rest of this task" only where a yes really counts that long.
+- A full disk no longer leaves empty files behind in AgentWarden's folder. Old ones are removed at the next start.
 - Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
   a note was changed.
 - Long decimal numbers reach a sandbox's AI exactly as they were written. Before, about one in nine numbers with 16 or 17

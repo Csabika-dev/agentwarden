@@ -11,10 +11,9 @@ out from the command's text which files it names, before the command runs. Then 
   > (310 MB) in Documents. AgentWarden saves them first, so Undo can put them back.
 
 - **saves them first**, under Guard mode's usual limits, so **Changes and Undo** can put them back;
-- **asks before a delete outside the project**, in every profile (the question above). Quiet are only
-  folders for throwaway files, caches of programs, folders a command can rebuild (`node_modules`, see
-  below) and files the session made itself;
-
+- **asks before a delete outside the project**, in every profile (the question above). Quiet in Casual and
+  Developer are only folders for throwaway files, caches of programs, folders a command can rebuild
+  (`node_modules`, see below) and files the session made itself;
 - **asks first when it cannot save them all**, inside the project too, in every profile, and says so plainly:
 
   > AgentWarden: Claude Code wants to delete a file or folder in the project: media. It deletes 2 files
@@ -32,6 +31,15 @@ It covers `rm`, `rmdir`, `del`, `erase`, `rd`, `Remove-Item` (and its aliases), 
 `cd /d` included). Paths with quotes, spaces, wildcards, brace lists and ranges (`{a,b}`, `{1..3}`),
 `~+`, PowerShell comma lists (`media,keep.txt`) and every short form of `-Recurse` (`-r`, `-re`) are read
 the way Bash, PowerShell and cmd read them.
+
+It also covers deletes that something else does for the command: `tar --remove-files`, `zip -m`, `7z -sdel`,
+`rclone purge` of a folder on this PC, `forfiles /c "cmd /c del @file"`, `fd -x rm`, `npx rimraf`,
+`git rebase -x "rm ..."`, `[IO.File]::Delete(...)` and `(Get-Item ...).Delete()` in PowerShell, and a command that code
+on the line starts (`python -c`, `node -e`).
+
+**What holds no files that could be counted** is asked about on every level, and nothing of it is saved: emptying
+the Recycle Bin, deleting a virtual machine or a WSL system. (Docker volumes and databases: see
+[Publish guard](publish-guard.md).) `rmdir` of an empty folder is no loss and is not asked about.
 
 **`**` in the middle of a path** (`rm src/**/*.log`) stands for one folder in Git Bash and PowerShell, and for any
 depth in zsh, a Mac's own shell, and in Bash where `globstar` is on. On Linux and macOS, and in a command that turns
@@ -55,11 +63,14 @@ out. Outside a project only names nobody keeps settings in count as rebuilt: `~/
 
 `git reset --hard`, `git clean -f`, `git checkout .`, `git checkout -- <files>` and `git restore` throw away
 work that was never committed. AgentWarden does not run git to find out what. It saves the files in the
-repository (or in the folder or files the command names) that changed since this session started, going by
-the time each file was last changed. Files a command names directly are saved whenever they were changed.
-The question says this, and also says what it cannot do:
+repository (or in the folder the command names) that changed since this session started, going by
+the time each file was last changed. The question says this, and also says what it cannot do:
 
 > Changes from before this session that were never committed cannot be saved.
+
+Files that a command names one by one (`git restore cart.ts`, `git checkout -- a.js b.js`) are saved as they
+are, whenever they were changed, so Undo can put them back. Up to five of them are a small step, like `rm` of the
+same files ([Automatic permissions](auto-permissions.md)).
 
 ## When it asks
 
@@ -105,7 +116,8 @@ Each check's record in **Activity** has a `deletes` part: files, bytes, place, h
 many links it hits (and how many it may go through), and how many named targets were not there.
 `can_undo` is true only when every counted file is saved and nothing else is at stake: it is false when
 something cannot be saved, counting stopped, a target could not be worked out, a delete may go on behind a
-link, or a git command throws away work (work from before the session is never saved). The first 20 copies of one delete are recorded one by one; the rest as one record:
+link, or a git command throws away more than files it names (of the rest, work from before the session is never
+saved). The first 20 copies of one delete are recorded one by one; the rest as one record:
 "AgentWarden kept copies of 1,223 more files (305 MB) in "...\old" before Claude Code deleted them, so you
 can put them back." **Changes** lists every file, and those that cannot come back with the reason.
 
@@ -117,10 +129,12 @@ can put them back." **Changes** lists every file, and those that cannot come bac
 - **The count is from the moment before the command runs.** Files that appear between the count and the
   command are not saved.
 - **At most 1 second and 20,000 files and folders per command** are looked at, and **at most 2,000 files**
-  are saved; beyond that the question says AgentWarden cannot undo it.
+  are saved; beyond that the question says AgentWarden cannot undo it. A command that names more than 1,000
+  files or folders is asked about for that alone.
 - **Git is read from the disk, not asked.** "Changed since this session started" goes by each file's time
   of change, with 2 seconds to spare. A file that was changed and set back to an older time is missed.
-  Changes from before the session, and the state of git's own index and branches, are not saved.
+  Changes from before the session (but for files the command names), and the state of git's own index and
+  branches, are not saved.
 - **Undo puts files back as they were when the session first touched them**, the same as for every other
   change in Guard mode. It does not undo what git itself changed (branches, the index, the reflog).
 - **Links, junctions, secrets, cloud files and network shares are never copied**, and what is behind a

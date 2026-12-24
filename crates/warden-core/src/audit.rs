@@ -1177,7 +1177,7 @@ impl AuditLog {
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&new);
-                    let first = (g.seq + 1).saturating_sub(g.pending.len() as u64);
+                    let first = g.seq.saturating_add(1).saturating_sub(g.pending.len() as u64);
                     if let Some(d) = Self::failed(&mut g, first, format!("the log's file was deleted or replaced while it was open here, and could not be written again: {e}")) {
                         self.record_internal(&mut g, d);
                     }
@@ -1211,7 +1211,8 @@ impl AuditLog {
     }
 
     fn record_locked(&self, g: &mut Inner, d: Draft) -> Event {
-        g.seq += 1;
+        // (Saturating, here and below: a number as high as numbers go can only be planted.)
+        g.seq = g.seq.saturating_add(1);
         let mut ev = Event {
             seq: g.seq,
             id: uuid::Uuid::new_v4().to_string(),
@@ -1499,7 +1500,7 @@ impl AuditLog {
 
     /// The oldest record that a query looks at.
     fn lowest(&self, w: &Wanted, g: &Inner) -> u64 {
-        if w.all { 1 } else { (g.seq + 1).saturating_sub(self.limits.reach).max(1) }
+        if w.all { 1 } else { g.seq.saturating_add(1).saturating_sub(self.limits.reach).max(1) }
     }
 
     /// What a check of the file compares with, taken at one moment: the file can then be read up
@@ -1682,9 +1683,9 @@ impl AuditLog {
             Some((Some(*first), format!(
                 "audit log writes have been failing since {since} ({error}): {queued} record(s) from #{first} exist only in memory and are not on disk yet")))
         } else if at.pending > 0 {
-            Some((Some(r.records + 1), format!("{queued} record(s) not written to disk ({} dropped)", at.dropped)))
+            Some((Some(r.records.saturating_add(1)), format!("{queued} record(s) not written to disk ({} dropped)", at.dropped)))
         } else if r.records != at.seq || r.head_hash != at.hash {
-            Some((Some(r.records.min(at.seq) + 1), format!(
+            Some((Some(r.records.min(at.seq).saturating_add(1)), format!(
                 "the log on disk ends at #{} ({}) but the daemon's head is #{} ({}): records were removed from the end of the log or the file was replaced",
                 r.records, short(&r.head_hash), at.seq, short(&at.hash))))
         } else if !self.head_file_fits() {
@@ -1873,7 +1874,7 @@ impl ScanReport {
     pub fn digest(&self, head: Option<(u64, &str)>) -> String {
         let mut marks = self.marks.clone();
         let ahead = match (&self.tail, head) {
-            (Some((seq, hash)), Some((s, h))) if *seq <= s && (*seq != s || hash != h) => Some(link_mark((*seq, hash), (s + 1, h))),
+            (Some((seq, hash)), Some((s, h))) if *seq <= s && (*seq != s || hash != h) => Some(link_mark((*seq, hash), (s.saturating_add(1), h))),
             _ => None,
         };
         if self.breaks == 0 && ahead.is_none() {
@@ -1898,9 +1899,10 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
     let mut out = ScanReport { good_hash: prev.clone().unwrap_or_else(|| GENESIS.into()), ..Default::default() };
     for (i, raw) in r.split(b'\n').enumerate() {
         let mut found: Option<Break> = None;
+        let next = last_seq.saturating_add(1);
         let mut fail = |kind, seq, reason: String| {
             if found.is_none() {
-                found = Some(Break { kind, seq, expected: last_seq + 1, reason });
+                found = Some(Break { kind, seq, expected: next, reason });
             }
         };
         let (raw, dead) = match raw {
@@ -1917,7 +1919,7 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
         let (mut line, mut link) = (None, None);
         match &parsed {
             Err(why) => {
-                fail(BreakKind::Unreadable, Some(last_seq + 1), why.clone());
+                fail(BreakKind::Unreadable, Some(next), why.clone());
                 prev = None;
             }
             Ok(v) => {
@@ -1927,8 +1929,8 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
                     if seq.is_none_or(|s| s <= last_seq) {
                         fail(BreakKind::Order, seq, format!("sequence out of order: {seq:?} after {last_seq}"));
                     }
-                } else if !resync && seq != Some(last_seq + 1) {
-                    fail(BreakKind::Order, seq, format!("sequence gap: expected {} got {:?}", last_seq + 1, seq));
+                } else if !resync && seq != Some(next) {
+                    fail(BreakKind::Order, seq, format!("sequence gap: expected {next} got {seq:?}"));
                 }
                 let claimed_prev = v.get("prev_hash").and_then(|h| h.as_str());
                 if prev.is_some() && claimed_prev != prev.as_deref() {
@@ -1943,7 +1945,7 @@ pub fn scan<R: BufRead>(r: R, from: ScanFrom, stop: bool, mut each: impl FnMut(&
                 }
                 let good = own.is_some();
                 let hash = own.or_else(|| v.get("hash").and_then(|h| h.as_str()).map(str::to_string)).unwrap_or_default();
-                last_seq = seq.unwrap_or(last_seq + 1);
+                last_seq = seq.unwrap_or(next);
                 prev = if picked { None } else { Some(hash.clone()) };
                 line = Some((last_seq, hash, v.get("ts").and_then(|t| t.as_str()).unwrap_or(""), good));
             }

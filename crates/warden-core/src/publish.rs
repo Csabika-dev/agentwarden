@@ -1012,7 +1012,8 @@ fn git(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     for s in &mut out[before..] {
         s.inline_config |= inline;
         if s.other_repo.is_none() {
-            s.other_repo = other.as_deref().map(kept);
+            // Not shortened: it is compared with the project's folder, and a yes to it is for it alone.
+            s.other_repo = other.as_deref().map(safe);
         }
         s.fed |= ctx.more_args && s.kind == Kind::Push;
     }
@@ -1651,9 +1652,18 @@ pub struct Concern {
     pub reason: String,
 }
 
-/// Text for a key: the characters of an address key, nothing else, at most 120.
+/// The longest text in a key.
+const MAX_KEY_PART: usize = 120;
+
+/// Text for a key: the characters of an address key, nothing else. A longer one ends with a
+/// fingerprint of all of it: a yes to one address is no yes to every other that begins like it.
 fn key_part(s: &str) -> String {
-    let k: String = s.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@') { c } else { '_' }).take(120).collect();
+    let s = s.to_lowercase();
+    let mut k: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@') { c } else { '_' }).collect();
+    if k.len() > MAX_KEY_PART {
+        k.truncate(MAX_KEY_PART - 17);
+        k = format!("{k}-{}", &crate::memory::sha256_hex(s.as_bytes())[..16]);
+    }
     if k.is_empty() { "-".into() } else { k }
 }
 
@@ -1795,7 +1805,7 @@ pub fn concerns(steps: &[Step], k: &Known, tool: &str, changes: &mut Changes) ->
 
 /// The `dest:` addresses a yes to a question with this key covers (keys are joined with `+`).
 pub fn approved_addresses(key: &str) -> Vec<String> {
-    key.split('+').filter_map(|k| k.strip_prefix("dest:")).filter(|a| !a.is_empty() && a.len() <= 120 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@'))).map(str::to_string).collect()
+    key.split('+').filter_map(|k| k.strip_prefix("dest:")).filter(|a| !a.is_empty() && a.len() <= MAX_KEY_PART && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@'))).map(str::to_string).collect()
 }
 
 #[cfg(test)]
