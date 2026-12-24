@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::State as St;
 use axum::routing::{get, post};
+use warden_core::guard::GuardConfig;
 
 use super::*;
 
@@ -171,9 +172,8 @@ async fn problems_are_reported_in_plain_words() {
     assert_eq!(ask_for(&ai, &data, "s", "small:latest", "BROKEN").await, None);
     assert!(ai.shared.lock().unwrap().last_error.is_some());
 
-    // nothing listens on this port
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let off = LocalAi::new(Ollama::at_port(closed));
+    let (_taken, nobody) = crate::testdir::nobody();
+    let off = LocalAi::new(Ollama::at_port(nobody.port()));
     assert_eq!(error(preview(&off, "small:latest", "site").await), "Ollama is not running on this PC.");
     let _ = std::fs::remove_dir_all(&data);
 }

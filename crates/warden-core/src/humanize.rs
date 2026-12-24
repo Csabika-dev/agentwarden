@@ -16,6 +16,12 @@ pub struct Human {
     pub tone: &'static str,
 }
 
+/// What follows the sentence of an entry that stands for `n` of its kind (`repeated`: a program can
+/// make thousands of them in a second, and the AI gateway writes one).
+pub fn within_seconds(n: u64) -> String {
+    if n > 1 { format!(" ({n} times within 10 seconds)") } else { String::new() }
+}
+
 pub fn describe(e: &Event) -> Human {
     use crate::{hz_agents, hz_changes, hz_guard, hz_integrations, hz_lab, hz_localai, hz_mcp, hz_setup, hz_trust, hz_update, hz_anomaly, hz_chain, hz_health, hz_lockdown, hz_memory, hz_netwatch, hz_review, hz_vault, hz_decoy, hz_runlater, hz_publish, hz_auditcheck};
     let summary = hz_agents::sentence(e)
@@ -42,6 +48,7 @@ pub fn describe(e: &Event) -> Human {
         .or_else(|| hz_publish::sentence(e))
         .or_else(|| hz_auditcheck::sentence(e))
         .unwrap_or_else(|| sentence(e));
+    let summary = summary + &within_seconds(e.details.get("repeated").and_then(Value::as_u64).unwrap_or(1));
     let tone = hz_agents::tone(e)
         .or_else(|| hz_mcp::tone(e))
         .or_else(|| hz_changes::tone(e))
@@ -333,6 +340,14 @@ fn why_blocked(r: &str) -> &str {
     }
 }
 
+/// With a capital letter at its start and a full stop at its end.
+fn full_sentence(t: &str) -> String {
+    let t = t.trim();
+    let mut c = t.chars();
+    let t = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    if t.ends_with(['.', '!', '?']) { t } else { format!("{t}.") }
+}
+
 fn sentence(e: &Event) -> String {
     let who = actor(e);
     let res = e.resource.clone().unwrap_or_default();
@@ -438,11 +453,12 @@ fn sentence(e: &Event) -> String {
             if host.is_empty() {
                 format!("Blocked a network request from the agent: {why}.")
             } else {
-                format!("Blocked the agent from connecting to {host}: {why}.{sus}")
+                let others = if d(e, "other_addresses") == Some(&Value::Bool(true)) { " and other addresses" } else { "" };
+                format!("Blocked the agent from connecting to {host}{others}: {why}.{sus}")
             }
         }
         // ---- approvals
-        "approval.requested" => format!("The agent wants to connect to {host}, which is not on any list. Waiting for you to allow or block it."),
+        "approval.requested" => format!("The agent wants to connect to {host}, which is not on any list. AgentWarden asked you whether to allow it."),
         "approval.decided" => {
             let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
             let rem = d(e, "remember").and_then(Value::as_bool).unwrap_or(false);
@@ -456,6 +472,7 @@ fn sentence(e: &Event) -> String {
         }
         "approval.flood" => "The agent is asking for permission too often; extra requests are refused automatically so you are not spammed.".into(),
         // ---- AI API
+        "api.request" if ds(e, "path").as_deref() == Some("/v1/messages/count_tokens") => format!("The agent asked how long a request to the AI model ({}) would be. That is free.", res.trim_start_matches("anthropic:")),
         "api.request" => format!("The agent sent a request to the AI model ({}).", res.trim_start_matches("anthropic:")),
         "api.response" => {
             let model = ds(e, "model").unwrap_or_else(|| res.trim_start_matches("anthropic:").to_string());
@@ -506,12 +523,13 @@ fn sentence(e: &Event) -> String {
         },
         "sandbox.start" => format!("{who} started the agent in its sandbox. It reaches no website and none of your files unless you allow it."),
         "sandbox.exited" => "The agent's program ended.".into(),
+        "sandbox.start_failed" => format!("The agent could not start. {}", full_sentence(reason.as_deref().unwrap_or("The reason is not known"))),
         // The alert watcher names itself in the reason it sends: the sentence already says who.
         "sandbox.pause" => format!("{who} paused the agent. It does nothing until you resume it.{}", because(&reason.map(|r| r.trim_start_matches("AgentWarden analyzer: ").to_string()))),
         "sandbox.resume" => format!("{who} resumed the agent."),
         "sandbox.terminate" if e.result == "error" => format!("{who} tried to stop the agent, but some of its programs still run."),
         "sandbox.terminate" => format!("{who} stopped the agent and all of its programs."),
-        "sandbox.network" => {
+        "sandbox.network" | "network.disconnect" | "network.reconnect" => {
             if d(e, "connected").and_then(Value::as_bool).unwrap_or(true) {
                 format!("{who} let the agent use the network again. AgentWarden checks every website.")
             } else {
@@ -565,7 +583,9 @@ fn sentence(e: &Event) -> String {
         "audit.export" => format!("{who} exported the activity record."),
         "audit.recovered" | "audit.write_recovered" => "The activity record recovered from an interrupted write; the damaged part was set aside.".into(),
         "audit.write_failed" => "WARNING: AgentWarden could not write to the activity record.".into(),
-        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match its last saved state. It may have been cut short or replaced.".into(),
+        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match what AgentWarden had noted about its end. Entries may be missing. A power cut can cause that, and so can somebody who removes entries.".into(),
+        "audit.file_replaced" => format!("WARNING: a file of the activity record was deleted, moved or replaced while AgentWarden was running. AgentWarden wrote it again.{}",
+            if d(e, "complete").and_then(|c| c.as_bool()) == Some(false) { " Entries are missing: a part of it had been removed before." } else { " No entry is missing." }),
         "monitor.error" => format!("A monitor had a problem.{}", because(&ds(e, "error"))),
         _ => {
             let words = e.action.replace(['.', '_'], " ");
@@ -655,6 +675,9 @@ mod tests {
             ("denied by user (or approval timed out / sandbox disconnected)", "you said no, or nobody answered in time"),
             ("too many requests waiting for approval (8); denied", "too many questions were waiting for an answer already"),
             ("lockdown is on; request denied", "lockdown is on"),
+            ("lockdown is on: every waiting question was answered \"no\"", "lockdown is on"),
+            ("the agent was stopped", "the agent was stopped"),
+            ("the agent's permissions were taken back", "the agent's permissions were taken back"),
             ("lockdown is on: network access is cut for every sandbox", "lockdown is on"),
             ("sandbox network was disconnected; request denied", "you disconnected this agent from the network"),
             ("sandbox networking was disconnected while the request waited for approval", "you disconnected this agent from the network"),
@@ -666,6 +689,23 @@ mod tests {
         ] {
             assert_eq!(net("network.blocked", "blocked", json!({"reason": reason})), format!("Blocked the agent from connecting to example.com: {said}."), "{reason}");
         }
+        let many = json!({"reason": "not on the allowlist", "repeated": 300, "other_addresses": true});
+        assert_eq!(net("network.blocked", "blocked", many), "Blocked the agent from connecting to example.com and other addresses: it is not on your allowed list. (300 times within 10 seconds)");
+    }
+
+    #[test]
+    fn what_was_done_to_a_sandbox() {
+        let said = |action: &str, source: &str, result: &str, details: Value| {
+            let mut e = ev(action);
+            (e.source, e.result, e.details) = (source.into(), result.into(), details);
+            describe(&e).summary
+        };
+        assert_eq!(said("network.disconnect", "user", "ok", json!({ "connected": false, "message": "x" })), "You cut the agent off from the network, including open connections.");
+        assert_eq!(said("network.reconnect", "user", "ok", json!({ "connected": true })), "You let the agent use the network again. AgentWarden checks every website.");
+        assert_eq!(said("sandbox.resume", "daemon", "ok", json!({})), "AgentWarden resumed the agent.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({ "reason": "Windows did not find the program C:\\nope\\agent.exe." })), "The agent could not start. Windows did not find the program C:\\nope\\agent.exe.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({ "reason": "folder not found: C:\\shop" })), "The agent could not start. Folder not found: C:\\shop.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({})), "The agent could not start. The reason is not known.");
     }
 
     #[test]
@@ -677,6 +717,8 @@ mod tests {
         };
         assert_eq!(api("api.redaction", json!({"redacted": {"aws_access_key": 1}})), "The agent tried to send a key or password (AWS access key) to the AI. AgentWarden took it out before anything left this PC.");
         assert_eq!(api("api.blocked", json!({"reason": "no provider API key configured"})), "AgentWarden refused a request of the agent to the AI: no API key is set.");
+        assert_eq!(api("api.blocked", json!({"reason": "request names no model", "repeated": 37})), "AgentWarden refused a request of the agent to the AI: request names no model. (37 times within 10 seconds)");
+        assert!(api("api.request", json!({"path": "/v1/messages/count_tokens"})).starts_with("The agent asked how long a request to the AI model"));
         assert_eq!(api("api.blocked", json!({"reason": "budget of $5.00 reached ($5.0123 spent); further requests will be refused"})), "AgentWarden refused a request of the agent to the AI: the spending limit of $5.00 is reached.");
         assert_eq!(api("api.blocked", json!({"reason": "request names no model"})), "AgentWarden refused a request of the agent to the AI: request names no model.");
     }

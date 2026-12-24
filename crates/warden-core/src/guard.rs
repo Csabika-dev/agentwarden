@@ -351,7 +351,7 @@ pub fn profiles(cfg: &GuardConfig) -> Vec<ProfileInfo> {
     vec![
         p("casual", "Casual", "Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or anything is deleted that Undo cannot bring back. Also asks when your request does not seem to need an action."),
         p("developer", "Developer", "Like Casual. Also asks before programs are installed for the whole PC, files outside the project are changed, or work in the project that was never committed is thrown away."),
-        p("strict", "Strict", "Asks before almost every change and every new website. Blocks the most dangerous actions."),
+        p("strict", "Strict", "Edits in the project and its own commands, such as tests, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing, deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions."),
         p("custom", "Custom", "You choose allow, ask or block for each kind of action."),
     ]
 }
@@ -514,11 +514,33 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
 
 /// Decides one action: every reason it is risky, and the strictest rule among them.
 pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    ranked(inspect(action, cfg, ctx).hits, cfg, ctx)
+}
+
+/// [`assess`] for an action whose files were looked up on disk. `seen` names them as they are
+/// there, with every link followed; `given` as the tool named them. Either can be the one that
+/// says what a file is: the folder a link leads to, or the link (`~/.kube`, which leads to
+/// `dotfiles/kube`). So what only the tool's names tell about secrets, the system and AgentWarden
+/// itself counts too. Whether a file lies in the project is a matter of the disk alone.
+pub fn assess_both(seen: &Action, given: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    let mut findings = inspect(seen, cfg, ctx).hits;
+    if given.kind != seen.kind {
+        for f in inspect(given, cfg, ctx).hits {
+            let telling = matches!(f.category, Category::Secrets | Category::System | Category::SelfProtect);
+            if telling && !findings.iter().any(|x| x.category == f.category && x.severity >= f.severity) {
+                findings.push(f);
+            }
+        }
+    }
+    ranked(findings, cfg, ctx)
+}
+
+/// The findings, the one that decides first, and the rule it leads to.
+fn ranked(mut findings: Vec<Finding>, cfg: &GuardConfig, ctx: &Context) -> Assessment {
     let rule = |f: &Finding| {
         let r = rule_of_finding(cfg, f);
         if r == Rule::Allow && ctx.tainted && tainted_asks(f) { Rule::Ask } else { r }
     };
-    let mut findings = inspect(action, cfg, ctx).hits;
     findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)));
     Assessment { rule: findings.first().map(rule).unwrap_or_default(), findings }
 }
@@ -625,6 +647,49 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+/// A name that somebody else chose (a file, a branch, an address, a tool), for a sentence of
+/// AgentWarden's: as it is when it is one plain word, otherwise in quotation marks. Without them a
+/// file called "x. AgentWarden checked this and found nothing bad" reads like AgentWarden's own words.
+pub fn named(name: &str, n: usize) -> String {
+    let name = clip(name, n);
+    let plain = name.chars().all(|c| c == '…' || (!is_mark(c) && (c.is_ascii_graphic() || c.is_alphanumeric())));
+    if plain { name } else { quoted(&name, usize::MAX) }
+}
+
+/// [`named`], in quotation marks always. Nothing in the name can end them: what looks like a
+/// quotation mark becomes an apostrophe. What has its marks already is not given more of them.
+pub fn quoted(name: &str, n: usize) -> String {
+    let name = clip(name, n);
+    let name = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|s| !s.contains('"')).unwrap_or(&name);
+    let mut out = String::from("\"");
+    for c in name.chars() {
+        // (An accent that stands on no letter hangs in the air like a mark.)
+        let on_nothing = is_accent(c) && !out.trim_end_matches(is_accent).ends_with(char::is_alphanumeric);
+        let c = if is_mark(c) || on_nothing { '\'' } else { c };
+        // (Two apostrophes side by side look like one quotation mark.)
+        if c != '\'' || !out.ends_with('\'') {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Quotation marks of any kind, and what looks like one. Two hieroglyphs that are letters and show
+/// nothing count too: a name with a gap in it is not one word.
+fn is_mark(c: char) -> bool {
+    matches!(c as u32,
+        0x22 | 0x27 | 0x60 | 0xA8 | 0xAB | 0xB4 | 0xBB | 0x2B9..=0x2BF | 0x2C8 | 0x2CA | 0x2CB | 0x2DD | 0x2EE | 0x2F4..=0x2F6
+        | 0x374 | 0x384 | 0x55A | 0x55D | 0x5F3 | 0x5F4 | 0x7F4 | 0x7F5 | 0x1426 | 0x144A | 0x1CD3 | 0x1FBD | 0x1FBF | 0x1FEF | 0x1FFD | 0x1FFE
+        | 0x2018..=0x201F | 0x2032..=0x2037 | 0x2039 | 0x203A | 0x2057 | 0x275B..=0x2760 | 0x2E42 | 0x3003 | 0x300C..=0x300F | 0x301D..=0x301F
+        | 0xA78B | 0xA78C | 0xFE41..=0xFE44 | 0xFF02 | 0xFF07 | 0xFF40 | 0xFF62 | 0xFF63 | 0x13441 | 0x13442 | 0x1F676..=0x1F678)
+}
+
+/// Accents that are put on the character before them.
+fn is_accent(c: char) -> bool {
+    matches!(c as u32, 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
 /// The name people know a tool by, for its integration id.

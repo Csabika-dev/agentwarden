@@ -15,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::guard::Rule;
+use crate::guard::{quoted, Rule};
 use crate::known_sites::{service_at, KNOWN_SITES};
 use crate::policy;
 
@@ -631,7 +631,7 @@ pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Co
     let (flag, t, j) = flagged.into_iter().next()?;
     let host = shown(&t.host, 80);
     let ip = j.ip.map(|ip| ip.to_string());
-    let place = ip.clone().unwrap_or_else(|| format!("\"{host}\""));
+    let place = ip.clone().unwrap_or_else(|| quoted(&host, 80));
     let this = match mention {
         Mention::Contact => "This would contact",
         Mention::Named => "This names",
@@ -645,7 +645,7 @@ pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Co
         Flag::OwnPort => format!("{this} AgentWarden's own port {} on this computer.", own_port.unwrap_or_default()),
     };
     if !matches!(flag, Flag::OddAddress | Flag::OwnPort) && ip.as_deref().is_some_and(|ip| !host.eq_ignore_ascii_case(ip) && host.trim_matches(['[', ']']) != ip) {
-        reason.push_str(&format!(" It was written as \"{host}\"."));
+        reason.push_str(&format!(" It was written as {}.", quoted(&host, 80)));
     }
     match keys.len() {
         1 => {}
@@ -911,7 +911,8 @@ pub enum What {
     Tried,
     /// A request that was counted as `Tried` has been answered since.
     Answered,
-    Refused(String),
+    /// Why, and how many times: one record of the proxy can stand for many.
+    Refused(String, u64),
     Announced,
     /// Announced, and the person was asked first.
     Asked,
@@ -1074,8 +1075,8 @@ impl Book {
                 h.count += 1;
                 h.asked += 1;
             }
-            What::Refused(why) => {
-                h.refused += 1;
+            What::Refused(why, times) => {
+                h.refused = h.refused.saturating_add(times);
                 h.reason = Some(shown(&why, 160));
             }
         }
@@ -2092,7 +2093,7 @@ mod tests {
         let mut book = Book::default();
         let host = |what| Sight { seen: Seen::Proxy, host: Some("evil.example".into()), ip: None, port: Some(443), program: None, flag: None, what };
         book.note(AgentKind::Sandbox, "sb1", host(What::Connected), "2026-12-20T10:00:00.000Z");
-        book.note(AgentKind::Sandbox, "sb1", host(What::Refused(format!("blocked\r\n{}", "x".repeat(500)))), "2026-12-20T10:00:01.000Z");
+        book.note(AgentKind::Sandbox, "sb1", host(What::Refused(format!("blocked\r\n{}", "x".repeat(500)), 1)), "2026-12-20T10:00:01.000Z");
         let h = &book.agents[0].hosts[0];
         assert_eq!((h.count, h.refused), (1, 1));
         assert!(h.reason.as_ref().unwrap().len() == 160 && !h.reason.as_ref().unwrap().contains('\n'));

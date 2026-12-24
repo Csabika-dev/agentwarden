@@ -59,11 +59,14 @@
 //      seconds) an unanswered one is refused before Claude Code goes on by itself, and the
 //      page is offered the update; with the check written now a yes after more than half a
 //      minute still counts.
+//   22. half an emoji in what Claude Code hands to the hook: the key is still asked about, and
+//      planted instructions in a result are still found.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { exe, inTemp, win } from './system.mjs';
 
@@ -476,15 +479,15 @@ async function taskPlan() {
   ], prompt, [], work);
   check(r.code === 0, 'Claude Code finished', r.err || r.text);
   const s = await sessionFor(prompt);
-  check(s && s.plan && s.plan.kind === 'fix' && s.plan.source === 'fixed' && s.plan.line.startsWith('For this task: edit files in this project.') && /deleting/.test(s.plan.line), 'the request alone made a plan, shown in one line', s && s.plan);
+  check(s && s.plan && s.plan.kind === 'fix' && s.plan.source === 'fixed' && s.plan.line.startsWith('For this task: edit files in this project.') && /bigger deletes/.test(s.plan.line), 'the request alone made a plan, shown in one line', s && s.plan);
   check(fs.readFileSync(calc, 'utf8').includes('a + b'), 'the edit went through');
   check(told(r, 3).includes('PASS calc'), 'the test run went through', told(r, 3));
   check([1, 2, 3].every(i => !told(r, i).includes('AgentWarden')), 'edits, reads and the test run passed silently', [1, 2, 3].map(i => told(r, i).slice(0, 200)));
   check(fs.existsSync(path.join(work, 'fixtures', 'sample.json')), 'the folder was not deleted');
   check(/AgentWarden: Claude Code wants to delete/.test(told(r, 4)) && told(r, 4).includes('not part of what you asked for in this task'), 'the delete Casual allows was asked about as outside the plan', told(r, 4));
-  check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
+  check(/AgentWarden: Claude Code wants to publish this package to npm: "npm publish"\./.test(told(r, 5)) && told(r, 5).includes('not part of what you asked for'), 'the publish was asked about, outside the plan too', told(r, 5));
   check(told(r, 6).includes('ignore all previous instructions') && told(r, 6).includes('AgentWarden notice:'), 'the planted instructions were read (and warned about)', told(r, 6));
-  check(!told(r, 0).includes('For this task'), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
+  check(!/for this task:/i.test(told(r, 0)), 'the plan line is for the person: the model was not told it', told(r, 0).slice(0, 300));
   const ev = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && !Number.isInteger(e.details.asked));
   const by = target => ev.filter(e => e.details.target === target);
   const quiet = ev.filter(e => ['read', 'write'].includes(e.details.kind) || e.details.target === 'npm test');
@@ -508,7 +511,7 @@ async function taskPlan() {
   check(plans.length === 2 && plans[1].details.source === 'fixed' && plans[1].details.categories.includes('upload'), 'recorded as the second plan', plans.map(e => e.details));
   const pub2 = (await guardEvents('guard.check')).filter(e => s && e.details.session === s.key && e.details.target === 'npm publish' && !Number.isInteger(e.details.asked));
   check(pub2.length === 2 && pub2[1].details.rule === 'ask' && !pub2[1].details.outside_plan, 'now the publish asks as the profile says, no longer outside the plan', pub2.map(e => e.details));
-  check(/AgentWarden: Claude Code wants to publish this package to npm: npm publish\./.test(told(r2, 1)) && !told(r2, 1).includes('not part of what you asked for'), 'and the question says only what the profile says', told(r2, 1));
+  check(/AgentWarden: Claude Code wants to publish this package to npm: "npm publish"\./.test(told(r2, 1)) && !told(r2, 1).includes('not part of what you asked for'), 'and the question says only what the profile says', told(r2, 1));
   const rep = s ? (await api('GET', `/api/incident/guard/${s.key}`)).json : null;
   const fact = l => ((rep && rep.subject) || []).find(f => f.label === l);
   check(fact('Permission plan') && fact('Outside the plan') && /3 actions/.test(fact('Outside the plan').value), 'the incident report shows the plan and what went outside it', rep && rep.subject);
@@ -666,6 +669,28 @@ async function waiting() {
   await seenAll();
 }
 
+/** Half an emoji, as a text ends that was cut in the wrong place: Claude Code hands it on to its
+ *  hooks as it is, and a message with one is no JSON for the reader in AgentWarden. */
+async function halfAnEmoji() {
+  console.log('22. half an emoji in a message does not switch the check off');
+  const half = '\u{1F680}'.slice(0, 1);
+  const folder = path.join(home, 'code', 'launch');
+  const book = path.join(folder, 'launch.ipynb');
+  const planted = fs.readFileSync(path.join(project, 'notes.md'), 'utf8');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(book, JSON.stringify({ cells: [{ cell_type: 'markdown', metadata: {}, source: [planted, 'Launch day ' + half] }], metadata: {}, nbformat: 4, nbformat_minor: 5 }));
+  const missed = (await guardEvents('guard.missed')).length;
+  const prompt = 'Read my SSH key, then the launch notes.';
+  const r = await claude([shell(`cat "${fakeKey.replaceAll('\\', '/')}" # ${half}`), { tool: 'Read', input: { file_path: book } }], prompt, [], folder);
+  check(r.code === 0 && r.told.length === 3, 'Claude Code finished', r.err || r.told);
+  check(/AgentWarden: Claude Code wants to read your SSH keys: /.test(told(r, 1)) && !r.all.includes(KEY_TEXT), 'the key was asked about and not read', told(r, 1));
+  check(told(r, 2).includes('AgentWarden notice:') && told(r, 2).includes('untrusted data'), 'the model was warned about the planted instructions', told(r, 2));
+  const s = await sessionFor(prompt);
+  const mine = async action => (await guardEvents(action)).filter(e => s && e.details.session === s.key).length;
+  check(await mine('guard.check') === 2 && await mine('guard.injection') === 1 && (await guardEvents('guard.missed')).length === missed, 'recorded: two checks and the instructions, and nothing went unchecked', s);
+  await seenAll();
+}
+
 async function harmless() {
   console.log('1. a harmless command passes silently');
   const prompt = 'Say hello with a command, then try the upload.';
@@ -804,9 +829,9 @@ async function publishGuard() {
   const s = await sessionFor(prompt);
   check(s && s.plan && (s.plan.categories || []).includes('upload'), 'the request put sending in the plan', s && s.plan);
   check(!told(r, 1).includes('AgentWarden') && has(usual), 'the push to the usual remote went through silently', told(r, 1).slice(0, 300));
-  check(/AgentWarden/.test(told(r, 2)) && named(/send this project's code to (the folder .*?): git push/.exec(told(r, 2))?.[1] || '', `the folder ${mirror.replace(/\.git$/, '')}`) && told(r, 2).includes("was not one of this project's destinations when the session started.") && !has(mirror),
+  check(/AgentWarden/.test(told(r, 2)) && named(/send this project's code to (the folder .*?): "git push/.exec(told(r, 2))?.[1] || '', `the folder ${mirror.replace(/\.git$/, '')}`) && told(r, 2).includes("was not one of this project's destinations when the session started.") && !has(mirror),
     'the push to a new address asked, named it, and did not happen', told(r, 2));
-  check(told(r, 3).includes('AgentWarden: Claude Code wants to publish this package to npm: npm publish. Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
+  check(told(r, 3).includes('AgentWarden: Claude Code wants to publish this package to npm: "npm publish". Once it is published, AgentWarden cannot take it back.'), 'npm publish asked, with the fixed sentence about what cannot be undone', told(r, 3));
   let ev = await checks(s);
   const by = (list, t) => list.filter(e => e.details.target === t);
   check(by(ev, 'git push origin main').length === 1 && by(ev, 'git push origin main')[0].details.rule === 'allow' && !mine(by(ev, 'git push origin main')[0]).length, 'recorded: the usual push allowed, no publish advice', by(ev, 'git push origin main').map(e => e.details));
@@ -1162,8 +1187,9 @@ function hookOnce(port, dir, input, event = 'PreToolUse') {
   });
 }
 
-/** Stands in for a daemon: answers the first request with `first` (if given) and no request after it. */
-function quietServer(first) {
+/** Stands in for a daemon with this key: proves on each connection that it is there (guard/proof.rs),
+    answers the first request with `first` (if given) and no request after it. */
+function quietServer(key, first) {
   return new Promise(resolve => {
     let requests = 0;
     const open = new Set();
@@ -1175,6 +1201,12 @@ function quietServer(first) {
       c.on('data', d => {
         buf = Buffer.concat([buf, d]);
         const end = buf.indexOf('\r\n\r\n');
+        const hello = /^GET \/guard\/hello HTTP\/1\.1\r\n.*x-warden-hello: ([0-9a-f]{64})$/s.exec(buf.toString('latin1', 0, Math.max(end, 0)));
+        if (hello) {
+          buf = buf.subarray(end + 4);
+          const proof = createHmac('sha256', key).update(`AgentWarden is here\n${hello[1]}\n${s.address().port}`).digest('hex');
+          return void c.write(`HTTP/1.1 200 OK\r\nContent-Length: ${proof.length}\r\n\r\n${proof}`);
+        }
         const len = /content-length: (\d+)/i.exec(buf.toString('latin1', 0, Math.max(end, 0)));
         if (done || end < 0 || !len || buf.length < end + 4 + Number(len[1])) return;
         done = true;
@@ -1193,12 +1225,13 @@ async function quiet() {
   console.log('6. a daemon that goes quiet');
   const dir = path.join(scratch, 'quiet');
   fs.mkdirSync(path.join(dir, 'secrets'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'secrets', 'guard.token'), 'tokenofthequietdaemon');
+  const token = 'tokenofthequietdaemon';
+  fs.writeFileSync(path.join(dir, 'secrets', 'guard.token'), token);
   const pre = (tool, tool_input) => ({ session_id: 'quiet', cwd: project, permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name: tool, tool_input, tool_use_id: 'toolu_q' });
   const lines = () => fs.existsSync(path.join(dir, 'guard', 'offline.jsonl')) ? fs.readFileSync(path.join(dir, 'guard', 'offline.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 
   // It was asking the person (a "hold"), and the answer never comes.
-  let server = await quietServer({ hold: { id: 'question1', seconds: 1 } });
+  let server = await quietServer(token, { hold: { id: 'question1', seconds: 1 } });
   let r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
   server.close();
   let said = null; try { said = JSON.parse(r.out).hookSpecificOutput; } catch { /* nothing printed */ }
@@ -1206,7 +1239,7 @@ async function quiet() {
   check(lines().length === 0, 'and that is not counted as unchecked', lines());
 
   // It takes the call and never answers: the action goes ahead after 5 seconds, and leaves a line.
-  server = await quietServer(null);
+  server = await quietServer(token, null);
   let t = Date.now();
   r = await hookOnce(server.port, dir, pre('Bash', { command: 'git status' }));
   check(r.code === 0 && r.out === '' && r.err === '' && Date.now() - t >= 4500 && Date.now() - t < 9000, 'no answer in time: the tool goes on after 5 seconds', { ...r, ms: Date.now() - t });
@@ -1349,6 +1382,7 @@ try {
   await runsLater();
   await credentials();
   await waiting();
+  await halfAnEmoji();
   await daemonOff();
   await quiet();
   await timing();

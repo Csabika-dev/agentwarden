@@ -146,8 +146,12 @@ that connects (`curl`, `wget`, `ping`, `nc`, `ssh`, `Invoke-WebRequest` and the 
 | Sentences for the audit records | `crates/warden-core/src/hz_netwatch.rs` |
 | The page | `crates/wardend/static/ui-netwatch.js` |
 
-**Sandboxes.** The proxy already records every connection and refusal of a sandbox in the audit
-log. A background job (`follow::spawn`) hands the `network.connect`, `network.http` and
+**Sandboxes.** The proxy already records the connections and refusals of a sandbox in the audit
+log. A refused connection costs a program nothing, so it can cause thousands in a second. The first
+20 are recorded one by one. Those that follow become one record every ten seconds with their number
+(`repeated`), and the list counts it as that many. If they went to different addresses, the record
+names the last one (`other_addresses`), and the list counts the others without a name. Addresses that
+stand out have records of their own, so a crowd of others cannot hide them. A background job (`follow::spawn`) hands the `network.connect`, `network.http` and
 `network.blocked` records to the list. The list keeps the number of the newest record it holds, in
 the same file. At start AgentWarden reads every newer record again from the audit log, so a crash or
 a power cut between a record and the next save loses nothing and counts nothing twice. A site name
@@ -276,7 +280,7 @@ alert watcher could change here.
 |---|---|---|
 | "Not watching connections outside sandboxes right now" | The last look failed, or the watcher has not come back from one (the reason is given). Sandboxes are not affected. | `GET /api/network/status`: `last_error`, `last_look_age_s`. If it stays, restart AgentWarden. |
 | "Part of this computer's list of connections could not be read" | One of the two tables (IPv4 or IPv6) failed. Connections of that kind are not seen. | Same route, `problems`. |
-| "The protection settings could not be read" | Guard mode could not use `<data>\guard.json` when AgentWarden started (it kept it as `guard.json.bad`), so the standard settings apply. The page takes Guard mode's settings as Guard mode uses them, not from a second read of the file. | Open the Protection page and save the settings again. |
+| "The protection settings could not be read" | Guard mode could not use `<data>\guard.json` when AgentWarden started, and there are no earlier settings to go on with. Until you save them again it is as careful as on the Strict level, also about devices in your own network. The page takes Guard mode's settings as Guard mode uses them, not from a second read of the file. | Open the Protection page and save the settings again. |
 | "This list could not be saved" | Disk full, folder read-only, or another program holds the file. The page still works. | Free space; the next save clears the notice. |
 | "… flagged connections are listed below but not yet in the activity record" | The hourly limit of that kind was reached. | Read the page; the records follow when there is room. |
 | `questions.odd_address` grows quickly | A harmless way of writing an address is being read as a trick. | Report the command; meanwhile a yes covers that spelling for the session. |

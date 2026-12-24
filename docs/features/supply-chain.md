@@ -45,6 +45,9 @@ Open **AI add-ons** in the dashboard.
   "the quick look". Once you have checked a project yourself, later looks at
   session start use the dashboard's limits, so they never put less in the
   place of your fuller result.
+- A project that switches off the hooks of Claude Code cannot be noticed that way:
+  the quick look begins with a hook. The Protection page looks for that setting by
+  itself ([integrations.md](integrations.md#claude-code-without-agentwarden)).
 - When a check is already running, a second one is not started, and the page
   says so.
 
@@ -97,9 +100,10 @@ characters that cannot be seen is refused too.
   shown, but ignores, "not trusted" marks and what the check remembers are gone
   after a restart. Free disk space or repair the folder's permissions; the
   message goes away with the next successful write.
-- **"… was damaged and has been started again".** One of the files below was
-  not readable at start. It was renamed to `<name>.bad-<time>`, nothing was
-  deleted. Marks and ignores have to be made again.
+- **"… could not be read and has been started again".** One of the files below
+  was not readable at start. It was renamed to `<name>.bad-<time>` (one that
+  another program had open: before the next save), nothing was deleted. Marks
+  and ignores have to be made again.
 - **A finding on a file you wrote yourself.** "Show the file's text" writes out
   what cannot be seen. If that is what you meant to write, ignore the finding
   with a reason.

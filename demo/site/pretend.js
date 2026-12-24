@@ -90,6 +90,7 @@ const heard = new Set();   // functions the page around the dashboard wants call
 let trust = [];            // the trust scores, worked out from the record
 let paused = null;         // { until, tool }
 let wholeCheck = null;     // when the whole record was last checked
+let checkedSeq = 0;        // and the last entry that was there then
 let alarms = [];           // what the light calls out and the person has not seen: { seq, ts, session, kind, tool_name, text }
 let last = null;           // the last check, for the light
 let noted = 0;             // finished actions that may have changed files
@@ -270,7 +271,7 @@ function state() {
   alarms = alarms.filter(a => Date.now() - Date.parse(a.ts) < CALLED_FOR);
   const light = ask('light', { protected: 1, lockdown: lock.on, alarms, pending, paused: until, paused_tool: p && p.tool });
   const copies = { bytes: sessions.flatMap(s => [...s.kept.values()]).reduce((n, k) => n + (k.first?.size || 0) + (k.present?.size || 0), 0), limit_bytes: MOST_COPIES };
-  return { ...light, paused: p, profile: config.profile, protected: [TOOL], pending, today: { ...today }, last, lockdown: lock.on, problem: null, problem_stays: false, changes_noted: noted, copies };
+  return { ...light, paused: p, profile: config.profile, protected: [TOOL], attention: [], pending, today: { ...today }, last, lockdown: lock.on, problem: null, problem_stays: false, todo: null, changes_noted: noted, copies };
 }
 /** The person has looked. Only what the light is about goes off it: an open question or lockdown stays. */
 function markSeen() {
@@ -390,12 +391,12 @@ const at = () => new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minut
 /** What the log file would take on the disk. */
 const logBytes = () => new TextEncoder().encode(`${lines.join('\n')}\n`).length;
 /** Here the whole record is always read: it is short. */
-function verify() { wholeCheck = now(); return { ...ask('verify', { lines: lines.join('\n') }), full: true, checked: wholeCheck, bytes: logBytes() }; }
+function verify() { wholeCheck = now(); checkedSeq = events.length; return { ...ask('verify', { lines: lines.join('\n') }), full: true, checked: wholeCheck, bytes: logBytes() }; }
 /** Method and path -> the answer. `$` stands for one part of the path. */
 const ROUTES = {
   'GET /api/status': () => {
     const s = fixed.answers['/api/status'], e = events[events.length - 1];
-    return { ...s, analyzer: { ...s.analyzer, online: true, last_seen: now() }, audit: { ...s.audit, seq: e.seq, head_hash: e.hash, bytes: logBytes(), checked: wholeCheck || events[0].ts } };
+    return { ...s, analyzer: { ...s.analyzer, online: true, last_seen: now() }, audit: { ...s.audit, seq: e.seq, head_hash: e.hash, bytes: logBytes(), checked: wholeCheck || events[0].ts, checked_seq: checkedSeq || fixed.first_records.length } };
   },
   'GET /api/sandboxes': () => [],
   'GET /api/alerts': () => [],

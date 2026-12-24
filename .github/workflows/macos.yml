@@ -18,9 +18,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Both chips: a Mac with an Intel chip is free much more often, so the tests run on a Mac at all.
 jobs:
   macos:
-    name: macOS
+    name: ${{ matrix.chip }} chip
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: Apple, os: macos-latest }
+          - { chip: Intel, os: macos-15-intel }
     uses: ./.github/workflows/test.yml
     with:
-      os: macos-latest
+      os: ${{ matrix.os }}

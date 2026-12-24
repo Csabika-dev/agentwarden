@@ -9,6 +9,10 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
   trust, use a sandbox.
 - **While AgentWarden is not running, tools go on unchecked.** For Claude Code you can choose to have risky steps blocked then; for
   the other tools you cannot.
+- **A project can make Claude Code work without AgentWarden.** Its settings can switch all hooks off, and AgentWarden cannot prevent
+  that. The light turns yellow and names the project. After a first start in a new folder it does so only when Claude Code has begun
+  to write that session down, so the first steps may be over by then. Start options such as `--bare` and an organization's settings can
+  do the same, and AgentWarden does not see them ([integrations.md](features/integrations.md#limits-honest)).
 - **Not every AI tool was tried with the real program** ([which ones were](TESTING.md#tested-with-a-stand-in)). The connections of the
   others come from their documentation and may be wrong in details. What each tool leaves open is in
   [integrations.md](features/integrations.md#limits-honest).
@@ -57,6 +61,11 @@ most for your safety:
   start; Guard mode does ([how to get them back](features/setup-unix.md#limits)).
 - Tested on GitHub's Ubuntu 24.04 and macOS machines, not on anybody's own computer. The real Claude Code runs there, with a script in the
   place of the AI.
+- **A network disk that stopped answering can stop every check.** AgentWarden looks at a file before a tool changes it. On such a
+  disk (a storage box that went to sleep, a laptop that left the network) this can take minutes, and the other tools and the
+  dashboard then wait too: Claude Code asks you about deletes and risky steps, the other tools are refused these, and harmless
+  steps go on unchecked. Reconnect or unmount the disk, and start AgentWarden again if it does not come back
+  (`./setup.sh --stop`, then `./setup.sh --open`). On Windows, network drives are left alone.
 - **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on
   running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
 - On Linux the AI key is stored in a file only you can read, not encrypted.
@@ -70,6 +79,10 @@ most for your safety:
 - Entries after the newest fingerprint are not covered, and a program running as you can fill the system's log until the older
   fingerprints are dropped.
 - Keys and passwords in an unusual form stay in the record as they were typed.
+- The record is never shortened, and most entries have no limit: every line that a program in a sandbox prints, every file it changes,
+  every connection that the rules allow and every tool call it reports is one. A program that does this without a pause makes the record
+  grow by several megabytes a second. Only refused connections and requests to the AI that cost nothing are summed up
+  ([gateway.md](features/gateway.md)).
 
 ## The AI parts
 
@@ -80,6 +93,9 @@ most for your safety:
 
 - The Windows programs are not code-signed, so Windows will probably warn before they start, and Smart App Control can block them.
 - Automatic updates wait for a publisher key. Until then you update by hand.
+- While AgentWarden is off, a program that takes its port, even one of another user, can catch the dashboard's old key and make an open
+  dashboard or the tray icon show something false. The key opens nothing once AgentWarden runs again; only an automatic update will
+  keep it ([guard.md](features/guard.md#how-it-works)).
 - The Linux and macOS programs are not signed either. macOS may refuse to start programs from a file that a browser saved;
   [INSTALL.md](INSTALL.md#linux-and-macos) says what to do.
 - No human security expert has reviewed the code ([reviews so far](SECURITY-REVIEW.md)).

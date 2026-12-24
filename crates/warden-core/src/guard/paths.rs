@@ -355,6 +355,9 @@ pub(crate) fn is_junk_dir_name(name: &str) -> bool {
 
 const JUNK_EXT: &[&str] = &["log", "tmp", "pyc", "pyo", "bak", "orig", "rej", "swp", "o", "obj", "class", "lock", "pid", "map", "tsbuildinfo"];
 
+/// AgentWarden's own logs, in its data folder.
+const OWN_LOGS: [&str; 3] = ["wardend.log", "wardend.previous.log", "wardend-login.log"];
+
 /// Folders under the home folder that an AI tool keeps its own notes in.
 const TOOL_NOTES: &[&str] = &[".claude/projects", ".claude/plans", ".claude/todos", ".claude/tasks", ".claude/scratchpad", ".claude/tmp", ".claude/debug", ".claude/shell-snapshots", ".claude/file-history", ".claude/session-env"];
 
@@ -790,6 +793,13 @@ impl Places {
         self.own(p) && (format!("{p}/").contains("/secrets/") || p.ends_with(".token"))
     }
 
+    /// A log of AgentWarden's, which lies beside its keys. The link that signs in to the dashboard
+    /// is in it on Windows, and wherever an earlier version ran.
+    pub fn own_log(&self, p: &str) -> bool {
+        let folder = parent(p).trim_end_matches("/**");
+        OWN_LOGS.iter().any(|l| glob(file_name(p), l)) && self.own.iter().any(|o| file_name(o) == "secrets" && parent(o) == folder)
+    }
+
     pub fn session_file(&self, p: &str) -> bool {
         self.session_files.iter().any(|f| meant(f) == meant(p))
     }
@@ -960,7 +970,7 @@ impl Places {
     /// it) comes to AgentWarden's own keys, see [`Places::own_secret`].
     pub fn reaches_own_keys(&self, folder: &str, filter: Option<&str>) -> bool {
         let below = self.own(folder) && self.own.iter().any(|o| file_name(o) == "secrets" && within(o, folder));
-        let takes = |f: &str| ["api.token", "guard.token", "analyzer.token"].iter().any(|t| glob(file_name(f), t));
+        let takes = |f: &str| ["api.token", "guard.token", "analyzer.token"].iter().chain(&OWN_LOGS).any(|t| glob(file_name(f), t));
         below && filter.is_none_or(|f| alternatives(f).is_none_or(|all| all.iter().any(|f| takes(f))))
     }
 

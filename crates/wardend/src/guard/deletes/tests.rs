@@ -235,6 +235,133 @@ fn the_time_limit_the_entry_cap_and_the_copy_cap_are_hit_and_said() {
     assert!(w.look("Bash", "rm -rf many").scope.can_undo());
 }
 
+/// Another user's folder (a database's), or on a Mac one that the person closed to AgentWarden.
+#[test]
+fn a_folder_that_cannot_be_looked_into_is_lost_not_empty() {
+    let w = World::new("closed");
+    w.put("db/own.txt", 5);
+    w.put("db/inner/a.txt", 5);
+    w.put("note.tmp", 5);
+    let Some(_closed) = crate::testdir::close_folder(&w.project.join("db").join("inner")) else { return };
+    let closed = vec![Lost { why: Why::Closed, files: 1, bytes: 0 }];
+    for cmd in ["rm -rf db", "sudo rm -rf db", "find db -delete"] {
+        let f = w.look("Bash", cmd);
+        assert_eq!((f.scope.files, names(&f), &f.scope.lost), (1, vec!["own.txt".to_string()], &closed), "{cmd}");
+        assert!(f.scope.asks() && !f.scope.can_undo(), "{cmd}");
+        assert!(f.scope.line().unwrap().contains("cannot undo this: 1 folder could not be looked into. It saves the other 1 first."), "{cmd}: {:?}", f.scope.line());
+    }
+    // The command names the folder itself.
+    for cmd in ["rm db/inner/*.txt", "rm -rf db/inner", "rm -rf db/inner/*"] {
+        let f = w.look("Bash", cmd);
+        assert_eq!((f.scope.files, f.scope.missing, &f.scope.lost), (0, 0, &closed), "{cmd}");
+        assert!(f.scope.asks(), "{cmd}");
+    }
+    // One file in it. (Windows still finds that by its name.)
+    #[cfg(unix)]
+    for cmd in ["rm db/inner/a.txt", "sudo rm db/inner/not-there.txt", "cd db/inner && rm a.txt"] {
+        let f = w.look("Bash", cmd);
+        assert_eq!((f.scope.files, f.scope.missing, &f.scope.lost), (0, 0, &closed), "{cmd}");
+    }
+    // A search comes past it, and the command that searches may not look there either.
+    for cmd in ["find . -name '*.tmp' -delete".to_string(), any_depth("rm -f **/*.tmp")] {
+        let f = w.look("Bash", &cmd);
+        assert_eq!(names(&f), ["note.tmp"], "{cmd}");
+        assert!(f.scope.can_undo() && !f.scope.asks(), "{cmd}: {:?}", f.scope);
+    }
+    let git = w.look("Bash", "git checkout .");
+    assert!(git.scope.lost.is_empty() && !git.scope.asks(), "{:?}", git.scope);
+    // git in the closed folder itself, or with other rights.
+    for cmd in ["cd db/inner && git checkout .", "sudo git checkout ."] {
+        let f = w.look("Bash", cmd);
+        assert!(f.scope.lost == closed && f.scope.asks(), "{cmd}: {:?}", f.scope);
+    }
+    // Windows finds a file there by its name, and so knows that there is none.
+    #[cfg(windows)]
+    {
+        assert_eq!(names(&w.look("Bash", "rm db/inner/a.txt")), ["a.txt"]);
+        let f = w.look("Bash", "rm db/inner/not-there.txt");
+        assert_eq!((f.scope.files, f.scope.missing, f.scope.lost.len()), (0, 1, 0));
+    }
+    // One with other rights may, or one that changes them first.
+    for cmd in ["sudo find . -name '*.tmp' -delete".to_string(), any_depth("sudo -n rm -f **/*.tmp"), "chmod -R u+rwX db; find . -name '*.tmp' -delete".into()] {
+        let f = w.look("Bash", &cmd);
+        assert!(f.scope.lost == closed && f.scope.asks(), "{cmd}: {:?}", f.scope);
+    }
+}
+
+/// `rm **/*.txt` as the shell of this system reads it, or on Windows one that was told to: any
+/// depth, the folder itself included.
+fn any_depth(command: &str) -> String {
+    if cfg!(windows) { format!("shopt -s globstar; {command}") } else { command.to_string() }
+}
+
+#[test]
+fn two_stars_in_the_middle_of_a_path_are_any_depth() {
+    let w = World::new("any-depth");
+    for (file, bytes) in [("top.txt", 1), ("a/one.txt", 2), ("a/b/two.txt", 4), ("node_modules/x/three.txt", 8), ("a/b/notes.md", 16), ("cache/c1", 1), ("a/cache/c2", 1), ("a/b/cache/deep/c3", 1), (".hidden/four.txt", 1), ("a/.hidden/five.txt", 1)] {
+        w.put(file, bytes);
+    }
+    let look = |command: &str| w.look("Bash", &any_depth(command));
+    // Git Bash on Windows: one folder, as it always was.
+    #[cfg(windows)]
+    {
+        let f = w.look("Bash", "rm **/*.txt");
+        assert!(names(&f).contains(&"one.txt".to_string()) && !names(&f).contains(&"two.txt".to_string()) && !f.scope.at_most, "{:?}", f.save);
+    }
+    let f = look("rm **/*.txt");
+    assert_eq!(names(&f), ["one.txt", "top.txt", "two.txt"]);
+    assert_eq!(f.scope.line().unwrap(), "It deletes up to 3 files (7 bytes) in this project (node_modules is left out: a command can rebuild it). AgentWarden saves them first, so Undo can put them back.");
+    assert_eq!(names(&look("rm a/**/two.txt")), ["two.txt"]);
+    assert_eq!(names(&look("rm -rf **/cache")), ["c1", "c2", "c3"]);
+    // At the end of a path: the files at any depth, too.
+    assert_eq!(names(&look("rm a/b/**")), ["c3", "notes.md", "two.txt"]);
+    // What a link leads to is not looked behind.
+    let elsewhere = w.home.join("precious");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("p.txt"), "p").unwrap();
+    crate::testdir::link_folder(&w.project.join("a").join("link"), &elsewhere);
+    assert_eq!(names(&look("rm **/*.txt")), ["one.txt", "top.txt", "two.txt"]);
+    crate::testdir::remove_link(&w.project.join("a").join("link"));
+    // More than is looked at: said, and never "all of it".
+    for i in 0..30 {
+        w.put(&format!("many/{i}.dat"), 1);
+    }
+    for cmd in ["rm **/*.txt", "rm -rf **/cache", "rm -f **/cache/c1"] {
+        let f = w.look_with("Bash", &any_depth(cmd), &Facts::default(), Limits { entries: 20, ..LIMITS });
+        assert_eq!(f.scope.stopped, Some(Stop::Entries), "{cmd}");
+        assert!(f.scope.asks() && f.scope.line().unwrap().contains("it stopped counting after 20 files and folders"), "{cmd}: {:?}", f.scope.line());
+    }
+}
+
+/// The shells themselves say what a pattern takes: nothing that was not counted.
+#[cfg(unix)]
+#[test]
+fn no_shell_takes_more_than_is_counted() {
+    let w = World::new("shells");
+    for f in ["top.txt", "a/one.txt", "a/b/two.txt", "a/b/c/d/three.txt", "a/b/notes.md", ".hidden/four.txt", "a/.hidden/five.txt", "caf\u{e9} 1.txt", "cafe\u{301} 2.txt", "cafe 3.txt", "\u{dc}bung.md", "a/U\u{308}bung.md"] {
+        w.put(f, 1);
+    }
+    let globstar: &[&str] = if cfg!(target_os = "macos") { &["-c"] } else { &["-O", "globstar", "-c"] };
+    let shells: Vec<(&str, &[&str])> = [("/bin/zsh", &["-fc"][..]), ("/usr/bin/zsh", &["-fc"][..]), ("/bin/bash", globstar)].into_iter().filter(|(shell, _)| Path::new(shell).exists()).collect();
+    let mut taken = vec![];
+    for pattern in ["**/*.txt", "a/**/two.txt", "a/b/**", "**", "*/*.txt", "**/\u{dc}bung.*", "**/U\u{308}bung.*", r"caf?\ ?.txt", "caf\u{e9}*.txt", "cafe\u{301}*.txt", "cafe*.txt", r"[cd]af*\ [12].txt"] {
+        let counted: Vec<String> = w.look("Bash", &format!("rm -f {pattern}")).save.iter().map(|p| id_of(p)).collect();
+        for (shell, args) in &shells {
+            let list = format!("for f in {pattern}; do [ -f \"$f\" ] && printf '%s\\n' \"$f\"; done");
+            let out = std::process::Command::new(shell).args(*args).arg(list).env("LC_ALL", if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" }).current_dir(&w.project).output().unwrap();
+            let files: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(|l| id_of(&super::backup::real_path(&w.project.join(l)))).collect();
+            assert!(files.iter().all(|f| counted.contains(f)), "{shell} {pattern}: takes {files:?}, counted {counted:?}");
+            taken.push((*shell, pattern, files.len()));
+        }
+    }
+    // Or this shows nothing: the files at every depth were taken, and on a Mac those with an
+    // accent in the other form.
+    let took = |pattern: &str| taken.iter().filter(|t| t.1 == pattern).map(|t| t.2).max();
+    assert_eq!((took("**/*.txt"), took("a/**/two.txt"), took("a/b/**")), (Some(7), Some(1), Some(if cfg!(target_os = "macos") { 2 } else { 3 })), "{taken:?}");
+    let both = if cfg!(target_os = "macos") { 2 } else { 1 };
+    assert_eq!((took("**/\u{dc}bung.*"), took("caf\u{e9}*.txt"), took(r"caf?\ ?.txt")), (Some(both), Some(both), Some(both + 1)), "{taken:?}");
+}
+
 #[test]
 fn the_place_is_named_the_way_a_person_knows_it() {
     let w = World::new("place");

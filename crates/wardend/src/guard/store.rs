@@ -1,7 +1,8 @@
 //! Guard mode's memory: the settings, the pause, the light, and one record per session
 //! of an AI tool. Kept in memory and saved under `<data>`:
 //!
-//! - `guard.json`: the settings (also read by the hook program when the daemon is off).
+//! - `guard.json`: the settings (also read by the hook program when the daemon is off); how it is
+//!   read, and what holds while it cannot be, is in `settings.rs`.
 //! - `guard/state.json`: the pause, today's counters, what the light calls out.
 //! - `guard/sessions/<key>/session.json`: one session; its file copies sit next to it.
 //! - `guard/unreadable/<day>_<key>`: what is left of a session whose notes cannot be read.
@@ -21,8 +22,10 @@ use serde_json::{json, Value};
 use warden_core::event::{Draft, Event, Severity};
 use warden_core::guard::{self as core, GuardConfig};
 use warden_core::hz_light::{self, Called, Missed};
+use warden_core::ownfile::{self, Found, SETTINGS};
 
 use super::backup::FileRec;
+use super::settings::{self, Unread};
 use crate::state::{write_atomic, AppRef};
 
 /// Sessions kept (the oldest are forgotten, with their file copies).
@@ -82,6 +85,9 @@ struct Saved {
     today: Today,
     today_date: String,
     last: Option<Value>,
+    /// Why the settings in use are not the ones in the person's file, until that is settled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings_unread: Option<Unread>,
 }
 
 /// Whether something happened so lately that the light still calls it out.
@@ -203,6 +209,20 @@ impl Session {
         self.files.iter().filter(|f| f.made()).map(|f| f.path.clone()).collect()
     }
 
+    /// What makes this session ask, when that is only what security memory remembers of its folder:
+    /// the folder and what was found there. None for one that read something of the kind itself.
+    pub fn remembered_warning(&self) -> Option<(String, String)> {
+        let only = self.tainted && !self.tainted_by.is_empty() && self.tainted_by.iter().all(|by| by == "memory");
+        only.then(|| (self.cwd.as_deref().map_or_else(|| self.key.clone(), super::backup::norm_of), self.memory_note.clone()))
+    }
+
+    /// The person says that the warning was looked at. False: there was none.
+    pub fn clear_warning(&mut self) -> bool {
+        self.memory_note.clear();
+        self.tainted_by.clear();
+        std::mem::take(&mut self.tainted)
+    }
+
     /// Whether its tool is still at work on it, as far as AgentWarden can tell.
     fn running(&self) -> bool {
         !self.ended && parse_time(&self.last_seen).is_some_and(|t| Utc::now() - t < chrono::Duration::minutes(RUNNING_MINUTES))
@@ -211,8 +231,10 @@ impl Session {
     /// Without what its files look like now: see [`with_changes`].
     fn summary(&self) -> Value {
         let project = self.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // For `known_about`, which takes it out again.
+        let note = (self.tainted && !self.memory_note.is_empty()).then_some(&self.memory_note);
         json!({
-            "key": self.key, "tool": self.tool, "tool_name": core::tool_name(&self.tool), "cwd": self.cwd, "project": project, "task": self.task,
+            "memory_note": note, "key": self.key, "tool": self.tool, "tool_name": core::tool_name(&self.tool), "cwd": self.cwd, "project": project, "task": self.task,
             "started": self.started, "last_seen": self.last_seen, "ended": self.ended.then(|| self.ended_at.as_ref().unwrap_or(&self.last_seen)),
             "checked": self.checked, "asked": self.asked, "blocked": self.blocked, "injections": self.injections, "tainted": self.tainted, "tainted_by": self.tainted_by,
         })
@@ -233,7 +255,14 @@ fn with_changes(v: &mut Value, files: &[FileRec]) {
 /// expects its task to need.
 fn known_about(app: &AppRef, v: &mut Value) {
     let key = v["key"].as_str().unwrap_or_default().to_string();
-    v["memory"] = json!({ "checked": crate::memory::session_checked(app, &key), "hit": crate::memory::session_hit(app, &key) });
+    let note = v.as_object_mut().and_then(|o| o.remove("memory_note"));
+    let mut hit = json!(crate::memory::session_hit(app, &key));
+    // After a restart memory does not know the session any more, but the session still knows
+    // what it was told. Without an id: "false alarm" is said on the Memory page then.
+    if let (true, Some(Value::String(plain))) = (hit.is_null(), note) {
+        hit = json!({ "id": "", "kind": null, "effect": "taint", "label": "", "plain": plain, "evidence_seq": [], "cleared": false });
+    }
+    v["memory"] = json!({ "checked": crate::memory::session_checked(app, &key), "hit": hit });
     v["trust"] = json!(crate::trust::brief(app, "session", &key));
     v["expected"] = json!(crate::localai::expectation(&key));
     v["plan"] = crate::taskplan::brief(app, &key);
@@ -261,8 +290,12 @@ pub struct Guard {
     pub(super) changes_noted: AtomicU64,
     /// One save at a time: two would write the same temporary file.
     saving: Mutex<()>,
+    /// The settings are read again or saved, one after the other.
+    settling: Mutex<()>,
     /// Files being copied right now, by session and name (see `backup::Copying`).
     pub(super) copying: Mutex<HashSet<(String, String)>>,
+    /// Where the places the person protected really are.
+    pub(super) names: super::protected::Names,
     /// What keeps Guard mode from working as it is set; shown on the light.
     problems: Mutex<Vec<&'static str>>,
     /// What went wrong while loading or saving, to be recorded by the daemon that uses this.
@@ -333,7 +366,9 @@ pub fn of_session(app: &AppRef, key: &str) -> Arc<Guard> {
 /// What the light says about a problem.
 fn problem_text(kind: &str) -> &'static str {
     match kind {
-        "settings" => "AgentWarden could not read your protection settings, so it uses the standard ones. Your file was kept as guard.json.bad. Check the settings and save them.",
+        // (Which settings are in use instead, and where the file is now: `settings::Unread`.)
+        "settings" | "settings_held" => "AgentWarden could not read your protection settings. Check that they are right.",
+        "state" => "AgentWarden could not read its notes from before it started, so something you have not looked at yet may be missing here. Have a look at the activity. If protection was paused, it is on again.",
         "hook_file" => "Your AI tools are not being checked: AgentWarden could not set up its helper program. Restart AgentWarden. If this stays, install it in a folder it can write to.",
         "no_start" => "Your AI tools are not being checked: they cannot start AgentWarden's helper program. The list of AI tools on the Protection page says why, and what helps.",
         "missed" => "Some actions of your AI tools were not checked: AgentWarden was not running, or did not answer in time. Have a look at the activity.",
@@ -349,7 +384,7 @@ fn problem_text(kind: &str) -> &'static str {
 /// A problem that stays on the light after the person has looked ("Mark as seen"): it lasts
 /// until it is mended (for most of these, by a restart).
 fn stays(kind: &str) -> bool {
-    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "notes")
+    matches!(kind, "hook_file" | "no_start" | "failed" | "record" | "notes" | "settings_held")
 }
 
 /// Whether records do not reach the disk right now, or some never will. (A record that was
@@ -410,6 +445,12 @@ fn set_aside(data: &Path, session: &std::fs::DirEntry) -> bool {
     true
 }
 
+/// The names of the settings that differ.
+fn changed(before: &GuardConfig, after: &GuardConfig) -> Vec<String> {
+    let (before, after) = (serde_json::to_value(before).unwrap_or_default(), serde_json::to_value(after).unwrap_or_default());
+    after.as_object().into_iter().flatten().filter(|(k, v)| before.get(k.as_str()) != Some(v)).map(|(k, _)| k.clone()).collect()
+}
+
 /// One short line of text from a tool: no control or invisible characters.
 pub fn clip(s: &str, n: usize) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || warden_core::inject::is_invisible(c) { ' ' } else { c }).collect();
@@ -419,21 +460,30 @@ pub fn clip(s: &str, n: usize) -> String {
 
 impl Guard {
     pub(super) fn load(data: &Path) -> Self {
-        let read = |p: PathBuf| std::fs::read_to_string(p).ok();
-        let mut found = vec![];
-        // Settings that cannot be used are not thrown away: the person may have set a
-        // stricter level in them. The file is kept, and the light says so.
-        let file = data.join("guard.json");
-        let cfg = match read(file.clone()).map(|s| serde_json::from_str::<GuardConfig>(&s).map_err(|e| e.to_string()).and_then(core::validate)) {
-            Some(Ok(cfg)) => cfg,
-            Some(Err(why)) => {
-                let _ = std::fs::rename(&file, data.join("guard.json.bad"));
-                found.push(("settings", json!({ "error": clip(&why, 200) })));
-                GuardConfig::default()
+        let (mut found, mut problems) = (vec![], vec![]);
+        let mut saved: Saved = match ownfile::json(&data.join("guard").join("state.json"), ownfile::WAIT) {
+            Found::Good(saved) => saved,
+            Found::Nothing => Saved::default(),
+            // What went unchecked and was not seen yet was in it, too: that is said.
+            Found::Bad(why) => {
+                found.push(("state", json!({ "error": clip(&why, 200) })));
+                Saved::default()
             }
-            None => GuardConfig::default(),
+            Found::Held => {
+                found.push(("state", json!({ "error": "is held by another program" })));
+                Saved::default()
+            }
         };
-        let mut saved: Saved = read(data.join("guard").join("state.json")).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let before = saved.settings_unread.take();
+        let (cfg, unread) = settings::read(data, ownfile::WAIT, before.as_ref());
+        if let Some(u) = &unread {
+            problems.push(u.problem());
+            // Said at an earlier start and not seen yet: on the light, but not recorded again.
+            if before.as_ref() != Some(u) {
+                found.push((u.problem(), json!(u)));
+            }
+        }
+        saved.settings_unread = unread;
         // A pause always ends by itself: one whose time cannot be read, or lies further away
         // than the longest choice (a damaged file, a changed clock), is not kept.
         saved.pause = saved.pause.take().and_then(|p| {
@@ -471,11 +521,19 @@ impl Guard {
             found.push(("sessions", json!({ "count": unread, "folder": unreadable(data) })));
         }
         // What went unchecked and was not seen yet is still on the light after a restart.
-        let problems = if saved.missed.is_empty() { vec![] } else { vec!["missed"] };
-        Self {
-            data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
-            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::new(problems), found: Mutex::new(found), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(),
+        if !saved.missed.is_empty() {
+            problems.push("missed");
         }
+        let to_note = saved.settings_unread != before;
+        let g = Self {
+            data: data.to_path_buf(), test: None, cfg: RwLock::new(cfg), saved: Mutex::new(saved), saved_dirty: AtomicBool::new(false), sessions: Mutex::new(sessions),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), settling: Mutex::default(), problems: Mutex::new(problems), found: Mutex::new(found), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(), names: Default::default(),
+        };
+        // At once: a file that was set aside is not there any more to tell the next start.
+        if to_note {
+            g.save_state();
+        }
+        g
     }
 
     /// The memory of one security test session: the person's settings and pause, and nothing
@@ -483,7 +541,7 @@ impl Guard {
     pub(super) fn for_test_session(real: Arc<Guard>, key: &str) -> Self {
         Self {
             data: real.data.clone(), test: Some(TestOf { real, key: key.to_string() }), cfg: RwLock::default(), saved: Mutex::default(), saved_dirty: AtomicBool::new(false), sessions: Mutex::default(),
-            changes_noted: AtomicU64::new(0), saving: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(),
+            changes_noted: AtomicU64::new(0), saving: Mutex::default(), settling: Mutex::default(), problems: Mutex::default(), found: Mutex::default(), unsaved: Mutex::default(), failed: Mutex::default(), holds: Mutex::default(), copying: Mutex::default(), names: Default::default(),
         }
     }
 
@@ -515,23 +573,65 @@ impl Guard {
         self.cfg.read().unwrap().clone()
     }
 
-    /// The settings file could not be used when it was loaded, and none was saved since:
-    /// the settings in use are the standard ones, not the person's.
-    pub fn settings_unusable(&self) -> bool {
-        self.problems.lock().unwrap().contains(&"settings") || self.found.lock().unwrap().iter().any(|(k, _)| *k == "settings")
+    /// The person's settings could not be read, and there were no earlier ones to go on with:
+    /// the Strict level stands in for them until they choose again.
+    pub fn settings_lost(&self) -> bool {
+        self.saved.lock().unwrap().settings_unread.as_ref().is_some_and(|u| u.strict)
+    }
+
+    /// The settings file could not be read so far, and is still in its place.
+    fn in_the_way(&self) -> Option<Unread> {
+        self.saved.lock().unwrap().settings_unread.clone().filter(|u| u.in_place)
     }
 
     /// Checks and saves new settings. Answers the names of what changed.
     pub fn set_config(&self, app: &AppRef, new: GuardConfig) -> Result<Vec<String>, String> {
         let new = core::validate(new)?;
-        let (before, after) = (serde_json::to_value(self.config()).unwrap_or_default(), serde_json::to_value(&new).unwrap_or_default());
-        let changed: Vec<String> = after.as_object().into_iter().flatten().filter(|(k, v)| before.get(k.as_str()) != Some(v)).map(|(k, _)| k.clone()).collect();
-        let saved = serde_json::to_vec_pretty(&new).map_err(anyhow::Error::from).and_then(|text| write_atomic(&self.data.join("guard.json"), &text));
+        let _one = self.settling.lock().unwrap();
+        // What the person changed on the page was not their own settings while those could not be
+        // read: saved now, that would write over them.
+        let shown = self.config();
+        self.read_again(app);
+        if self.in_the_way().is_some() {
+            return Err("Another program has your protection settings (guard.json) open, so nothing was saved. Close a program that may have it open, such as an editor or a backup, and try again.".into());
+        }
+        if self.config() != shown {
+            return Err("AgentWarden could read your own settings again just now, so this change was not saved. Look at your settings, then change them.".into());
+        }
+        let changed = changed(&shown, &new);
+        let saved = serde_json::to_vec_pretty(&new).map_err(anyhow::Error::from).and_then(|text| write_atomic(&self.data.join(SETTINGS), &text));
         saved.map_err(|e| format!("the settings could not be saved: {e:#}"))?;
+        settings::keep(&self.data, &new);
         *self.cfg.write().unwrap() = new.clone();
-        self.problems.lock().unwrap().retain(|k| *k != "settings");
+        if self.saved.lock().unwrap().settings_unread.take().is_some() {
+            self.save_state();
+        }
+        self.mended("settings");
+        self.mended("settings_held");
         app.record(Draft::new("guard", "guard.config", "user").details(json!({ "changed": changed, "profile": new.profile })));
         Ok(changed)
+    }
+
+    /// Tries once more to read settings that another program had open, and uses them from now on.
+    /// (`settling` is held meanwhile.)
+    fn read_again(&self, app: &AppRef) {
+        let Some(before) = self.in_the_way() else { return };
+        let (cfg, unread) = settings::read(&self.data, Duration::ZERO, Some(&before));
+        if unread.as_ref() == Some(&before) {
+            return;
+        }
+        let changed = changed(&self.config(), &cfg);
+        let profile = cfg.profile.clone();
+        *self.cfg.write().unwrap() = cfg;
+        self.saved.lock().unwrap().settings_unread = unread.clone();
+        self.mended("settings_held");
+        match unread {
+            Some(u) => self.problem(app, u.problem(), json!(u)),
+            None => {
+                app.record(Draft::new("guard", "guard.config", "daemon").details(json!({ "read_again": true, "changed": changed, "profile": profile })));
+            }
+        }
+        self.save_state();
     }
 
     // ---- pause ----
@@ -588,6 +688,14 @@ impl Guard {
             Some(About::Problem(kind)) => {
                 if kind == "missed" {
                     self.saved.lock().unwrap().missed = Missed::default();
+                }
+                if kind == "settings" {
+                    // The level that stands in for theirs is their choice from now on. Were it not
+                    // saved, the standard one would be back after the next start without a word.
+                    if self.settings_lost() && self.set_config(app, self.config()).is_err() {
+                        return;
+                    }
+                    self.saved.lock().unwrap().settings_unread = None;
                 }
                 self.problems.lock().unwrap().retain(|k| *k != kind || stays(k));
             }
@@ -757,7 +865,11 @@ impl Guard {
             p.iter().find(|k| stays(k)).or(p.first()).copied()
         };
         let kind = record_fails(&app.audit.write_health()).then_some("record").or_else(known)?;
-        let why = if kind == "missed" && !s.missed.is_empty() { s.missed.sentence() } else { problem_text(kind).to_string() };
+        let why = match (kind, &s.settings_unread) {
+            ("missed", _) if !s.missed.is_empty() => s.missed.sentence(),
+            ("settings" | "settings_held", Some(u)) => u.sentence(),
+            _ => problem_text(kind).to_string(),
+        };
         Some(("yellow", why, About::Problem(kind)))
     }
 
@@ -765,21 +877,23 @@ impl Guard {
     pub fn state(&self, app: &AppRef) -> Value {
         let paused = self.paused(app, None);
         let tools = crate::integrations::list(app);
-        let with_status = |status: &str| tools.iter().filter(|t| t["status"] == status).collect::<Vec<_>>();
-        let protected: Vec<&Value> = with_status("protected").iter().map(|t| &t["id"]).collect();
+        let (protected, attention) = crate::integrations::checked_and_waiting(&tools);
         let pending = self.pending();
         let s = self.saved.lock().unwrap().clone();
         let first = self.first(app, &s, pending);
         // The problem the light shows, if any: the page offers "Mark as seen" only where
         // looking changes the light.
         let problem = first.as_ref().and_then(|(_, _, about)| if let About::Problem(kind) = about { Some(*kind) } else { None });
+        // What the light says about a tool stays until something is done about it.
+        let mut concern = None;
         let (light, reason) = if let Some((light, why, _)) = first {
             (light, why)
         } else if let Some(p) = &paused {
             let until = parse_time(&p.until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
             ("yellow", hz_light::paused(p.tool.as_deref(), &until))
-        } else if let Some(t) = with_status("needs_attention").first() {
-            ("yellow", format!("{} needs attention.", clip(t["name"].as_str().unwrap_or("An AI tool"), 60)))
+        } else if let Some(c) = crate::integrations::concern(&tools) {
+            let c = concern.insert(c);
+            ("yellow", c.todo.iter().fold(c.what.clone(), |said, todo| format!("{said} {todo}")))
         } else if protected.is_empty() {
             ("green", hz_light::NONE_PROTECTED.to_string())
         } else {
@@ -788,9 +902,10 @@ impl Guard {
         let alarm = s.called().map(|(c, more)| c.view(more));
         let today = if s.today_date == chrono::Local::now().format("%Y-%m-%d").to_string() { s.today } else { Today::default() };
         json!({
-            "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected,
+            "light": light, "light_reason": reason, "alarm": alarm, "paused": paused, "profile": self.config().profile, "protected": protected, "attention": attention,
             "pending": pending, "today": today, "last": s.last, "lockdown": crate::lockdown::is_on(app),
-            "problem": problem, "problem_stays": problem.is_some_and(stays), "changes_noted": self.changes_noted.load(Ordering::Relaxed),
+            "problem": problem.or(concern.as_ref().and_then(|c| c.kind)), "problem_stays": problem.is_some_and(stays) || concern.as_ref().is_some_and(|c| c.kind.is_some()), "todo": concern.and_then(|c| c.todo),
+            "changes_noted": self.changes_noted.load(Ordering::Relaxed),
             "copies": { "bytes": self.copied(), "limit_bytes": super::backup::max_total(&self.data) },
         })
     }
@@ -915,6 +1030,26 @@ impl Guard {
         Some(out)
     }
 
+    /// Clears a warning from security memory in every session that has it. Returns them: key and tool.
+    pub fn clear_same_warning(&self, warning: &(String, String)) -> Vec<(String, String)> {
+        let mut ss = self.sessions.lock().unwrap();
+        let Sessions { all, dirty, .. } = &mut *ss;
+        let same = all.values_mut().filter(|s| s.remembered_warning().as_ref() == Some(warning));
+        same.map(|s| {
+            s.clear_warning();
+            dirty.insert(s.key.clone());
+            (s.key.clone(), s.tool.clone())
+        })
+        .collect()
+    }
+
+    /// The person cleared the warning about what this session read: the light no longer calls it
+    /// out. Whatever else it calls out stays.
+    pub fn not_called_out(&self, key: &str) {
+        self.saved.lock().unwrap().alarms.retain(|c| c.session != key || c.alarm.kind != hz_light::Kind::Injection);
+        self.saved_dirty.store(true, Ordering::Relaxed);
+    }
+
     /// The key of a tool's session, if Guard mode has seen it.
     pub fn find(&self, tool: &str, id: &str) -> Option<String> {
         self.sessions.lock().unwrap().index.get(&(tool.to_string(), clip(id, 200))).cloned()
@@ -1034,10 +1169,14 @@ impl Guard {
         }
     }
 
-    /// Every two seconds: ends a pause whose time is up, saves, and records what went wrong
-    /// with that.
+    /// Every two seconds: ends a pause whose time is up, reads settings another program had open,
+    /// saves, and records what went wrong with that.
     pub fn tick(&self, app: &AppRef) {
         self.paused(app, None);
+        {
+            let _one = self.settling.lock().unwrap();
+            self.read_again(app);
+        }
         self.flush();
         for (kind, details) in std::mem::take(&mut *self.found.lock().unwrap()) {
             self.problem(app, kind, details);

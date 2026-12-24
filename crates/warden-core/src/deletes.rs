@@ -9,7 +9,7 @@
 //! fills in a [`Scope`], whose [`Scope::line`] is the sentence on the one question.
 use serde::{Deserialize, Serialize};
 
-use crate::guard::{clip, command_words, hide_secrets, Action, Context, GuardConfig, Sh, Words};
+use crate::guard::{clip, command_words, hide_secrets, named, quoted, Action, Context, GuardConfig, Sh, Words};
 
 /// Targets kept for one action. More than that are not looked up, and that is a question.
 pub const MAX_TARGETS: usize = 1_000;
@@ -132,7 +132,20 @@ pub fn is_pattern(part: &str) -> bool {
 /// also matches a name that is written exactly like it: a quoted `*` is a name in Bash.
 pub fn part_matches(part: &str, name: &str) -> bool {
     let name = name.to_lowercase();
-    name == part || (is_pattern(part) && crate::guard::paths::glob(part, &name))
+    let same = |part: &str, name: &str| name == part || (is_pattern(part) && crate::guard::paths::glob(part, name));
+    // (zsh turns the names it reads into this form, the Bash of a Mac takes them as they are.)
+    same(part, &name) || (cfg!(target_os = "macos") && !name.is_ascii() && same(&composed(part), &composed(&name)))
+}
+
+/// A name in the form names are compared in. A Mac takes an accented letter written as one
+/// character for the same as a letter with its accent: a tool writes the first, the Finder
+/// the second.
+pub fn composed(name: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(target_os = "macos")]
+    if !name.is_ascii() {
+        return icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name);
+    }
+    name.into()
 }
 
 /// Folder names that a command rebuilds wherever they are (outside a project too), so a
@@ -157,6 +170,8 @@ pub enum Why {
     Link,
     Cloud,
     NotLocal,
+    /// A folder that AgentWarden may not look into: what is in it is not known.
+    Closed,
     SessionFull,
     DiskFull,
     /// The folder AgentWarden keeps its copies in cannot be written.
@@ -256,6 +271,7 @@ impl Scope {
                     Why::Link => some("is a link, which is not copied", "are links, which are not copied"),
                     Why::Cloud => some("is kept in the cloud, not on this PC", "are kept in the cloud, not on this PC"),
                     Why::NotLocal => some("is not on this PC's own disk", "are not on this PC's own disk"),
+                    Why::Closed => some("folder could not be looked into", "folders could not be looked into"),
                     Why::SessionFull => "this session's copies would pass 500 MB".into(),
                     Why::DiskFull => "there is not enough free disk space for the copies".into(),
                     Why::NoFolder => "the folder it keeps copies in cannot be written".into(),
@@ -283,30 +299,35 @@ impl Scope {
             1 => "1 link".into(),
             n => format!("{} links", thousands(n)),
         };
+        // What is in a folder that could not be looked into comes on top of what was counted.
+        let closed = self.lost.iter().any(|l| l.why == Why::Closed);
         let amount = match self.files {
             // Only links, which hold no data of their own.
             0 if !self.git && !links.is_empty() => links.clone(),
             // Only what could not be looked at (a network share, a folder where counting stopped at once).
             0 if !self.git => "files".to_string(),
             _ => {
-                let lead = if self.stopped.is_some() { "at least " } else if self.at_most { "up to " } else { "" };
+                let lead = if self.stopped.is_some() || closed { "at least " } else if self.at_most { "up to " } else { "" };
                 let and = if links.is_empty() || self.git { String::new() } else { format!(" and {links}") };
                 format!("{lead}{}{and}", count_and_size(self.files, self.bytes))
             }
         };
         let place = if self.place.is_empty() { String::new() } else { format!(" {}", self.place) };
-        let left_out = match self.rebuilt.len() {
+        let rebuilt: Vec<String> = self.rebuilt.iter().map(|n| named(n, 60)).collect();
+        let left_out = match rebuilt.len() {
             0 => String::new(),
-            1 => format!(" ({} is left out: a command can rebuild it)", self.rebuilt[0]),
-            _ => format!(" ({} are left out: a command can rebuild them)", list(&self.rebuilt)),
+            1 => format!(" ({} is left out: a command can rebuild it)", rebuilt[0]),
+            _ => format!(" ({} are left out: a command can rebuild them)", list(&rebuilt)),
         };
         let reasons = self.reasons();
         if self.git {
-            let changed = match self.files {
-                0 if self.stopped.is_none() => "No file here changed since this session started".to_string(),
-                _ => format!("{amount} changed since this session started"),
+            let none = self.files == 0 && self.stopped.is_none();
+            let changed = match none {
+                true if closed => "No file that AgentWarden could see changed since this session started".to_string(),
+                true => "No file here changed since this session started".to_string(),
+                false => format!("{amount} changed since this session started"),
             };
-            let saved = if self.files == 0 && self.stopped.is_none() {
+            let saved = if none && !closed {
                 format!("{changed}; changes from before it that were never committed cannot be saved.")
             } else if reasons.is_empty() {
                 format!("{changed}{place}{left_out}: AgentWarden saves them first, so Undo can put them back. Changes from before this session that were never committed cannot be saved.")
@@ -320,20 +341,20 @@ impl Scope {
             } else {
                 let saved = match self.saved {
                     0 => String::new(),
-                    n if n == self.files => String::new(),
+                    n if n == self.files && !closed => String::new(),
                     n => format!(" It saves the other {} first.", thousands(n)),
                 };
                 out.push(format!("It deletes {amount}{place}{left_out}, and AgentWarden cannot undo this: {}.{saved}", list(&reasons)));
             }
-        } else if !self.rebuilt.is_empty() && self.unclear.is_empty() {
-            out.push(format!("It deletes only folders a command can rebuild ({}).", list(&self.rebuilt)));
+        } else if !rebuilt.is_empty() && self.unclear.is_empty() {
+            out.push(format!("It deletes only folders a command can rebuild ({}).", list(&rebuilt)));
         }
         if !self.behind.is_empty() {
             let (it, places) = if self.links == 1 { ("it", self.behind[0].clone()) } else { ("them", list(&self.behind)) };
             out.push(format!("What lies behind {it} ({places}) may be deleted too; it is not counted or saved."));
         }
         if !self.unclear.is_empty() {
-            let what = self.unclear.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>();
+            let what = self.unclear.iter().map(|u| quoted(u, usize::MAX)).collect::<Vec<_>>();
             let also = if out.is_empty() { "this deletes" } else { "else it deletes" };
             out.push(format!("AgentWarden could not work out what {also}: {} is only known when the command runs, so nothing of it is counted or saved.", list(&what)));
         }
@@ -431,7 +452,7 @@ pub fn place(common: &str, shown: &str, home: &str, project: Option<&str>) -> St
         }
         return "in your home folder".into();
     }
-    format!("in {shown}")
+    format!("in {}", crate::publish::folder_named(shown))
 }
 
 #[cfg(test)]

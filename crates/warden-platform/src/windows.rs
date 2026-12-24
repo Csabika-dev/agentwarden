@@ -1195,6 +1195,33 @@ fn env_block(env: &[(String, String)]) -> Vec<u16> {
     out
 }
 
+/// The program a command line names, as Windows looks for it: what stands in the first
+/// quotation marks, else everything up to the first space.
+fn program_of(cmdline: &str) -> &str {
+    let c = cmdline.trim_start();
+    match c.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => c.split_whitespace().next().unwrap_or(c),
+    }
+}
+
+/// Why Windows did not start the agent's program, for the person who typed the command.
+fn why_not_started(cmdline: &str, e: &std::io::Error) -> String {
+    let program = program_of(cmdline);
+    match e.raw_os_error() {
+        // file not found, path not found, a name that cannot be one
+        Some(2 | 3 | 123) => {
+            // C:\Program Files\x.exe without quotation marks ends at the first space.
+            let cut = !cmdline.trim_start().starts_with('"') && program.contains('\\') && !program.to_ascii_lowercase().ends_with(".exe") && cmdline.trim().len() > program.len();
+            format!("Windows did not find the program {program}.{}", if cut { " A path with a space in it needs quotation marks." } else { "" })
+        }
+        Some(5) => format!("Windows did not let the sandbox run {program} (access denied). A sandbox runs programs of Windows, and those in folders that it may read."),
+        Some(193 | 216) => format!("{program} is not a program that this Windows can start. A script needs the program that runs it in front, for example: python agent.py."),
+        Some(740) => format!("{program} wants administrator rights, which an agent in a sandbox never gets."),
+        _ => format!("Windows could not start {program}: {e}"),
+    }
+}
+
 fn launch(id: &Identity, spec: LaunchSpec, sink: Sink) -> Result<Arc<WinAgent>> {
     let sid = string_to_sid(&id.sid).context("sandbox identity")?;
     let sb = spec.sandbox_id.clone();
@@ -1290,7 +1317,7 @@ fn launch(id: &Identity, spec: LaunchSpec, sink: Sink) -> Result<Arc<WinAgent>> 
         DeleteProcThreadAttributeList(list);
         drop(wr); // our copy of the write end; child holds its own
         if ok == 0 {
-            bail!("CreateProcess (AppContainer) failed: {create_err}");
+            bail!("{}", why_not_started(&spec.cmdline, &create_err));
         }
         let hproc = H(pi.hProcess);
         let hthread = H(pi.hThread);
@@ -1501,6 +1528,21 @@ impl Drop for PipeSecurity {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_that_does_not_start_is_explained_in_plain_words() {
+        let said = |cmd: &str, code: i32| super::why_not_started(cmd, &std::io::Error::from_raw_os_error(code));
+        assert_eq!(said(r"C:\nope\agent.exe --fast", 2), r"Windows did not find the program C:\nope\agent.exe.");
+        assert_eq!(said(r#""C:\my tools\agent.exe" --fast"#, 3), r"Windows did not find the program C:\my tools\agent.exe.");
+        assert_eq!(said(r"C:\my tools\agent.exe --fast", 2), r"Windows did not find the program C:\my. A path with a space in it needs quotation marks.");
+        assert_eq!(said("agnet --help", 2), "Windows did not find the program agnet.");
+        assert!(said(r"C:\a\agent.py", 193).contains("needs the program that runs it in front"));
+        assert!(said(r"C:\a\setup.exe", 740).contains("administrator rights"));
+        for (cmd, code) in [(r"C:\a\x.exe", 5), ("x", 1450), ("", 2), ("\"", 2)] {
+            let s = said(cmd, code);
+            assert!(!s.contains("CreateProcess") && !s.is_empty(), "{s}");
+        }
+    }
+
     use super::*;
 
     #[test]

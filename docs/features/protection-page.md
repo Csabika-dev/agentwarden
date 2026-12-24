@@ -16,12 +16,15 @@ for screen readers stays the same.
 - **The light.** One picture and one sentence: *Lockdown is on since 09:39* (red padlock; it wins over
   every other state), *Protection is on* (green shield), *Something is waiting for you* (yellow
   triangle: a question is open), *Something needs a look* (red square with a cross), *Protection is
-  paused until 15:20* (pause sign), or *Nothing is protected yet* (grey, dashed). A gap in the
+  paused until 15:20* (pause sign), *Nothing is protected yet* (grey, dashed), or in AgentWarden's own demo
+  *This is the demo*, with the way to its agent: the demo checks none of your AI tools. A gap in the
   protection is yellow and says what it is and what to do: *Protection is not complete* (with how to
   restart AgentWarden, when only that helps), *2 actions of Codex were not checked* and *Some actions
   may not have been checked* (with *Open Activity*, which knows when), *Some changes cannot be undone*
   and *The activity record is not complete* (with AgentWarden's data folder, where the disk may be
-  full), *A question was not answered in time*. A pause does not hide such a gap. Without the service
+  full), *An AI tool is not checked* (its settings file keeps the check from running: what to change in it,
+  with *Copy the path*), *Not checked everywhere* (a project's own settings switch the checks off: its row
+  below says where), *A question was not answered in time*. A pause does not hide such a gap. Without the service
   the light is grey: *AgentWarden is not running* or, after a restart, *Not connected*, each with what
   to do. Each state has its own shape and words, so it does not depend on colour.
   The sentence under it is the service's own (`light_reason` of `/api/guard/state`): "Claude Code was
@@ -41,12 +44,18 @@ for screen readers stays the same.
   and what lockdown cannot stop, and has *End lockdown*. The service refuses pausing and resuming then,
   so those buttons are not shown.
 - **Needs your decision (n).** One card, one row per item: sessions that read hidden instructions
-  (*See what it read*, *Clear the warning*), sessions that work where security memory remembers some,
-  AI tools whose protection stopped working, a changed activity record, AI add-ons, connections that
-  stand out, sandboxes still paused after a lockdown, a local AI that is on but not working, and updates.
+  (*See what it read*, *Clear the warning*), sessions that work where security memory remembers some
+  (*Show why*, *Clear the warning*, *It was a false alarm*), AI tools whose protection stopped working, or
+  whose check has to be written again (*Protect again*), projects in which Claude Code works without
+  AgentWarden (the file and the line, *Copy the path*, *This is on purpose*; of more than four, the others
+  share a row), a changed activity record, AI add-ons, connections that stand out, sandboxes still paused
+  after a lockdown, a local AI that is on but not working, and updates.
   Only the first row has a green button. Other parts give their rows with `notice()`, see below. During
   lockdown *Clear the warning* is not shown: the service refuses it then. Undo keeps working, only in
   the safer direction: a change already put back is not undone again until lockdown ends.
+  A session that is over has no row. What memory remembers about a folder is one row, however many sessions
+  work there: *Clear the warning* clears it in all of them with one request (`POST .../trust`), and memory
+  counts that as one look.
   Questions that wait for an answer stay in the bar above every page, so they are answered in one place.
   The bar shows two of them and says how many more there are (*1 more question*), which leads to this
   page: here all of them are shown. On the page of a sandbox its own questions come first.
@@ -57,14 +66,16 @@ for screen readers stays the same.
   much space the copies for Undo use (`copies` of the state).
 - **AI tools on this PC.** Drawn by the integrations part (`AW.integrations.section()`): one row per
   tool, with *Details and limits*, where *Remove protection* is too. Tools that are not on this PC are
-  folded. A gap in a tool's protection is always visible under its name, and so is what a newer check
+  folded. A gap in a tool's protection is always visible under its name, also a project in which it works without
+  AgentWarden because you said that this is on purpose (*Warn me again* is in the details), and so is what a newer check
   would bring, with *Update the check* (`update` of the tool): nothing is wrong then, so it is not yellow.
 - **How careful should AgentWarden be?** Casual, Developer or Strict (and *My own rules* when there are
   some), with what the chosen one means. Choosing saves. *Adjust the rules* opens a form: Allow / Ask
   me / Block for each kind of action (turning AgentWarden off is always blocked), trusted websites,
   extra files to protect, trusted programs, looking for hidden instructions, backups before changes, and
   what happens when AgentWarden is not running. Changing a rule says that saving switches to your own
-  rules.
+  rules. After a change to Strict or back, the message names the tools whose check was written for the other
+  level, and their rows have *Protect again*.
 - **Local AI**: one line (`AW.review.row()`) with a button to the page *Local AI*.
 - **In an emergency**: one line with *Lockdown: stop new actions* (`AW.lockdown.control()`).
 - The note that this is not a wall, with *Run in a sandbox* and *Test your protection* (unless the light
@@ -104,8 +115,8 @@ tool names it: *Protection for Codex CLI is paused until 15:20*.
 
 ## How to use it
 
-Open AgentWarden. Without sandboxes it starts on this page; with sandboxes it starts as before
-on the newest sandbox. *Protection* is always the first entry in the menu, above the
+Open AgentWarden. It starts on this page; a page that you load again stays where it was.
+*Protection* is always the first entry in the menu, above the
 sandboxes. The pages that go into detail (Activity, Connections, AI add-ons, Keys, Trust scores,
 Memory) are listed below them under *Look closer*, then *Local AI* and *Settings* under *Set up*. On
 a narrow screen the *Menu* button in the row above the page opens the list. A link that ends in
@@ -137,7 +148,12 @@ for a question), *Check*, *Paused* or *Lockdown*.
   service's message, and the last good data stays. After a failed undo the file list is loaded
   again, since part of it may have been done.
 - Settings are saved as "read the stored config, change my fields, PUT it", so settings changed
-  elsewhere (the local AI model) are kept.
+  elsewhere (the local AI model) are kept. The form does that rule by rule and website by website: a website
+  that *Always allow* added while the form was open is still there after *Save changes*, and what you changed
+  and have not saved survives a change made elsewhere, also when you leave the page and come back.
+- `protected` of the state are the tools whose steps are checked, `attention` those that need something from
+  you. STOP ALL names a tool that is only among the second: it does not ask AgentWarden, so lockdown cannot
+  reach it.
 - The *Adjust the rules* form is built once per stored version and never rebuilt while it has
   unsaved changes, so polling cannot touch what someone is typing.
 - `AW.hooks.approvalKinds.guard` draws a question from a protected tool: "Claude Code in webshop
@@ -152,7 +168,7 @@ for a question), *Check*, *Paused* or *Lockdown*.
   *Add*; if it is not a valid site it stops there with the message, instead of dropping it.
 
 Two small edits to `index.html`, marked `[feature U]`: a hook `AW.hooks.ready` (runs once when
-the sandbox list is first known, so the start page can be chosen without a flash of another
+the sandbox list is first known: a page loaded again at a sandbox that is gone moves to this
 page), and the toast after "Always allow" on a guard question no longer says "for this sandbox".
 
 ### What other parts need to know

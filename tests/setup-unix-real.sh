@@ -57,6 +57,9 @@ ok "and setup.sh says what that means"
 link=$(sed -n 's/^Dashboard: //p' "$top/install.txt")
 page=$(curl -sS -L -m 30 -c "$top/cookies" -b "$top/cookies" "$link") || bad "the dashboard does not answer at the printed address"
 case $page in *AgentWarden*) ok "the printed address opens the dashboard" ;; *) bad "the printed address does not show the dashboard: $page" ;; esac
+# Started by systemd at login, its output is in the system's journal, which others may read too.
+grep -q '^Dashboard: ' "$root/data/wardend.log" && ! grep -q 'auth?' "$root/data/wardend.log" || bad "what AgentWarden writes into its log holds the link that signs in"
+ok "its own output does not hold the link that signs in"
 if [ "$(uname -s)" = Linux ]; then
   # Also proves that warden-sandbox-init is where wardend looks for it.
   grep -q '^Sandboxes: this system can run them' "$top/install.txt" || bad "the daemon's own probe says it cannot run sandboxes"
@@ -119,8 +122,10 @@ node -e '
 ' "$port" "$top/stranger.txt" &
 stranger=$!
 for _ in $(seq 1 100); do curl -s "$base/hello" > /dev/null && break; sleep 0.2; done
-said=$("$BASH" "$root/bin/setup.sh" --open --no-browser 2>&1) && bad "--open took it for AgentWarden: $said"
+# RUST_BACKTRACE adds a long list of functions to the reason: many Rust developers have it set.
+said=$(RUST_BACKTRACE=1 "$BASH" "$root/bin/setup.sh" --open --no-browser 2>&1) && bad "--open took it for AgentWarden: $said"
 case $said in *"AgentWarden did not start"*"cannot listen on 127.0.0.1:$port"*) ;; *) bad "--open does not say why it failed: $said" ;; esac
+grep -q '^Stack backtrace:' "$root/data/wardend.log" || bad "RUST_BACKTRACE did nothing, so this proves nothing"
 said=$("$BASH" "$root/bin/setup.sh" --uninstall 2>&1) && bad "--uninstall took its word about the AI tools: $said"
 [ -x "$root/bin/wardend" ] || bad "--uninstall removed the programs: $said"
 got=$(grep -v '^GET /hello ' "$top/stranger.txt")

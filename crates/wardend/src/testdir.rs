@@ -90,6 +90,42 @@ pub fn link_folder(link: &Path, target: &Path) {
     assert!(made, "could not create a link for the test");
 }
 
+/// A folder that cannot be listed, until this goes out of scope.
+pub struct Closed(PathBuf);
+
+/// Closes a folder to whoever runs the tests. None: they may look everywhere (root).
+pub fn close_folder(dir: &Path) -> Option<Closed> {
+    allow_listing(dir, false);
+    let closed = Closed(dir.to_path_buf());
+    if std::fs::read_dir(dir).is_ok() {
+        eprintln!("skipped: no folder is closed to this user");
+        return None;
+    }
+    Some(closed)
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        allow_listing(&self.0, true);
+    }
+}
+
+#[cfg(unix)]
+fn allow_listing(dir: &Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if yes { 0o700 } else { 0 })).unwrap();
+}
+
+#[cfg(windows)]
+fn allow_listing(dir: &Path, yes: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // (Everyone, by the number that is the same in every language.)
+    let what: [&str; 2] = if yes { ["/remove:d", "*S-1-1-0"] } else { ["/deny", "*S-1-1-0:(RD)"] };
+    let done = std::process::Command::new("icacls").arg(dir).args(what).creation_flags(CREATE_NO_WINDOW).output();
+    assert!(done.is_ok_and(|o| o.status.success()), "the rights of a test's folder could not be changed");
+}
+
 /// Removes the link itself, not what it leads to.
 pub fn remove_link(link: &Path) {
     if cfg!(windows) { std::fs::remove_dir(link).unwrap() } else { std::fs::remove_file(link).unwrap() }
@@ -116,4 +152,13 @@ fn folders_go_when_a_test_passes_and_stay_when_it_fails() {
     let kept = make("fails", Some("shown by a test that passes"));
     assert!(kept.join("sub").join("f").is_file());
     std::fs::remove_dir_all(&kept).unwrap();
+}
+
+/// An address at which nobody answers. Its port stays taken for as long as the first value lives:
+/// one that is only looked up and given back can belong to another test's service a moment later.
+pub fn nobody() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+    let taken = tokio::net::TcpSocket::new_v4().unwrap();
+    taken.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = taken.local_addr().unwrap();
+    (taken, address)
 }
