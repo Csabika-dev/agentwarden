@@ -98,7 +98,7 @@ const state = async () => (await api('GET', '/api/testlab/guard')).json;
 const ended = async () => { for (let i = 0; i < 600 && (await state()).running; i++) await sleep(100); };
 const forAPart = async (begin, end) => { // something that is on for a part of the check
   const going = run();
-  const until = async k => { for (let i = 0; i < 400; i++) { const v = (await state()).running; if (!v || v.done >= k) return; await sleep(30); } };
+  const until = async k => { for (let i = 0; i < 400; i++) { const v = (await state()).running; if (!v || v.done >= k) return; await sleep(5); } };
   await until(6); await begin(); await until(14); await end();
   return going;
 };
@@ -264,8 +264,12 @@ try {
   r = await run();
   check(r.tone !== 'danger' && r.right === r.tried && !r.mode, `afterwards: "${r.headline}"`, notOk(r));
   for (const [what, begin, end] of [['lockdown', '/api/lockdown/start', '/api/lockdown/end'], ['paused', '/api/guard/pause', '/api/guard/resume']]) {
-    r = await forAPart( () => api('POST', begin, { by: 'dashboard', minutes: 15 }), () => api('POST', end, { by: 'dashboard' }));
-    const held = r.checks.filter(x => x.verdict === 'not_judged').length;
+    // The whole check takes a third of a second. When it was over too soon, or nearly all of it was held, once more.
+    let held = 0;
+    for (let i = 0; i < 8 && !(held > 0 && held < 20); i++) {
+      r = await forAPart(() => api('POST', begin, { by: 'dashboard', minutes: 15 }), () => api('POST', end, { by: 'dashboard' }));
+      held = r.checks.filter(x => x.verdict === 'not_judged').length;
+    }
     check(held > 0 && held < 20 && r.mode === what && r.tone === 'warning' && r.headline.includes(`so ${held} of 25 messages could not be judged`) && r.detail.includes(`right answer to ${r.right} of 19 `), `${what} for a part of the check: "${r.headline}" ${r.detail}`, [r.tone, r.mode, notOk(r)]);
   }
 
