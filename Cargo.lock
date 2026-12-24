@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "warden-analyzer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1647,11 +1647,12 @@ dependencies = [
 
 [[package]]
 name = "warden-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
  "hex",
+ "icu_normalizer",
  "regex",
  "serde",
  "serde_json",
@@ -1662,7 +1663,7 @@ dependencies = [
 
 [[package]]
 name = "warden-platform"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1674,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "warden-secrets"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "security-framework",
@@ -1683,16 +1684,27 @@ dependencies = [
 
 [[package]]
 name = "warden-tray"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde_json",
+ "warden-core",
  "windows-sys 0.59.0",
 ]
 
 [[package]]
+name = "warden-try"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "warden-core",
+]
+
+[[package]]
 name = "wardend"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-stream",

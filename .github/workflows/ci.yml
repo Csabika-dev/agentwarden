@@ -1,9 +1,11 @@
 name: CI
 
 # Every pull request is tested once; a newer push to it stops the older run.
+# The branch release-candidate holds the commit of the next release: there every workflow that tests
+# runs on it, and packages.yml makes its downloads for Linux and macOS, before the release is made.
 on:
   push:
-    branches: [main]
+    branches: [main, release-candidate]
   pull_request:
   workflow_dispatch:
 
@@ -15,6 +17,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # What people read on main has no open places such as {{VERSION}} left in it.
+  documents:
+    name: The documents are ready for a release
+    if: github.ref_name == 'release-candidate' || github.ref_name == 'main' || github.base_ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: node tests/docs-check.mjs --release
+
   windows:
     name: Windows
     uses: ./.github/workflows/test.yml

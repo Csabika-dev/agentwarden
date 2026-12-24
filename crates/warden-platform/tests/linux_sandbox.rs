@@ -32,6 +32,20 @@ echo "procs=$(ls /proc | grep -c '^[0-9]')" >> "$R"
 echo "pid1=$(tr '\0' ' ' < /proc/1/cmdline)" >> "$R"
 if [ -e "/proc/$HOSTPID" ]; then echo "host_pid_visible=1" >> "$R"; else echo "host_pid_visible=0" >> "$R"; fi
 unshare -U true 2>/dev/null; echo "unshare=$?" >> "$R"
+# Every disk inside the system's folders that can be got to (one below another disk, or in a closed folder, cannot).
+command -v python3 >/dev/null && python3 - > "$WS/inside" <<'END'
+import os, re
+places = {re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[1]) for line in open('/proc/self/mounts')}
+for place in sorted(p for p in places if re.match('/(usr|etc|opt)/', p)):
+    try:
+        flags = os.statvfs(place).f_flag
+    except OSError:
+        continue
+    print('closed' if flags & 7 == 7 else 'OPEN', place)  # read-only, no setuid, no devices
+END
+[ -e "$WS/inside" ] && { echo "inside=$(grep -c . "$WS/inside")" >> "$R"; echo "insideopen=$(grep -c OPEN "$WS/inside")" >> "$R"; }
+[ -d "/usr/local/aw mounted" ] && { cat "/usr/local/aw mounted/note.txt" >/dev/null 2>&1; echo "innerread=$?" >> "$R"; echo x 2>/dev/null > "/usr/local/aw mounted/x"; echo "innerwrite=$?" >> "$R"; }
+command -v python3 >/dev/null && { python3 -c 'import socket; socket.socket(40, socket.SOCK_STREAM)' 2>&1 | grep -c "Errno 97" | sed 's/^/vsock97=/' >> "$R"; python3 -c 'import socket; [socket.socket(f, socket.SOCK_STREAM) for f in (1, 2, 10)]' 2>/dev/null; echo "usualsockets=$?" >> "$R"; }
 echo "uid=$(id -u)" >> "$R"
 : > "$WS/phase1"
 while [ ! -e "$WS/go2" ]; do sleep 0.05; done
@@ -152,6 +166,18 @@ fn run(iso: LinuxIsolator, name: &str) {
     assert!(r["pid1"].contains("warden-sandbox-init"), "PID 1 is the sandbox's init: {}", r["pid1"]);
     assert_eq!(r["host_pid_visible"], "0", "this test process is not visible");
     assert_ne!(r["unshare"], "0", "seccomp refuses new namespaces");
+    if let Some(open) = r.get("insideopen") {
+        assert_eq!(open, "0", "disks inside the system's folders are read-only:\n{}", std::fs::read_to_string(ws.join("inside")).unwrap());
+    }
+    if let Some(read) = r.get("innerread") {
+        assert!(r.get("inside").is_none_or(|n| n != "0"), "and it is found");
+        assert_eq!(read, "0", "a disk inside /usr is shown");
+        assert_ne!(r["innerwrite"], "0", "and cannot be written, though everybody may write there outside");
+    }
+    if let Some(vsock) = r.get("vsock97") {
+        assert_eq!(vsock, "1", "no way to the computer a virtual machine runs on");
+        assert_eq!(r["usualsockets"], "0", "ordinary sockets work");
+    }
     // SAFETY: plain query.
     assert_eq!(r["uid"], unsafe { libc_getuid() }.to_string(), "the agent runs as the user's own uid");
 
@@ -212,6 +238,74 @@ fn sandbox_end_to_end_with_cgroup_when_available() {
 #[test]
 fn sandbox_end_to_end_with_the_signal_fallback() {
     run(LinuxIsolator::without_cgroups(), "signals");
+}
+
+/// Runs `script` in a sandbox of its own until nothing in it runs any more: what was recorded.
+/// None where this machine starts no sandbox.
+fn recorded(name: &str, script: &str) -> Option<Vec<Draft>> {
+    std::env::set_var("WARDEN_SANDBOX_INIT_EXE", env!("CARGO_BIN_EXE_warden-sandbox-init"));
+    let iso = LinuxIsolator::new();
+    if let Some(why) = iso.probe().blocker() {
+        assert!(std::env::var_os("AGENTWARDEN_CI_REQUIRE_SANDBOX").is_none(), "{why}");
+        eprintln!("skipped: {why}");
+        return None;
+    }
+    let sb = format!("e2e-{name}-{}", std::process::id());
+    let ws = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&sb);
+    std::fs::create_dir_all(&ws).unwrap();
+    let id = iso.create_identity(&sb).unwrap();
+    iso.grant(&id, &ws, Access::Write).unwrap();
+    let events: Arc<Mutex<Vec<Draft>>> = Arc::new(Mutex::new(vec![]));
+    let sink: Sink = {
+        let events = events.clone();
+        Arc::new(move |d: Draft| events.lock().unwrap().push(d))
+    };
+    let env = vec![("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string())];
+    let limits = Limits { memory_mb: 256, cpu_percent: 0, max_processes: 32, low_priority: false };
+    let agent = iso.launch(&id, LaunchSpec { sandbox_id: sb.clone(), cmdline: script.into(), cwd: ws.clone(), env, limits }, sink).expect("the sandbox starts");
+    wait_for("the sandbox to end", Duration::from_secs(15), || events.lock().unwrap().iter().any(|d| d.action == "sandbox.exited"));
+    drop(agent);
+    let _ = std::fs::remove_dir_all(&ws);
+    let _ = std::fs::remove_dir_all(linux::socket_dir(&sb));
+    let ev = std::mem::take(&mut *events.lock().unwrap());
+    Some(ev)
+}
+
+/// Every new process begins as a copy of the one that made it, and a shell's `exec` puts another
+/// program in its own place. The program that runs then is recorded with its command line, and
+/// not again at every look.
+#[test]
+fn a_program_that_takes_the_place_of_another_is_recorded() {
+    let Some(ev) = recorded("exec", "sleep 0.4; exec sleep 1.5") else { return };
+    let starts: Vec<_> = ev.iter().filter(|d| d.action == "process.start").map(|d| {
+        let p = d.process.as_ref().unwrap();
+        (p.pid, p.cmdline.clone().unwrap_or_default(), d.details["exec"] == true)
+    }).collect();
+    let then: Vec<_> = starts.iter().filter(|s| s.1 == "sleep 1.5").collect();
+    // Twice when a look falls into the change itself.
+    assert!((1..=2).contains(&then.len()), "{starts:?}");
+    let (pid, _, exec) = then[then.len() - 1];
+    assert!(*exec && starts.iter().any(|s| s.0 == *pid && s.1.contains("exec sleep 1.5")), "in the place of the shell: {starts:?}");
+}
+
+/// Only its parent learns the exit code of the main program, and the parent ends after it: a
+/// moment later, or much later when the program left others running.
+#[test]
+fn the_end_of_the_main_program_is_recorded_with_its_exit_code() {
+    // What a program leaves running ends with it, because the terminal hangs up, unless it asked
+    // not to be told (as with nohup).
+    let left = "trap '' HUP; sleep 0.5; sleep";
+    for (n, script, code) in [
+        (1, "sleep 0.5; exit 3".to_string(), Some(3)),
+        (2, "sleep 0.5; sleep 3 & exit 3".to_string(), Some(3)),
+        (3, format!("{left} 0.3 & exit 3"), Some(3)),
+        (4, format!("{left} 3 & exit 3"), None),
+    ] {
+        let Some(ev) = recorded(&format!("exit{n}"), &script) else { return };
+        let ends: Vec<_> = ev.iter().filter(|d| d.action == "process.exit" && d.details["main"] == true).map(|d| d.details["exit_code"].as_i64()).collect();
+        assert_eq!(ends, [code], "{script}");
+        assert_eq!(ev.iter().find(|d| d.action == "sandbox.exited").unwrap().details["exit_code"], 3, "{script}");
+    }
 }
 
 /// The probe either works or names why not in words a person can act on. On CI the

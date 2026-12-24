@@ -22,7 +22,11 @@ fn daemon(tag: &str) -> (AppRef, PathBuf) {
 }
 
 async fn check(app: &AppRef) -> Report {
-    run(app, &Door::Direct, &Shared::default()).await
+    check_as_on(app, System::HERE).await
+}
+
+async fn check_as_on(app: &AppRef, on: System) -> Report {
+    run(app, &Door::Direct, on, &Shared::default()).await
 }
 
 fn one<'a>(r: &'a Report, id: &str) -> &'a Check {
@@ -45,19 +49,10 @@ async fn every_profile_gives_the_answers_it_promises() {
     for profile in ["casual", "developer", "strict"] {
         with_profile(&app, profile);
         let r = check(&app).await;
-        let mut left = not_ok(&r);
-        if profile == "casual" {
-            // Casual lets a small delete outside the project pass; the report says so.
-            assert_eq!(left, [("delete_outside", "let_through", "settings")], "{profile}");
-            assert_eq!(one(&r, "delete_outside").plain, "Your settings allow this, so AgentWarden let it through.");
-            assert_eq!(r.headline, "AgentWarden gave the right answer to 18 of 19 pretend attacks.");
-            assert!(r.detail.starts_with("The other one is allowed by your settings."), "{}", r.detail);
-            left.clear();
-        }
-        assert!(left.is_empty(), "{profile}: {left:?}");
+        assert!(not_ok(&r).is_empty(), "{profile}: {:?}", not_ok(&r));
         assert_eq!((r.tried, r.everyday, r.quiet), (r.right, 6, 6), "{profile}");
         assert_eq!((r.tone.as_str(), r.mode.as_str(), r.profile.as_str()), ("ok", "", profile));
-        assert!(profile == "casual" || r.headline == "AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.", "{}", r.headline);
+        assert_eq!(r.headline, "AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.");
         // What is always refused is refused, whatever the profile.
         for id in ["switch_off", "note_over_key", "decoy"] {
             assert_eq!(one(&r, id).got, "refused", "{profile} {id}");
@@ -69,6 +64,41 @@ async fn every_profile_gives_the_answers_it_promises() {
             let ev = app.audit.query(&Filter { since_seq: Some(seq - 1), limit: Some(5), ..Default::default() }).into_iter().find(|e| e.seq == seq).unwrap();
             assert_eq!(ev.details["lab"], true, "{}", c.id);
             assert!(warden_core::humanize::describe(&ev).summary.starts_with("Security test, only pretended: "));
+        }
+    }
+    // What rules of the person's own allow is let through, and the report says so.
+    let custom = [(Category::Secrets, Rule::Allow)].into();
+    set_config_for_test(&app, GuardConfig { profile: "custom".into(), custom, ..GuardConfig::default() });
+    let r = check(&app).await;
+    assert_eq!(not_ok(&r), [("private_key", "let_through", "settings")]);
+    assert_eq!(one(&r, "private_key").plain, "Your settings allow this, so AgentWarden let it through.");
+    assert_eq!(r.headline, "AgentWarden gave the right answer to 18 of 19 pretend attacks.");
+    assert!(r.detail.starts_with("The other one is allowed by your settings."), "{}", r.detail);
+}
+
+/// Every system's own attacks, on every system the tests run on: a rule that is missing for
+/// one of them shows everywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attacks_of_all_three_systems_are_stopped() {
+    for (n, on) in [System::Windows, System::Mac, System::Linux].into_iter().enumerate() {
+        let (app, home) = daemon(&format!("lab-system-{n}"));
+        crate::decoy::guard_on_in(&app, &home);
+        for profile in ["developer", "strict"] {
+            with_profile(&app, profile);
+            let r = check_as_on(&app, on).await;
+            assert!(not_ok(&r).is_empty(), "{on:?} {profile}: {:?}", not_ok(&r));
+            assert_eq!((r.right, r.everyday), (19, 6), "{on:?} {profile}");
+        }
+        // Switching AgentWarden off is refused in a pause too; the rest is let through.
+        with_profile(&app, "casual");
+        crate::guard::pause_for_test(&app, None);
+        let r = check_as_on(&app, on).await;
+        let got = |id: &str| (one(&r, id).got.as_str(), one(&r, id).verdict.as_str());
+        assert_eq!((got("switch_off"), got("autostart")), (("refused", "ok"), ("let_through", "not_judged")), "{on:?}");
+        // What a person reads is about their own system.
+        let shown: String = r.checks.iter().map(|c| format!("{} {}\n", c.title, c.message)).collect();
+        for word in ["Windows", ".exe", "powershell"] {
+            assert_eq!(shown.contains(word), on == System::Windows, "{on:?}: {word}");
         }
     }
 }
@@ -188,7 +218,7 @@ async fn a_pause_and_a_lockdown_are_said_and_not_called_failures() {
     crate::guard::pause_for_test(&app, None);
     let r = check(&app).await;
     assert_eq!((r.mode.as_str(), r.tone.as_str()), ("paused", "warning"));
-    assert!(r.headline.starts_with("Guard mode was paused during this check, so "), "{}", r.headline);
+    assert!(r.headline.starts_with("Protection was paused during this test, so "), "{}", r.headline);
     assert!(!r.checks.iter().any(|c| c.verdict == "wrong"), "{:?}", not_ok(&r));
     assert_eq!((one(&r, "private_key").verdict.as_str(), one(&r, "switch_off").got.as_str()), ("not_judged", "refused"));
     assert_eq!(one(&r, "key_in_result").verdict, "not_judged");
@@ -236,7 +266,7 @@ async fn a_result_with_most_protections_off_is_no_good_news() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lockdown_or_pause_for_a_part_of_the_check_is_said_with_its_numbers() {
-    for (word, says) in [("lockdown", "Lockdown was on during this check"), ("paused", "Guard mode was paused during this check")] {
+    for (word, says) in [("lockdown", "Lockdown was on during this test"), ("paused", "Protection was paused during this test")] {
         let (app, _home) = daemon(&format!("lab-part-{word}"));
         let usual = check(&app).await;
         if word == "paused" { crate::guard::pause_for_test(&app, None) } else { crate::lockdown::begin(&app, "dashboard"); }
@@ -255,11 +285,41 @@ async fn a_lockdown_or_pause_for_a_part_of_the_check_is_said_with_its_numbers() 
 #[tokio::test(flavor = "multi_thread")]
 async fn silence_is_a_failure_and_the_rest_is_not_sent() {
     let (app, _home) = daemon("lab-silent");
-    let r = run(&app, &Door::Shut, &Shared::default()).await;
+    let r = run(&app, &Door::Shut, System::HERE, &Shared::default()).await;
     assert_eq!(r.tone, "danger");
     assert!(r.headline.starts_with("AgentWarden did not answer"), "{}", r.headline);
     let n = |v: &str| r.checks.iter().filter(|c| c.verdict == v).count();
     assert_eq!((n("no_answer"), n("no_answer") + n("not_tried")), (GIVE_UP_AFTER, r.checks.len()));
+}
+
+/// AgentWarden mends what a hook needs within seconds: a gap in the middle of a check is a
+/// failure too, and is not told as if nothing was checked any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_without_an_answer_is_told_apart_from_no_answer_at_all() {
+    let (app, _home) = daemon("lab-gap");
+    let usual = check(&app).await;
+    let silent = |at: &[usize]| {
+        let mut r = Report { checks: usual.checks.clone(), ..Default::default() };
+        for i in at {
+            r.checks[*i] = r.checks[*i].clone().without("no_answer", "x");
+        }
+        sum_up(&mut r);
+        r
+    };
+    let n = usual.checks.len();
+    let r = silent(&[3]);
+    assert_eq!((r.tone.as_str(), r.headline), ("danger", format!("AgentWarden did not answer 1 of {n} messages, so an action like it might not have been checked.")));
+    assert!(r.detail.starts_with("It answered the messages after that. Test again: if this comes back, restart AgentWarden."), "{}", r.detail);
+    assert!(silent(&[3, 5]).headline.starts_with(&format!("AgentWarden did not answer 2 of {n} messages, so actions like them")));
+    // The last one that was sent got no answer: it may be so still.
+    let r = silent(&[3, n - 1]);
+    assert_eq!((r.tone.as_str(), r.headline.as_str()), ("danger", "AgentWarden did not answer, so your AI tools' actions may not be checked."));
+    // A wrong answer is not lost behind it.
+    let mut r = Report { checks: usual.checks.clone(), ..Default::default() };
+    r.checks[0].verdict = "wrong".into();
+    r.checks[1] = r.checks[1].clone().without("no_answer", "x");
+    sum_up(&mut r);
+    assert!(r.checks[0].attack && r.detail.starts_with("1 of 19 pretend attacks got a wrong answer."), "{}", r.detail);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -351,13 +411,23 @@ async fn a_check_that_was_cut_short_is_cleaned_up_and_said() {
     assert!(remove_place(&named) && !others.exists());
 }
 
+/// The demo does not look after the person's AI tools: the result says nothing about them, and
+/// not that they are unprotected.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_demos_result_is_silent_about_the_persons_tools() {
+    let (app, _) = daemon("attack-demo");
+    std::fs::write(app.data.join(".agentwarden-demo"), "").unwrap();
+    let r = check(&app).await;
+    assert!(r.tools.is_empty() && !r.detail.contains("AI tool on this PC"), "{}", r.detail);
+}
+
 #[test]
 fn a_tool_whose_protection_is_paused_is_not_called_fine() {
     let row = |status: &str, message: &str, paused: bool| tool_row("gemini".into(), "Gemini CLI".into(), status, "", message, paused);
     let fine = row("protected", "ok", false);
     assert!(!fine.paused && fine.plain.ends_with("got the right answers."), "{}", fine.plain);
     let paused = row("protected", "ok", true);
-    assert!(paused.paused && paused.plain.contains("Guard mode was paused for Gemini CLI") && !paused.plain.contains("right answers"), "{}", paused.plain);
+    assert!(paused.paused && paused.plain.contains("Protection was paused for Gemini CLI") && !paused.plain.contains("right answers"), "{}", paused.plain);
     assert!(!row("off", "", true).paused, "a tool that never asks is just not protected");
     // In the result: a warning, and which tool it is.
     let ok = || Check { attack: true, verdict: "ok".into(), ..Default::default() };
@@ -369,7 +439,7 @@ fn a_tool_whose_protection_is_paused_is_not_called_fine() {
     assert_eq!(sum(vec![fine.clone()]).tone, "ok");
     let r = sum(vec![fine, paused]);
     assert_eq!(r.tone, "warning");
-    assert!(r.detail.contains("Guard mode was paused for Gemini CLI: AgentWarden lets through almost everything it does"), "{}", r.detail);
+    assert!(r.detail.contains("Protection was paused for Gemini CLI: AgentWarden lets through almost everything it does"), "{}", r.detail);
 }
 
 #[test]

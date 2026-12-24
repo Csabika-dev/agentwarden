@@ -10,8 +10,8 @@
 #
 # Uninstalling first takes AgentWarden's protection out of every AI tool (each tool would otherwise
 # try to run a program that no longer exists), then stops AgentWarden and removes the program, the
-# Start menu entry and "start with Windows". The data folder (activity log, sandboxes, backups of
-# changed files) is kept unless you choose to delete it (-RemoveData, or answer yes when asked).
+# Start menu entry and "start with Windows". The data folder (activity record, sandboxes, saved
+# copies for Undo) is kept unless you choose to delete it (-RemoveData, or answer yes when asked).
 #
 #   -Uninstall     remove AgentWarden
 #   -RemoveData    with -Uninstall: also delete the data folder
@@ -92,6 +92,8 @@ if (-not $Port -and $old -and ($old.PSObject.Properties.Name -contains 'port')) 
 $version = Pick '' 'version' 'unknown'
 
 $tray = Join-Path $InstallDir 'warden-tray.exe'
+# Only the first setup turns "Start with Windows" on: after that it is the person's choice.
+$firstInstall = -not $old -or (Pick '' 'first_install' '') -eq 'True'
 
 # ---- helpers
 
@@ -243,6 +245,8 @@ function Copy-Folder([string]$from, [string]$to) {
 
 function Write-Marker([string]$state) {
     $m = [ordered]@{ product = 'AgentWarden'; state = $state; version = $version; data = $DataDir; port = $Port; start_menu = $StartMenuDir; run_key = $RunKey; installed = (Get-Date).ToString('o') }
+    # A first setup that is interrupted is still the first one when it is run again.
+    if ($state -eq 'installing' -and $firstInstall) { $m.first_install = $true }
     # A new file first, then swapped in: an interruption never leaves a half-written marker.
     $tmp = "$marker.tmp"
     [IO.File]::WriteAllText($tmp, ($m | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
@@ -255,6 +259,13 @@ function Remove-Shortcuts {
         if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
     }
     if ((Test-Path -LiteralPath $StartMenuDir) -and -not (Get-ChildItem -LiteralPath $StartMenuDir -Force)) { Remove-Item -LiteralPath $StartMenuDir -Force }
+}
+
+# What the tray writes when "Start with Windows" is turned on in its menu.
+function Add-RunValue {
+    $key = "HKCU:\$RunKey"
+    if (-not (Test-Path -LiteralPath $key)) { [void](New-Item -Path $key -Force) }
+    Set-ItemProperty -LiteralPath $key -Name 'AgentWarden' -Value ('"{0}" --background' -f $tray)
 }
 
 function Remove-RunValue {
@@ -357,7 +368,7 @@ if ($Uninstall) {
     #    folder permissions they were given are removed by AgentWarden itself.
     $deleteData = $RemoveData
     if (-not $deleteData -and $Pause -and (Test-Path -LiteralPath $DataDir)) {
-        $answer = Read-Host "Also delete AgentWarden's data (activity log, sandboxes, backups of changed files) in ${DataDir}? Type yes to delete it"
+        $answer = Read-Host "Also delete AgentWarden's data (activity record, sandboxes, saved copies for Undo) in ${DataDir}? Type yes to delete it"
         $deleteData = $answer -eq 'yes'
     }
     if ($deleteData -and (Test-Running)) {
@@ -533,6 +544,12 @@ try {
     $lnk.Description = 'Remove AgentWarden from this PC'
     $lnk.Save()
 
+    # While AgentWarden is off, nothing an AI tool does is checked, so it starts with Windows.
+    $startsWithWindows = $false
+    if ($firstInstall) {
+        try { Add-RunValue; $startsWithWindows = $true } catch { Warn "AgentWarden could not be set to start with Windows: $($_.Exception.Message)" }
+    }
+
     Step 'Starting AgentWarden'
     Start-Tray
     $restart = $false
@@ -550,6 +567,7 @@ try {
 if (-not (Remove-Folder $trash)) { Warn "Old files in $trash are still in use; they are removed the next time setup runs." }
 Say ''
 Say "AgentWarden $version is installed and running (port $Port). Its icon is next to the clock (maybe behind the small arrow ^)."
+if ($startsWithWindows) { Say 'AgentWarden starts with Windows. Turn that off in the menu of its icon.' }
 if (-not $NoBrowser -and -not $Quiet) { Say 'AgentWarden opens in your browser: choose which AI tools to protect on the Protection page.' }
 Say 'To remove it: Start menu > AgentWarden > Uninstall AgentWarden.'
 Exit-Setup 0

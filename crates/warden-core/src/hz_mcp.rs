@@ -64,7 +64,7 @@ pub fn sentence(e: &Event) -> Option<String> {
     if is_mcp_approval(e) {
         let t = tool_of(e);
         return Some(match e.action.as_str() {
-            "approval.requested" => format!("The agent wants to use {t}. Waiting for you to allow or block it."),
+            "approval.requested" => format!("The agent wants to use {t}. AgentWarden asked you whether to allow it."),
             _ => {
                 let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
                 let rem = d(e, "remember").and_then(Value::as_bool).unwrap_or(false);
@@ -103,7 +103,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                     "tool_rule" => "your rule blocks this tool".to_string(),
                     "server_default" => "the server's default rule is to block".to_string(),
                     "user" => "you said no".to_string(),
-                    "no_answer" => "nobody answered the approval request in time".to_string(),
+                    "no_answer" => "nobody answered in time".to_string(),
                     "not_configured" => "this MCP server is not on the sandbox's list".to_string(),
                     "disabled" => "this MCP server is turned off for the sandbox".to_string(),
                     "invalid" => "the tool name is not valid".to_string(),
@@ -135,15 +135,15 @@ pub fn sentence(e: &Event) -> Option<String> {
                 let what = if matches!(ds(e, "where").as_deref(), Some("prompt_description" | "resource_description")) { "prompts or resources" } else { "tools" };
                 format!("Warning: {n} more {what} of the \"{server}\" MCP server have descriptions with hidden instructions for the AI.")
             } else if ds(e, "where").as_deref() == Some("tool_description") {
-                format!("Warning: the description of {t} contains hidden instructions for the AI (possible tool poisoning). AgentWarden marked it as untrusted for the agent.")
+                format!("Warning: the description of {t} contains hidden instructions for the AI. AgentWarden marked it as untrusted for the agent.")
             } else if ds(e, "where").as_deref() == Some("server_instructions") {
-                format!("Warning: the instructions the \"{server}\" MCP server gives the AI contain text that looks like hidden instructions (possible prompt injection). AgentWarden marked them as untrusted for the agent.")
+                format!("Warning: the instructions the \"{server}\" MCP server gives the AI contain text that looks like hidden instructions. AgentWarden marked them as untrusted for the agent.")
             } else if let Some(w @ ("prompt_description" | "resource_description")) = ds(e, "where").as_deref() {
                 let what = if w == "prompt_description" { "a prompt" } else { "a resource" };
                 let item = ds(e, "item").map(|i| format!(" ({})", clip(&i, 80))).unwrap_or_default();
                 format!("Warning: the description of {what}{item} of the \"{server}\" MCP server contains text that looks like hidden instructions for the AI. AgentWarden marked it as untrusted for the agent.")
             } else {
-                format!("Warning: the answer from {t} contains text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told the agent to treat it as untrusted data.")
+                format!("Warning: the answer from {t} looks like it has hidden instructions for the AI. AgentWarden told the agent not to follow them.")
             }
         }
         "mcp.tools" => {
@@ -285,12 +285,12 @@ mod tests {
         let mut e = ev("mcp.injection", "ok", json!({ "server": "web", "tool": "fetch_page", "where": "result" }));
         e.severity = Severity::High;
         let h = describe(&e);
-        assert!(h.summary.starts_with("Warning: the answer from the \"fetch_page\" tool") && h.summary.contains("prompt injection"), "{}", h.summary);
+        assert!(h.summary.starts_with("Warning: the answer from the \"fetch_page\" tool") && h.summary.contains("hidden instructions for the AI"), "{}", h.summary);
         assert_eq!(h.tone, "danger");
         let mut e = ev("mcp.injection", "ok", json!({ "server": "math", "tool": "add", "where": "tool_description" }));
         e.severity = Severity::Medium;
         let h = describe(&e);
-        assert!(h.summary.contains("tool poisoning"), "{}", h.summary);
+        assert!(h.summary.starts_with("Warning: the description of the \"add\" tool") && h.summary.contains("contains hidden instructions for the AI. AgentWarden marked"), "{}", h.summary);
         assert_eq!(h.tone, "warning");
         let h = describe(&ev("mcp.tools", "ok", json!({ "server": "files", "count": 2, "names": ["a", "b"], "flagged": ["b"] })));
         assert_eq!(h.summary, "The \"files\" MCP server offers 2 tools: a, b. One of them looks suspicious.");
@@ -301,7 +301,7 @@ mod tests {
         let mut e = ev("approval.requested", "pending", json!({ "kind": "mcp", "title": "x" }));
         e.category = "approval".into();
         e.resource = Some("files/write_note".into());
-        assert_eq!(describe(&e).summary, "The agent wants to use the \"write_note\" tool of the \"files\" MCP server. Waiting for you to allow or block it.");
+        assert_eq!(describe(&e).summary, "The agent wants to use the \"write_note\" tool of the \"files\" MCP server. AgentWarden asked you whether to allow it.");
         let mut d = ev("approval.decided", "ok", json!({ "kind": "mcp", "allow": true, "remember": true }));
         d.category = "approval".into();
         d.source = "user".into();

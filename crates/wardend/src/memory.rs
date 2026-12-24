@@ -36,7 +36,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Event, Severity};
-use warden_core::guard::{Action, ActionKind, Assessment, Category, Rule};
+use warden_core::guard::{tainted_asks, Action, ActionKind, Assessment, Rule};
 use warden_core::inject::{scan_injection, Scan};
 use warden_core::memory::{self as mem, Effect, Entry, Evidence, FileRef, Finding, Kind, Recorded, Store};
 
@@ -60,9 +60,6 @@ const IDLE: Duration = Duration::from_secs(2);
 /// While the file cannot be written, how long until the next try.
 const SAVE_RETRY: Duration = Duration::from_secs(30);
 const GIT_CONFIG_BYTES: u64 = 64 * 1024;
-/// What a session that starts in a remembered project is asked about: the same list as for
-/// a session that read a prompt injection (EVENT-BRIEF, Guard core 6).
-const RISKY: [Category; 6] = [Category::Secrets, Category::Delete, Category::System, Category::Upload, Category::RunDownload, Category::UnknownSite];
 
 /// What a session met. Guard core reads it to start the session tainted and to show why.
 #[derive(Debug, Clone, Serialize)]
@@ -242,6 +239,13 @@ impl Shared {
     /// Writes the store. False when that failed: the change is then only in memory, the
     /// background thread tries again, and the person is told once.
     fn save(&self, app: &AppRef) -> bool {
+        // Another program had the file open at the start. What is in it comes first: written now,
+        // everything from before would be gone.
+        crate::follow::read_again(app);
+        if crate::follow::waits(&self.file) {
+            self.dirty.store(true, Ordering::Relaxed);
+            return false;
+        }
         let mut saving = self.saving.lock().unwrap();
         // Cleared before the copy is taken: a change that comes after it sets it again.
         self.dirty.store(false, Ordering::Relaxed);
@@ -367,14 +371,43 @@ fn locked_file_aside(file: &Path) -> Option<PathBuf> {
     Some(file.with_file_name(format!("memory.json.unread-{}", Utc::now().format("%Y%m%d-%H%M%S"))))
 }
 
+/// The file could be read after all. What was learned meanwhile stays, and the sessions that began
+/// without it are looked up again.
+fn read_later(app: &AppRef, mut old: Store) -> bool {
+    let Some(sh) = shared(app) else { return false };
+    if old.version < 2 {
+        old.only_what_was_listed();
+    }
+    old.version = 2;
+    {
+        let mut store = sh.store.lock().unwrap();
+        old.catch_up(std::mem::take(&mut store.entries), Utc::now());
+        *store = old;
+    }
+    sh.dirty.store(true, Ordering::Relaxed);
+    let mut g = sh.sessions.lock().unwrap();
+    let begun: Vec<String> = g.map.iter().filter(|(_, s)| s.check == Check::Done && s.hit.is_none() && s.root.is_some()).map(|(key, _)| key.clone()).collect();
+    for key in begun {
+        if let Some(s) = g.map.get_mut(&key) {
+            s.check = Check::Wanted;
+        }
+        sh.queue_check(&mut g, &key);
+    }
+    true
+}
+
 /// Loads the store and registers the adviser. The background work is started by [`start`].
 fn open(app: &AppRef, settle: Duration) -> (Arc<Shared>, Receiver<(Instant, Job)>) {
     let file = app.data.join("memory").join("memory.json");
     let aside = locked_file_aside(&file);
-    let mut store: Store = crate::follow::load(app, &file);
-    store.version = 1;
-    // Read after all (the lock went away in between): nothing to set aside.
-    let aside = aside.filter(|_| store.entries.is_empty());
+    let mut store: Store = crate::follow::load_or_say(app, &file, "memory", read_later);
+    if store.version < 2 {
+        store.only_what_was_listed();
+    }
+    store.version = 2;
+    // Read after all (the lock went away in between), still read again, or moved out of the way as
+    // a file that cannot be used (Linux and macOS let that be done): nothing to set aside.
+    let aside = aside.filter(|_| store.entries.is_empty() && file.exists() && !crate::follow::waits(&file));
     if let Some(kept) = aside.as_ref().and_then(|p| p.file_name()) {
         app.record(Draft::new("memory", "memory.unreadable", "daemon").resource("memory.json").severity(Severity::Medium).details(json!({ "kept_as": kept.to_string_lossy() })));
     }
@@ -554,7 +587,12 @@ fn record_hit(app: &AppRef, sh: &Shared, session: &str, e: &Entry, effect: Effec
 
 /// The home folder, a drive, or a folder that holds the person's Documents or Desktop is
 /// never "a project": remembering one would put nearly every session under suspicion.
+/// On Linux and macOS what Guard mode takes for more than a project is none here either.
 fn is_broad(dir: &Path, home: &Path) -> bool {
+    // (There the folder may also be named through a link, such as `/home` or `/tmp`.)
+    if !cfg!(windows) && crate::guard::too_broad(&crate::guard::real_path(home), &crate::guard::real_path(dir)) {
+        return true;
+    }
     let d = mem::path_key(&dir.to_string_lossy());
     let home = mem::path_key(&home.to_string_lossy());
     dir.parent().is_none() || d.len() <= 3 || (home.len() > 3 && (mem::inside(&home, &d) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|n| d == format!("{home}\\{n}"))))
@@ -626,9 +664,23 @@ fn session_check(app: &AppRef, sh: &Shared, key: &str) -> Outcome {
 /// AgentWarden's own folders: its data, its program folder, and its source tree when it runs
 /// from one (the demo files there contain injections on purpose).
 fn own_folders(app: &AppRef) -> Vec<String> {
-    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let exe = crate::guard::own_program().ok().and_then(|p| p.parent().map(Path::to_path_buf));
     let repo = app.agent_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("agent")).then(|| app.agent_dir.parent().map(Path::to_path_buf)).flatten();
     [Some(app.data.clone()), exe, repo].into_iter().flatten().map(|p| mem::path_key(&p.to_string_lossy())).collect()
+}
+
+/// Since when a file is as it is, besides the date it says it was changed, which any program can
+/// set back. Windows: when it was made. Linux and macOS: when anything about it last changed,
+/// its name and its dates included; the system keeps that, and no program can set it.
+fn became(md: &std::fs::Metadata) -> std::io::Result<SystemTime> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let since = u64::try_from(md.ctime()).ok().zip(u32::try_from(md.ctime_nsec()).ok()).and_then(|(s, n)| SystemTime::UNIX_EPOCH.checked_add(Duration::new(s, n)));
+        since.ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+    }
+    #[cfg(not(unix))]
+    md.created()
 }
 
 /// Decides whether one recorded finding is remembered.
@@ -677,9 +729,9 @@ fn consider(app: &AppRef, sh: &Shared, c: Candidate) -> Outcome {
                 return sh.skip("one of AgentWarden's own files");
             }
             let rel: String = full.to_string_lossy().chars().skip(root.to_string_lossy().chars().count()).collect();
-            let rel = rel.trim_start_matches('\\').to_string();
+            let rel = rel.trim_start_matches(['\\', '/']).to_string();
             // Anything newer than the session may be the session's own work, however it was written.
-            let changed = |md: &std::fs::Metadata| [md.modified(), md.created()].into_iter().any(|t| t.map_or(true, |t| t >= started));
+            let changed = |md: &std::fs::Metadata| [md.modified(), became(md)].into_iter().any(|t| t.map_or(true, |t| t >= started));
             match full.parent().and_then(|p| fsafe::plain_dir(p.to_str()?)).and_then(|_| std::fs::symlink_metadata(&full).ok()) {
                 None => return sh.skip(NOT_PLAIN),
                 Some(md) if changed(&md) => return sh.skip(CHANGED),
@@ -790,7 +842,7 @@ fn without_dots(path: &str) -> String {
             _ => parts.push(part),
         }
     }
-    parts.join("\\")
+    parts.join(std::path::MAIN_SEPARATOR_STR)
 }
 
 struct Memory;
@@ -817,11 +869,12 @@ impl Adviser for Memory {
     }
 
     /// Ask, or nothing. Never a block: memory says where something was found, not that an
-    /// action is bad.
+    /// action is bad. A session that starts in a remembered project is asked about the same
+    /// steps as one that read a prompt injection (docs/features/guard.md).
     fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         let sh = shared(app)?;
         let (hit, pending) = sh.session(&s.key);
-        if let Some(cat) = fixed.findings.iter().map(|f| f.category).find(|c| RISKY.contains(c)) {
+        if let Some(cat) = fixed.findings.iter().find(|f| tainted_asks(f)).map(|f| f.category) {
             let cat = serde_json::to_value(cat).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
             if let Some(h) = hit.filter(|h| h.effect == Effect::Taint && !h.cleared) {
                 return Some(Advice { source: "memory", floor: Rule::Ask, reason: h.plain, key: format!("project:{}:{cat}", h.id), evidence_seq: h.evidence_seq });
@@ -881,6 +934,28 @@ pub fn session_checked(app: &AppRef, session_key: &str) -> bool {
     shared(app).is_some_and(|sh| sh.sessions.lock().unwrap().map.get(session_key).is_some_and(|s| s.check == Check::Done))
 }
 
+/// For Guard core: whether the person called what is in this file a false alarm, and whether
+/// `answer`, what the AI tool got for it, shows signs of nothing else. Only this very content
+/// counts, wherever the file is: one more word in it is a finding of its own. (Sites are not asked
+/// about here: what they show can be different at every visit.) Reads the file; one that cannot be
+/// read, or is too big, is no false alarm. `path`: its name on the disk; `named`: as the tool said it.
+pub fn is_false_alarm(app: &AppRef, path: &str, named: &[String], answer: &str) -> bool {
+    let Some(sh) = shared(app) else { return false };
+    if sh.store.lock().unwrap().entries.iter().all(|e| e.dismissed.is_empty()) {
+        return false;
+    }
+    let here = || {
+        let full = fsafe::local_path(path)?;
+        fsafe::plain_dir(full.parent()?.to_str()?)?;
+        fsafe::read_file(&full, mem::MAX_FILE_BYTES)
+    };
+    let Some(bytes) = here() else { return false };
+    let known = sh.store.lock().unwrap().is_false_alarm(&mem::sha256_hex(&bytes), Utc::now());
+    // Tools write the path next to the text.
+    let names: Vec<&str> = named.iter().map(String::as_str).chain([path]).collect();
+    known && !warden_core::inject::signs_beyond(answer, &String::from_utf8_lossy(&bytes), &names)
+}
+
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 fn refuse(code: StatusCode, msg: &str) -> (StatusCode, Json<Value>) {
@@ -899,18 +974,30 @@ fn saved(sh: &Shared, app: &AppRef) -> Result<(), (StatusCode, Json<Value>)> {
     Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "This is in effect now, but AgentWarden could not write it to its disk, so it would be lost when AgentWarden restarts. It keeps trying. Check that the disk is not full."))
 }
 
+/// A flagged file's path inside its project, safe to show. All of it: a project can hold many
+/// files of one name.
+fn shown_file(rel: &str) -> String {
+    rel.split(['\\', '/']).map(mem::display_name).collect::<Vec<_>>().join(std::path::MAIN_SEPARATOR_STR)
+}
+
+/// A [`mem::path_key`] with the separators this system writes. (Small letters are all a key keeps.)
+fn shown_folder(key: &str) -> String {
+    if cfg!(windows) { key.to_string() } else { key.replace('\\', "/") }
+}
+
 fn entry_json(e: &Entry) -> Value {
     let mut tools: Vec<&str> = e.evidence.iter().filter(|x| !x.tool.is_empty()).map(|x| mem::tool_name(&x.tool)).collect();
     tools.dedup();
     let mut kinds: Vec<&String> = e.evidence.iter().flat_map(|x| &x.kinds).collect();
     kinds.sort();
     kinds.dedup();
+    let (unlisted, or_more) = e.unlisted();
     json!({
         "id": e.id, "kind": e.kind, "label": e.label(), "state": e.state, "origin": e.origin, "effect": e.effect(true), "warn_only": e.warn_only, "reopened": e.reopened,
         "first_seen": e.first_seen, "last_seen": e.last_seen, "expires": e.expires, "count": e.count, "cleared": e.cleared, "tainted": e.tainted, "sessions": e.sessions.len(), "portable": e.portable(),
-        "paths": e.paths, "files": e.evidence.iter().filter_map(|x| x.file.as_ref()).map(|f| mem::display_name(&f.rel)).collect::<Vec<_>>(), "tools": tools, "kinds": kinds,
-        "evidence": e.evidence.iter().map(|x| json!({ "ts": x.ts, "tool": x.tool, "who": mem::tool_name(&x.tool), "file": x.file.as_ref().map(|f| mem::display_name(&f.rel)), "source": x.source, "kinds": x.kinds, "seq": x.seq })).collect::<Vec<_>>(),
-        "imported": e.imported,
+        "paths": e.paths.iter().map(|p| shown_folder(p)).collect::<Vec<_>>(), "files": e.evidence.iter().filter_map(|x| x.file.as_ref()).map(|f| mem::display_name(&f.rel)).collect::<Vec<_>>(), "tools": tools, "kinds": kinds,
+        "evidence": e.evidence.iter().map(|x| json!({ "ts": x.ts, "tool": x.tool, "who": mem::tool_name(&x.tool), "file": x.file.as_ref().map(|f| mem::display_name(&f.rel)), "path": x.file.as_ref().map(|f| shown_file(&f.rel)), "source": x.source, "kinds": x.kinds, "seq": x.seq })).collect::<Vec<_>>(),
+        "unlisted": unlisted, "unlisted_or_more": or_more, "imported": e.imported,
     })
 }
 
@@ -935,9 +1022,17 @@ async fn list(State(app): State<AppRef>) -> ApiResult {
     })))
 }
 
-async fn dismiss(State(app): State<AppRef>, AxPath(id): AxPath<String>) -> ApiResult {
+#[derive(Deserialize, Default)]
+struct DismissReq {
+    /// The findings the page named in its question: `seq` of each piece of evidence.
+    #[serde(default)]
+    seen: Option<Vec<u64>>,
+}
+
+async fn dismiss(State(app): State<AppRef>, AxPath(id): AxPath<String>, body: Option<Json<DismissReq>>) -> ApiResult {
     let sh = running(&app)?;
-    let e = sh.store.lock().unwrap().dismiss(&id, Utc::now()).cloned().ok_or_else(|| refuse(StatusCode::NOT_FOUND, "This entry is no longer in memory."))?;
+    let seen = body.and_then(|b| b.0.seen);
+    let e = sh.store.lock().unwrap().dismiss(&id, seen.as_deref(), Utc::now()).cloned().ok_or_else(|| refuse(StatusCode::NOT_FOUND, "This entry is no longer in memory."))?;
     sh.drop_hits(Some(&id));
     app.record(Draft::new("memory", "memory.dismissed", "user").resource(e.label()).details(json!({ "id": e.id, "kind": e.kind })));
     saved(&sh, &app)?;
@@ -963,6 +1058,11 @@ async fn forget_all(State(app): State<AppRef>, Json(b): Json<ConfirmReq>) -> Api
     let sh = running(&app)?;
     if !b.confirm {
         return Err(refuse(StatusCode::BAD_REQUEST, "Forgetting everything needs {\"confirm\": true}."));
+    }
+    // What another program still has open is not known here yet, and would come back later.
+    crate::follow::read_again(&app);
+    if crate::follow::waits(&sh.file) {
+        return Err(refuse(StatusCode::CONFLICT, "Another program has the security memory open (memory.json), so nothing was forgotten. Close a program that may have it open, such as an editor or a backup, and try again."));
     }
     let removed = sh.store.lock().unwrap().forget_all();
     sh.drop_hits(None);

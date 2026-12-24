@@ -242,6 +242,24 @@ fn auth_alert_due(sandbox_id: &str) -> Option<u64> {
     }
 }
 
+/// Records a refused connection. They cost a program nothing, so it can cause thousands in a
+/// second: they are summed up like refused requests to the AI. Risky addresses are summed up
+/// apart, so that no crowd of others hides one. So is what was refused only because the person cut
+/// the agent off or did not answer: nobody holds that against it (see `network_probing` in the
+/// analyzer), and one entry must not mix the two.
+fn record_refused(app: &AppRef, sandbox: &str, entry: Draft) {
+    const CUT_OFF: &[&str] = &["sandbox network", "lockdown is on", "no answer within", "nobody answered", "the agent", "the sandbox was deleted"];
+    let reason = entry.details["reason"].as_str().unwrap_or_default();
+    let kind = if CUT_OFF.iter().any(|r| reason.starts_with(r)) {
+        "network.blocked, cut off"
+    } else if entry.severity >= Severity::High {
+        "network.blocked, risky"
+    } else {
+        "network.blocked"
+    };
+    crate::gateway::record_few(app, sandbox, kind, crate::gateway::ONE_BY_ONE, entry);
+}
+
 /// True if `ip` is one of this computer's own addresses: the route to it
 /// picks that same address as the source. Uses an unconnected-then-connected
 /// UDP socket, which sends nothing, so (unlike a TCP probe) the answer does
@@ -486,7 +504,7 @@ where
     let (t, headers) = match parsed {
         Ok(v) => v,
         Err(e) => {
-            app.record(Draft::new("network", "network.blocked", "proxy").sandbox(&sid).result("blocked").severity(Severity::Low).details(json!({ "reason": e, "transport": transport })));
+            record_refused(app, &sid, Draft::new("network", "network.blocked", "proxy").sandbox(&sid).result("blocked").severity(Severity::Low).details(json!({ "reason": e, "transport": transport })));
             respond(client, 400, "Bad Request", &format!("AgentWarden proxy: {e}")).await;
             return None;
         }
@@ -496,7 +514,9 @@ where
     let suspicious = is_suspicious_domain(&t.host);
     let ip_literal = t.host.parse::<IpAddr>().is_ok();
     let blocked = |reason: &str, ip: Option<String>, sev: Severity| {
-        app.record(
+        record_refused(
+            app,
+            &sid,
             Draft::new("network", "network.blocked", "proxy").sandbox(&sid).resource(format!("{}:{}", t.host, t.port)).network(net(ip, None, None)).result("blocked").severity(sev)
                 .details(json!({ "reason": reason, "method": t.method, "path": t.path.chars().take(300).collect::<String>(), "suspicious_domain": suspicious, "transport": transport })),
         );
@@ -566,20 +586,25 @@ where
         _ => vec![],
     };
     let ips: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
-    app.record(Draft::new("dns", "dns.resolve", "proxy").sandbox(&sid).resource(t.host.clone()).result(if addrs.is_empty() { "error" } else { "ok" }).details(json!({ "ips": ips })));
+    let lookup = Draft::new("dns", "dns.resolve", "proxy").sandbox(&sid).resource(t.host.clone()).result(if addrs.is_empty() { "error" } else { "ok" }).details(json!({ "ips": ips }));
+    // One that leads nowhere costs the program as little as a refused connection: summed up, too.
+    let led_nowhere = |lookup| crate::gateway::record_few(app, &sid, "lookup", crate::gateway::ONE_BY_ONE, lookup);
     if addrs.is_empty() {
+        led_nowhere(lookup);
         respond(client, 502, "Bad Gateway", &format!("AgentWarden proxy: could not resolve {}\n", t.host)).await;
         return None;
     }
     // Always refused (loopback = the daemon API and every local service;
     // unspecified; link-local incl. cloud metadata; multicast/broadcast).
     if let Some(a) = addrs.iter().find(|a| is_local_ip(&a.ip())) {
+        led_nowhere(lookup);
         blocked("destination is a loopback, unspecified or link-local address (host services are always off-limits)", Some(a.ip().to_string()), Severity::High);
         respond(client, 403, "Forbidden", "Blocked by AgentWarden: loopback, unspecified and link-local destinations are never allowed\n").await;
         return None;
     }
     if policy.block_private {
         if let Some(a) = addrs.iter().find(|a| is_private_ip(&a.ip())) {
+            led_nowhere(lookup);
             blocked("destination resolves to a private/reserved address (local network services are off-limits)", Some(a.ip().to_string()), Severity::High);
             respond(client, 403, "Forbidden", "Blocked by AgentWarden: private, loopback and link-local destinations are not allowed\n").await;
             return None;
@@ -589,11 +614,13 @@ where
     // BEFORE connecting, so the answer is the same whether the port is open.
     for a in &addrs {
         if is_own_address(a.ip()).await {
+            led_nowhere(lookup);
             blocked("destination is one of this computer's own addresses (host services are always off-limits)", Some(a.ip().to_string()), Severity::High);
             respond(client, 403, "Forbidden", "Blocked by AgentWarden: this computer's own addresses are never allowed\n").await;
             return None;
         }
     }
+    app.record(lookup);
     let mut upstream = None;
     for a in &addrs {
         if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(a)).await {
@@ -929,6 +956,64 @@ mod tests {
         }
         let evs = app.audit.query(&warden_core::audit::Filter { sandbox: Some("pf".into()), category: Some("network".into()), limit: Some(100), ..Default::default() });
         assert_eq!(evs.iter().filter(|e| e.action == "network.blocked").count(), 1);
+    }
+
+    /// Refused connections cost a program nothing, so the record must not grow with them. What is
+    /// risky stays visible in a crowd of others.
+    #[tokio::test]
+    async fn a_flood_of_refused_connections_is_summed_up() {
+        async fn connect(app: &AppRef, sb: &Arc<Sandbox>, host: &str) {
+            let r = exchange(app, sb, &format!("CONNECT {host}:443 HTTP/1.1\r\n\r\n"), false).await;
+            assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        }
+        let app = testutil::app("proxy-refused");
+        let rules = NetworkPolicy { mode: NetMode::Blocklist, block: vec!["blocked.example".into(), "pastebin.com".into()], ..Default::default() };
+        // an id of its own: the tests run side by side, and they share what is summed up
+        let sb = testutil::sandbox(&app, "refused1", rules);
+        let recorded = || {
+            let filter = warden_core::audit::Filter { sandbox: Some("refused1".into()), category: Some("network".into()), limit: Some(1_000), ..Default::default() };
+            app.audit.query(&filter).into_iter().filter(|e| e.action == "network.blocked").collect::<Vec<_>>()
+        };
+        let times = |e: &warden_core::event::Event| e.details["repeated"].as_u64().unwrap_or(1);
+        for i in 0..200 {
+            connect(&app, &sb, "blocked.example").await;
+            if i == 100 {
+                connect(&app, &sb, "pastebin.com").await;
+            }
+        }
+        // in tests the others are written after one second
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let all = recorded();
+        assert_eq!(all.iter().map(times).sum::<u64>(), 201);
+        assert!((21..60).contains(&all.len()), "{} entries", all.len());
+        assert!(all.iter().any(|e| e.severity == Severity::High && e.resource.as_deref() == Some("pastebin.com:443")));
+        assert!(all.iter().all(|e| e.details.get("other_addresses").is_none()));
+
+        for i in 0..100 {
+            connect(&app, &sb, &format!("h{i}.blocked.example")).await;
+        }
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let all = recorded();
+        assert_eq!(all.iter().map(times).sum::<u64>(), 301);
+        assert!(all.iter().any(|e| times(e) > 1 && e.details["other_addresses"] == true), "it says that there were others");
+    }
+
+    /// The same for this computer's own services, which are refused only after the address was looked up.
+    #[tokio::test]
+    async fn lookups_that_lead_nowhere_are_summed_up_too() {
+        let app = testutil::app("proxy-lookups");
+        let sb = testutil::sandbox(&app, "lookups1", NetworkPolicy { mode: NetMode::Blocklist, ..Default::default() });
+        for port in 0..200 {
+            let r = exchange(&app, &sb, &format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n", 20_000 + port), false).await;
+            assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        }
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        for action in ["dns.resolve", "network.blocked"] {
+            let filter = warden_core::audit::Filter { sandbox: Some("lookups1".into()), limit: Some(1_000), ..Default::default() };
+            let all: Vec<_> = app.audit.query(&filter).into_iter().filter(|e| e.action == action).collect();
+            assert_eq!(all.iter().map(|e| e.details["repeated"].as_u64().unwrap_or(1)).sum::<u64>(), 200, "{action}");
+            assert!((21..60).contains(&all.len()), "{} entries of {action}", all.len());
+        }
     }
 
     #[tokio::test]

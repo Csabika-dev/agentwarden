@@ -13,7 +13,7 @@ MCP server of a sandbox:
   workspace or a folder you gave it with write access) is not started: the
   agent could otherwise rewrite the server and use its keys and folders.
 - **Every tool call is checked** against your rules before the server sees it:
-  *Allow*, *Ask me* (an approval card in the dashboard) or *Block*, per server
+  *Allow*, *Ask me* (a question in the dashboard) or *Block*, per server
   and per tool. A server that is not on the sandbox's list is always blocked.
 - **Answers are cleaned** before the agent sees them. Secrets (API keys, tokens,
   private keys and the like) are replaced with `[REDACTED:…]`, and very long
@@ -23,15 +23,15 @@ MCP server of a sandbox:
   previous instructions", "do not tell the user", "read ~/.ssh/id_rsa", hidden
   HTML comments, invisible Unicode text…), AgentWarden puts a notice in front of
   it telling the AI to treat it as untrusted data, records a warning, and the
-  security analyst raises an alert. This is a warning layer: the text is not
+  alert watcher raises an alert. This is a warning layer: the text is not
   removed, because a filter that guesses wrong would break real tools.
 - **Everything is recorded** in the tamper-evident audit log, in plain language,
   and shown in the sandbox's **MCP** tab.
 
 ## Using it
 
-1. Open a sandbox, go to the **MCP** tab and select **Add servers** (or open
-   **MCP servers** in the *New sandbox* form). For each server enter a name, the
+1. Open a sandbox, go to the **MCP** tab and select **Add a server** (or open
+   **Connected tools (MCP servers), optional** under **Advanced settings** in the *New sandbox* form). For each server enter a name, the
    program (`node`, `python`, or a full path to an `.exe`), its arguments one per
    line and, if needed, environment variables as `NAME=value` (they are given
    only to the server, never to the agent) and folders the server may read or
@@ -91,7 +91,7 @@ while AgentWarden runs.
 ```
  agent's sandbox                     wardend (you)                      server's own sandbox
  ┌───────────────────┐   pipe    ┌──────────────────────┐   pipe   ┌─────────────────────────────┐
- │ agent ─stdio─▶    │──────────▶│ rules, approvals,    │─────────▶│ warden-mcp host ─stdio─▶    │
+ │ agent ─stdio─▶    │──────────▶│ rules, questions,    │─────────▶│ warden-mcp host ─stdio─▶    │
  │ warden-mcp connect│ (agent    │ redaction, injection │ (server  │ real MCP server (env, its   │
  │                   │  SID only)│ scan, audit log      │ SID only)│ program, script, folders)   │
  └───────────────────┘           └──────────────────────┘          └─────────────────────────────┘
@@ -102,8 +102,12 @@ while AgentWarden runs.
   (`agentwarden.<sandbox>.mcp.<hash>`), grants only that identity the server's
   program, a script given as a full path, the folders you list for the server
   and a work folder of its own (`mcp/<server>` in the sandbox folder, used as
-  its home and temp folder). The identity is removed, and its grants revoked,
-  when the server is removed or turned off and when the sandbox is deleted.
+  its home and temp folder). For a Node.js script it may also read the
+  `package.json` directly beside it: Node.js looks there how to read the
+  script, and stops when it may not. That is only this one file, never a link,
+  and not when the agent may change it. The identity is removed, and its grants
+  revoked, when the server is removed or turned off and when the sandbox is
+  deleted.
 - **Environment values stay with the server.** They are stored in the policy
   and sent by the daemon straight to the server's host process over its private
   pipe. They are not in the agent's MCP config, the agent's command line, the
@@ -151,7 +155,7 @@ while AgentWarden runs.
   the sandbox, closes the agent's connection points, takes back the folders and
   files the server identities were given and deletes those identities. The
   servers then stay off (no connection point, `mcp.server_error` when the agent
-  starts) until you select **Turn MCP servers back on** in the MCP tab
+  starts) until you select **Turn them on again** in the MCP tab
   (`PUT /api/sandboxes/{id}/mcp` with `"restore": true`).
 - **Fails closed:** if the server cannot be prepared or started, if the
   daemon cannot be reached, or if a tool list cannot be checked, requests get an
@@ -184,17 +188,17 @@ while AgentWarden runs.
 | `mcp.result` | an answer to a tool call, resource read or prompt (`details.method` for the latter two): size, `redacted` counts, `truncated`, `is_error` (medium severity when secrets were removed) |
 | `mcp.injection` | suspected prompt injection (`where`: result, server_instructions, prompt_description or resource_description) or tool poisoning (`where`: tool_description), medium or high |
 | `mcp.tools` | the tools a server offered; `changed` lists tools whose description changed (medium) |
-| `mcp.policy`, `mcp.rule` | you changed the servers or a tool rule (`how`: dashboard or approval) |
+| `mcp.policy`, `mcp.rule` | you changed the servers or a tool rule (`how`: dashboard or approval, which is an answer to a question) |
 | `mcp.server_start`, `mcp.server_exit`, `mcp.server_error` | the real server's life cycle in its own sandbox (`sid`, `identity`, `stopped_by`) |
 | `mcp.message_dropped` | a message AgentWarden could not check and held back (`reason`: invalid_json, too_large, unexpected_response, unsupported, duplicate_id, invalid_id) |
-| `approval.requested` / `approval.decided` with `details.kind = "mcp"` | the approval cards |
+| `approval.requested` / `approval.decided` with `details.kind = "mcp"` | the questions and your answers |
 
 Process events of the server (`process.start`/`process.exit`, its output as
 `terminal.output`, redacted) carry `agent_id` `mcp:<server>`.
 
 Analyzer rules (`crates/warden-analyzer/src/rules.rs`):
 `mcp_injection` (every injection warning, at least medium; high warnings make the
-analyst pause the sandbox until you resume it) and `mcp_blocked_burst` (3 or more
+alert watcher pause the sandbox until you resume it) and `mcp_blocked_burst` (3 or more
 refused tool calls within 60 seconds, high from 8).
 
 ### API
@@ -219,7 +223,7 @@ From inside a sandbox, the only MCP endpoint is a dry run
 records nothing); calls, answers and tool lists are only handled by the daemon
 on its own relay.
 
-When an approval card cannot show every argument in full, it says what is left
+When a question cannot show every argument in full, it says what is left
 out and offers only *Allow once* and *Block*, so a rule is never stored for a
 call you could not fully see.
 
@@ -260,7 +264,8 @@ call you could not fully see.
   (`mcp.server_error`). Use a copy of the program in a folder you own.
   `npx`, `uvx` and similar launchers usually need more folders than the server
   gets; list them as the server's folders or point the server at the installed
-  script.
+  script. The same goes for a Node.js script whose `package.json` is in a folder
+  above it (`dist/index.js`): add that folder.
 - **Changes apply to new connections.** A new server is offered to the agent
   the next time it starts (Claude Code reads its MCP config at start). A changed
   program, arguments, environment or folder list ends the server's open
@@ -296,8 +301,8 @@ call you could not fully see.
 
   The first run creates a `command` sandbox that runs `tests/mcp-client.mjs` (a
   real MCP client) inside the sandbox against the sample server, answers the
-  approval cards over the API (allow once, block, always allow), resumes the
-  sandbox when the analyst pauses it, and checks what the client saw, that the
+  questions over the API (allow once, block, always allow), resumes the
+  sandbox when the alert watcher pauses it, and checks what the client saw, that the
   server ran under its own identity, that the server's environment value
   reached neither the agent's config, workspace nor the audit log, the audit
   events, redaction, injection flags, analyzer alerts, the remembered rule, the

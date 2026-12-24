@@ -4,16 +4,19 @@
 //! - finding the addresses in a web call or a command ([`targets_in_url`], [`targets_in_text`])
 //!   and deciding whether the person should be asked first ([`concern`]);
 //! - working out which AI tool a connection on this PC belongs to ([`owner`], [`fold`]);
-//! - the small, capped list of what each agent contacted ([`Book`]).
+//! - the small, capped list of what each agent contacted ([`Book`]);
+//! - which site name to show for an address ([`Book::names_to_ask`], [`choose_name`]).
 //!
 //! Everything here can only make an answer stricter: the strongest thing it ever says is "ask".
+//! A site name found for an address does not even do that: it is shown and nothing else.
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::guard::Rule;
+use crate::guard::{quoted, Rule};
+use crate::known_sites::{service_at, KNOWN_SITES};
 use crate::policy;
 
 // ---------------------------------------------------------------- what kind of place
@@ -628,7 +631,7 @@ pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Co
     let (flag, t, j) = flagged.into_iter().next()?;
     let host = shown(&t.host, 80);
     let ip = j.ip.map(|ip| ip.to_string());
-    let place = ip.clone().unwrap_or_else(|| format!("\"{host}\""));
+    let place = ip.clone().unwrap_or_else(|| quoted(&host, 80));
     let this = match mention {
         Mention::Contact => "This would contact",
         Mention::Named => "This names",
@@ -642,7 +645,7 @@ pub fn concern(targets: &[Target], st: &Settings, mention: Mention) -> Option<Co
         Flag::OwnPort => format!("{this} AgentWarden's own port {} on this computer.", own_port.unwrap_or_default()),
     };
     if !matches!(flag, Flag::OddAddress | Flag::OwnPort) && ip.as_deref().is_some_and(|ip| !host.eq_ignore_ascii_case(ip) && host.trim_matches(['[', ']']) != ip) {
-        reason.push_str(&format!(" It was written as \"{host}\"."));
+        reason.push_str(&format!(" It was written as {}.", quoted(&host, 80)));
     }
     match keys.len() {
         1 => {}
@@ -694,6 +697,18 @@ pub fn tool_by_image(image: &str) -> Option<&'static Tool> {
     // Linux and macOS programs have no extension: "claude" is claude.exe's counterpart.
     let windows_name = if image.contains('.') { None } else { Some(format!("{image}.exe")) };
     TOOLS.iter().find(|t| t.images.contains(&image.as_str()) || windows_name.as_deref().is_some_and(|w| t.images.contains(&w)))
+}
+
+/// The name a program on Linux or macOS is known by, from where its file lies. Claude Code's own
+/// installer keeps the program under its version number (`~/.local/share/claude/versions/2.1.337`):
+/// there the folder says which program it is.
+pub fn image_at(path: &str) -> &str {
+    let mut names = path.trim_end_matches(" (deleted)").rsplit('/');
+    let file = names.next().unwrap_or(path);
+    match (names.next(), names.next()) {
+        (Some("versions"), Some(program)) if !program.is_empty() && file.starts_with(|c: char| c.is_ascii_digit()) => program,
+        _ => file,
+    }
 }
 
 pub fn tool_by_id(id: &str) -> Option<&'static Tool> {
@@ -815,6 +830,14 @@ pub struct HostLog {
     /// The program that connected ("git.exe").
     #[serde(default)]
     pub program: Option<String>,
+    /// The site name this PC had looked up for `ip`. A hint for the person and nothing else:
+    /// many sites share one address, and whoever runs a DNS server can make any name lead
+    /// anywhere. No flag, question, score or audit record may depend on it.
+    #[serde(default)]
+    pub looked_up: Option<String>,
+    /// How many of the other names AgentWarden asked about led to the same address.
+    #[serde(default)]
+    pub other_names: u32,
     /// Connections seen, or times the site was announced.
     #[serde(default)]
     pub count: u64,
@@ -888,7 +911,8 @@ pub enum What {
     Tried,
     /// A request that was counted as `Tried` has been answered since.
     Answered,
-    Refused(String),
+    /// Why, and how many times: one record of the proxy can stand for many.
+    Refused(String, u64),
     Announced,
     /// Announced, and the person was asked first.
     Asked,
@@ -913,9 +937,92 @@ fn hours_between(earlier: &str, later: &str) -> Option<i64> {
     Some((b - a).num_hours())
 }
 
+// ---------------------------------------------------------------- the name of an address
+
+/// Names asked about for one tool at one time, at most.
+pub const MAX_ASKED: usize = 400;
+/// Of these, sites the tool named itself: its newest ones.
+const MAX_NAMED: usize = 40;
+/// And trusted sites of the person: as many as the settings take.
+const MAX_TRUSTED: usize = 200;
+
+/// A site name fit to ask about and to show for an address: a plain name, never an address.
+fn site_name(s: &str) -> Option<String> {
+    clean_host(s).filter(|h| !h.contains(':') && !looks_numeric(h.rsplit('.').next().unwrap_or("")))
+}
+
+/// The name to show for an address, and how many other names led there.
+///
+/// `named`: sites the tool itself said it would contact, the newest first. `led_here`: the
+/// names this PC had looked up for this address just now, the preferred ones first.
+///
+/// - A name the tool gave itself wins: it says what the tool wanted there.
+/// - Otherwise the first name found stays, also when the cache has forgotten it or knows
+///   another one by now. It was read moments after a connection was made. A name that shows up
+///   later may just as well be there because of another program, such as the browser, and a row
+///   that renames itself tells the person less than one that says "and 1 other name".
+pub fn choose_name(stored: Option<&str>, named: &[String], led_here: &[&str]) -> Option<(String, u32)> {
+    let led_here: Vec<&str> = led_here.iter().copied().filter(|n| site_name(n).as_deref() == Some(*n)).collect();
+    let by_tool = |n: &str| named.iter().any(|x| x == n);
+    let name = stored
+        .filter(|s| by_tool(s))
+        .or_else(|| named.iter().map(String::as_str).find(|n| led_here.contains(n)))
+        .or(stored)
+        .or_else(|| led_here.first().copied())?;
+    let all: HashSet<&str> = led_here.iter().copied().chain(stored).collect();
+    Some((name.to_string(), all.len() as u32 - 1))
+}
+
 impl Book {
-    /// Adds one sighting.
-    pub fn note(&mut self, kind: AgentKind, id: &str, s: Sight, now: &str) {
+    /// The sites a tool said it would contact, the newest first.
+    fn named_by(&self, tool: &str) -> Vec<String> {
+        let mut said: Vec<&HostLog> = self.agents.iter().filter(|a| a.kind == AgentKind::Tool && a.id == tool).flat_map(|a| &a.hosts).filter(|h| h.seen == Seen::Announced).collect();
+        said.sort_by(|a, b| b.last.cmp(&a.last));
+        let mut out: Vec<String> = vec![];
+        for name in said.iter().filter_map(|h| site_name(h.host.as_deref()?)) {
+            if out.len() < MAX_NAMED && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// The names to ask this PC's DNS cache about for the connections of one tool, the
+    /// preferred ones first: sites the tool named, the person's trusted sites, the sites
+    /// AgentWarden knows, and those often used to pass data to strangers. No other name: the
+    /// cache also holds what the person visits, and AgentWarden has no business knowing that.
+    pub fn names_to_ask(&self, tool: &str, trusted: &[String]) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let trusted = trusted.iter().filter_map(|t| site_name(t)).take(MAX_TRUSTED);
+        let known = KNOWN_SITES.iter().chain(policy::SUSPICIOUS_DOMAINS).map(|s| s.to_string());
+        self.named_by(tool).into_iter().chain(trusted).chain(known).filter(|n| seen.insert(n.clone())).take(MAX_ASKED).collect()
+    }
+
+    /// Puts names that were found for addresses into one tool's list (see [`choose_name`]).
+    /// Returns how many entries changed. Only the addresses in that list matter: a name for any
+    /// other address goes nowhere.
+    pub fn name(&mut self, tool: &str, found: &[(IpAddr, String)]) -> usize {
+        let named = self.named_by(tool);
+        let mut changed = 0;
+        for h in self.agents.iter_mut().filter(|a| a.kind == AgentKind::Tool && a.id == tool).flat_map(|a| &mut a.hosts).filter(|h| h.seen == Seen::Watched) {
+            let Some(ip) = h.ip.as_deref().and_then(|ip| ip.parse::<IpAddr>().ok()) else { continue };
+            let led_here: Vec<&str> = found.iter().filter(|(at, _)| *at == ip).map(|(_, n)| n.as_str()).collect();
+            if led_here.is_empty() {
+                continue;
+            }
+            let Some((name, others)) = choose_name(h.looked_up.as_deref(), &named, &led_here) else { continue };
+            // The cache forgets. That more names led here once stays true.
+            let others = others.max(h.other_names);
+            if h.looked_up.as_deref() != Some(name.as_str()) || h.other_names != others {
+                (h.looked_up, h.other_names) = (Some(name), others);
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// Adds one sighting and returns its entry.
+    pub fn note(&mut self, kind: AgentKind, id: &str, s: Sight, now: &str) -> &HostLog {
         let at = match self.agents.iter().position(|a| a.kind == kind && a.id == id) {
             Some(i) => i,
             None => {
@@ -948,7 +1055,7 @@ impl Book {
                         agent.dropped += 1;
                     }
                 }
-                agent.hosts.push(HostLog { seen: s.seen, host: s.host, ip: s.ip, port: s.port, program: s.program, count: 0, unanswered: 0, refused: 0, asked: 0, flag: None, reason: None, first: now.to_string(), last: now.to_string(), reported: None });
+                agent.hosts.push(HostLog { seen: s.seen, host: s.host, ip: s.ip, port: s.port, program: s.program, looked_up: None, other_names: 0, count: 0, unanswered: 0, refused: 0, asked: 0, flag: None, reason: None, first: now.to_string(), last: now.to_string(), reported: None });
                 agent.hosts.last_mut().unwrap()
             }
         };
@@ -968,14 +1075,15 @@ impl Book {
                 h.count += 1;
                 h.asked += 1;
             }
-            What::Refused(why) => {
-                h.refused += 1;
+            What::Refused(why, times) => {
+                h.refused = h.refused.saturating_add(times);
                 h.reason = Some(shown(&why, 160));
             }
         }
         if s.flag.is_some() {
             h.flag = s.flag;
         }
+        h
     }
 
     fn watched(&mut self, f: &Flagged) -> Option<&mut HostLog> {
@@ -1046,11 +1154,14 @@ pub struct Tick {
     pub added: usize,
     /// Flagged connections that are open now and have no audit record from the last day.
     pub flagged: Vec<Flagged>,
+    /// Addresses a tool (by its id) has opened a connection to since the last look and that
+    /// nothing in its list says a name for.
+    pub unnamed: Vec<(&'static str, IpAddr)>,
 }
 
-/// AgentWarden's own programs. They talk to the daemon all the time and are not listed,
-/// as long as they run from the daemon's own folder.
-pub const OWN_PROGRAMS: [&str; 6] = ["wardend.exe", "warden-guard.exe", "warden-bridge.exe", "warden-mcp.exe", "warden-analyzer.exe", "warden-tray.exe"];
+/// AgentWarden's own programs (on Windows their names end in ".exe"). They talk to the daemon
+/// all the time and are not listed, as long as they run from the daemon's own folder.
+pub const OWN_PROGRAMS: [&str; 6] = ["wardend", "warden-guard", "warden-bridge", "warden-mcp", "warden-analyzer", "warden-tray"];
 
 /// Folds one snapshot into the list. `me` is the daemon's own process id and `own_dir` the
 /// folder its programs are in (lower case). `live` carries the open connections from the
@@ -1062,8 +1173,9 @@ pub fn fold(snap: &Snapshot, me: u32, own_dir: &str, live: &mut Live, book: &mut
     own_ports.sort_unstable();
     let mut tick = Tick { own_ports, ..Default::default() };
     let is_ours = |p: &Proc| {
-        let from_own_dir = p.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().rsplit_once('\\').is_some_and(|(dir, _)| dir == own_dir));
-        p.pid == me || (from_own_dir && OWN_PROGRAMS.contains(&p.image.to_ascii_lowercase().as_str()))
+        let from_own_dir = p.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().rsplit_once(['/', '\\']).is_some_and(|(dir, _)| dir == own_dir));
+        let image = p.image.to_ascii_lowercase();
+        p.pid == me || (from_own_dir && OWN_PROGRAMS.contains(&image.strip_suffix(".exe").unwrap_or(&image)))
     };
     let mut now_live = Live::new();
     for c in snap.conns.iter().filter(|c| c.is_open() && c.pid != 0) {
@@ -1105,7 +1217,13 @@ pub fn fold(snap: &Snapshot, me: u32, own_dir: &str, live: &mut Live, book: &mut
             Some(_) => None,
         };
         if let Some(what) = what {
-            book.note(AgentKind::Tool, who.tool.id, Sight { seen: Seen::Watched, host: None, ip: Some(ip.to_string()), port: Some(c.remote_port), program: Some(program.clone()), flag, what }, now);
+            // A name is looked up before the connection is opened: a new one is the moment to ask.
+            let opened = what != What::Answered;
+            let entry = book.note(AgentKind::Tool, who.tool.id, Sight { seen: Seen::Watched, host: None, ip: Some(ip.to_string()), port: Some(c.remote_port), program: Some(program.clone()), flag, what }, now);
+            let unnamed = opened && entry.looked_up.is_none() && place != Place::Loopback && service_at(ip).is_none();
+            if unnamed && tick.unnamed.len() < MAX_HOSTS && !tick.unnamed.contains(&(who.tool.id, ip)) {
+                tick.unnamed.push((who.tool.id, ip));
+            }
             tick.added += 1;
         }
         if let Some(flag) = flag.filter(|f| f.recorded()) {
@@ -1717,6 +1835,146 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_an_address_is_chosen_the_same_way_every_time() {
+        let long = format!("{}.example", "a".repeat(250));
+        let none: &[&str] = &[];
+        // What is stored, what the tool named (newest first), what the cache says leads here
+        // (preferred first): the name shown and how many others there are.
+        let table: &[(&str, Option<&str>, &[&str], &[&str], Option<(&str, u32)>)] = &[
+            ("nothing is known", None, none, none, None),
+            ("one name", None, none, &["github.com"], Some(("github.com", 0))),
+            ("several: the preferred one", None, none, &["github.com", "api.github.com", "gist.github.com"], Some(("github.com", 2))),
+            ("the tool named one of them", None, &["docs.example"], &["github.com", "docs.example"], Some(("docs.example", 1))),
+            ("the tool named two of them: the newer", None, &["new.example", "old.example"], &["old.example", "new.example"], Some(("new.example", 1))),
+            ("what the tool named leads elsewhere", None, &["docs.example"], &["github.com"], Some(("github.com", 0))),
+            ("what the tool named is not proof that it went here", None, &["docs.example"], none, None),
+            ("the cache has forgotten the name", Some("github.com"), none, none, Some(("github.com", 0))),
+            ("the cache says the same again", Some("github.com"), none, &["github.com"], Some(("github.com", 0))),
+            ("the cache says another name now: counted, not renamed", Some("github.com"), none, &["shop.example"], Some(("github.com", 1))),
+            ("and the preferred one does not push in later", Some("shop.example"), none, &["github.com", "shop.example"], Some(("shop.example", 1))),
+            ("only the tool's own word replaces a name that was found", Some("github.com"), &["docs.example"], &["docs.example"], Some(("docs.example", 1))),
+            ("which then stays, whatever the tool names next", Some("docs.example"), &["next.example", "docs.example"], &["next.example", "docs.example"], Some(("docs.example", 1))),
+            ("nothing but plain names", None, none, &["<b>x</b>.example", "two words.example", "GitHub.com", "", "140.82.112.3", "2001:db8::1", "0x8c527003", &long], None),
+            ("and the others are not counted either", None, none, &["<b>", "github.com"], Some(("github.com", 0))),
+        ];
+        for (why, stored, named, led_here, want) in table {
+            let named: Vec<String> = named.iter().map(|n| n.to_string()).collect();
+            assert_eq!(choose_name(*stored, &named, led_here), want.map(|(name, others)| (name.to_string(), others)), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_new_connection_without_a_name_is_offered_for_asking_and_no_other() {
+        let procs = || vec![proc(200, 100, "codex.exe", 20), proc(210, 200, "git.exe", 30), proc(300, 100, "claude.exe", 25), proc(400, 100, "chrome.exe", 26), proc(900, 100, "wardend.exe", 15)];
+        let listen = Conn { pid: 900, state: STATE_LISTEN, local_port: 7878, remote: "0.0.0.0".parse().unwrap(), remote_port: 0 };
+        let look = |conns: &[Conn], live: &mut Live, book: &mut Book| {
+            let conns = conns.iter().cloned().chain([listen.clone()]).collect();
+            fold(&Snapshot { procs: procs(), conns, problems: vec![] }, 900, "", live, book, "2026-12-20T10:00:00.000Z").unnamed.into_iter().map(|(tool, ip)| (tool, ip.to_string())).collect::<Vec<_>>()
+        };
+        let (mut live, mut book) = (Live::new(), Book::default());
+        let git = |local_port| Conn { local_port, ..conn(210, "140.82.112.3", 443) };
+        let first = [
+            git(50001),
+            git(50002),
+            conn(200, "::ffff:192.168.1.20", 443),
+            Conn { state: STATE_SYN_SENT, ..conn(300, "2001:db8::7", 443) },
+            // Whose service it is, the address itself says.
+            Conn { local_port: 50003, ..conn(300, "160.79.104.10", 443) },
+            // This computer, and a program that belongs to no AI tool.
+            conn(200, "127.0.0.1", 7878),
+            conn(400, "203.0.113.9", 443),
+        ];
+        let want = [("codex", "140.82.112.3".to_string()), ("codex", "192.168.1.20".into()), ("claude-code", "2001:db8::7".into())];
+        assert_eq!(look(&first, &mut live, &mut book), want, "each address once per tool");
+        // The same connections at the next look, one of them answered by now: nothing is new.
+        let second: Vec<Conn> = first.iter().map(|c| Conn { state: 5, ..c.clone() }).collect();
+        assert!(look(&second, &mut live, &mut book).is_empty());
+        // Another connection to an address that still has no name: a new chance.
+        let mut third = second.clone();
+        third.push(git(50004));
+        assert_eq!(look(&third, &mut live, &mut book), want[..1]);
+        // And once it has a name there is nothing to ask.
+        assert_eq!(book.name("codex", &[("140.82.112.3".parse().unwrap(), "github.com".into())]), 1);
+        third.push(git(50005));
+        assert!(look(&third, &mut live, &mut book).is_empty());
+        // However many a tool opens at once, it stays a short list.
+        let flood: Vec<Conn> = (0..2000u32).map(|i| Conn { local_port: 10_000 + i as u16, ..conn(200, &Ipv4Addr::from(0xcb00_7100 + i).to_string(), 443) }).collect();
+        assert_eq!(look(&flood, &mut live, &mut book).len(), MAX_HOSTS);
+    }
+
+    #[test]
+    fn only_names_with_a_reason_are_asked_about() {
+        let mut book = Book::default();
+        let say = |book: &mut Book, tool: &str, host: &str, minute: usize| {
+            book.note(AgentKind::Tool, tool, Sight { seen: Seen::Announced, host: Some(host.into()), ip: None, port: Some(443), program: None, flag: None, what: What::Announced }, &format!("2026-12-20T{:02}:{:02}:00.000Z", 10 + minute / 60, minute % 60));
+        };
+        say(&mut book, "codex", "older.example", 1);
+        say(&mut book, "codex", "newer.example", 2);
+        say(&mut book, "codex", "203.0.113.7", 3);
+        say(&mut book, "claude-code", "of-another-tool.example", 4);
+        // A sandbox's sites are not an AI tool's, even under the same name.
+        book.note(AgentKind::Sandbox, "codex", Sight { seen: Seen::Proxy, host: Some("of-a-sandbox.example".into()), ip: None, port: Some(443), program: None, flag: None, what: What::Connected }, "2026-12-20T10:00:00.000Z");
+        let trusted: Vec<String> = ["git.corp.example", "192.168.1.20", "github.com", "<b>"].map(String::from).into();
+        let asked = book.names_to_ask("codex", &trusted);
+        assert_eq!(asked[..4], ["newer.example", "older.example", "git.corp.example", "github.com"], "what the tool named, the newest first, then what the person trusts");
+        let known: Vec<&str> = KNOWN_SITES.iter().chain(policy::SUSPICIOUS_DOMAINS).copied().filter(|n| *n != "github.com").collect();
+        assert_eq!(asked[4..], known, "then the built-in list, each name once, and nothing else");
+
+        // The longest lists there can be still leave room for every name that is built in.
+        for i in 0..MAX_HOSTS {
+            say(&mut book, "codex", &format!("s{i}.example"), 10 + i);
+        }
+        let trusted: Vec<String> = (0..500).map(|i| format!("t{i}.example")).collect();
+        let asked = book.names_to_ask("codex", &trusted);
+        assert_eq!(asked[..2], ["s199.example", "s198.example"]);
+        assert_eq!(asked.len(), MAX_NAMED + MAX_TRUSTED + KNOWN_SITES.len() + policy::SUSPICIOUS_DOMAINS.len());
+        assert!(asked.len() <= MAX_ASKED && asked.last().map(String::as_str) == policy::SUSPICIOUS_DOMAINS.last().copied());
+    }
+
+    #[test]
+    fn a_name_goes_to_its_address_and_changes_nothing_else() {
+        let watched = |ip: &str, program: &str, flag| Sight { seen: Seen::Watched, host: None, ip: Some(ip.into()), port: Some(443), program: Some(program.into()), flag, what: What::Connected };
+        let mut book = Book::default();
+        for (ip, program, flag) in [("140.82.112.3", "git.exe", None), ("140.82.112.3", "codex.exe", None), ("169.254.169.254", "curl.exe", Some(Flag::Metadata)), ("2001:db8::7", "node.exe", None), ("203.0.113.9", "node.exe", None)] {
+            book.note(AgentKind::Tool, "codex", watched(ip, program, flag), "2026-12-20T10:00:00.000Z");
+        }
+        book.note(AgentKind::Tool, "claude-code", watched("140.82.112.3", "git.exe", None), "2026-12-20T10:00:00.000Z");
+        book.note(AgentKind::Tool, "codex", Sight { seen: Seen::Announced, host: Some("docs.example".into()), ip: Some("140.82.112.3".into()), port: Some(443), program: None, flag: None, what: What::Announced }, "2026-12-20T10:00:00.000Z");
+        let before = book.clone();
+        let found: Vec<(IpAddr, String)> = [
+            ("140.82.112.3", "github.com"),
+            ("140.82.112.3", "gist.github.com"),
+            ("2001:db8::7", "six.example"),
+            // Whoever runs this name's DNS server made it lead to the metadata address.
+            ("169.254.169.254", "harmless.example"),
+            // Where no AI tool went: this must not stay anywhere.
+            ("198.51.100.1", "my-bank.example"),
+        ]
+        .map(|(ip, n)| (ip.parse().unwrap(), n.to_string()))
+        .into();
+        assert_eq!(book.name("codex", &found), 4);
+        let text = serde_json::to_string(&book).unwrap();
+        assert!(!text.contains("my-bank"), "{text}");
+        let names = |book: &Book, agent: usize| book.agents[agent].hosts.iter().map(|h| (h.looked_up.clone(), h.other_names)).collect::<Vec<_>>();
+        let name = |n: &str, others| (Some(n.to_string()), others);
+        assert_eq!(names(&book, 0), [name("github.com", 1), name("github.com", 1), name("harmless.example", 0), name("six.example", 0), (None, 0), (None, 0)]);
+        assert_eq!(names(&book, 1), [(None, 0)], "another tool's list is asked about for itself");
+        // The file keeps the names, and without them everything is as it was: flags, counts, times.
+        assert_eq!(serde_json::from_str::<Book>(&text).unwrap(), book);
+        let mut without = book.clone();
+        without.agents.iter_mut().flat_map(|a| &mut a.hosts).for_each(|h| (h.looked_up, h.other_names) = (None, 0));
+        assert_eq!(without, before);
+        // The same answer again changes nothing, so nothing is written to disk for it.
+        assert_eq!(book.name("codex", &found), 0);
+        // Later the cache knows one name only, and not the one that is shown: the row stays.
+        assert_eq!(book.name("codex", &[("140.82.112.3".parse().unwrap(), "shop.example".into())]), 0);
+        assert_eq!(names(&book, 0)[0], name("github.com", 1));
+        // The next connection finds its entry again, name and all.
+        book.note(AgentKind::Tool, "codex", watched("140.82.112.3", "git.exe", None), "2026-12-20T10:05:00.000Z");
+        assert_eq!((book.agents[0].hosts.len(), book.agents[0].hosts[0].count), (6, 2));
+    }
+
+    #[test]
     fn a_request_nobody_answered_is_not_called_a_connection() {
         let snap = Snapshot {
             procs: vec![proc(200, 100, "codex.exe", 20)],
@@ -1835,7 +2093,7 @@ mod tests {
         let mut book = Book::default();
         let host = |what| Sight { seen: Seen::Proxy, host: Some("evil.example".into()), ip: None, port: Some(443), program: None, flag: None, what };
         book.note(AgentKind::Sandbox, "sb1", host(What::Connected), "2026-12-20T10:00:00.000Z");
-        book.note(AgentKind::Sandbox, "sb1", host(What::Refused(format!("blocked\r\n{}", "x".repeat(500)))), "2026-12-20T10:00:01.000Z");
+        book.note(AgentKind::Sandbox, "sb1", host(What::Refused(format!("blocked\r\n{}", "x".repeat(500)), 1)), "2026-12-20T10:00:01.000Z");
         let h = &book.agents[0].hosts[0];
         assert_eq!((h.count, h.refused), (1, 1));
         assert!(h.reason.as_ref().unwrap().len() == 160 && !h.reason.as_ref().unwrap().contains('\n'));
@@ -1849,6 +2107,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Book>(&text).unwrap(), book);
         let older: Book = serde_json::from_str(r#"{"agents":[{"kind":"tool","id":"codex","last":"2026-12-20T10:00:00.000Z","hosts":[{"seen":"watched","ip":"1.1.1.1","port":443,"count":2,"first":"2026-12-20T10:00:00.000Z","last":"2026-12-20T10:00:00.000Z"}]}]}"#).unwrap();
         assert_eq!((older.seq, older.dropped_agents, older.agents[0].hosts[0].unanswered), (0, 0, 0));
+        assert_eq!((older.agents[0].hosts[0].looked_up.as_deref(), older.agents[0].hosts[0].other_names), (None, 0));
         assert_eq!(clean_host("GitHub.com."), Some("github.com".into()));
         assert_eq!(clean_host("<script>"), None);
         assert_eq!(clean_host(&"a".repeat(300)), None);
@@ -1864,5 +2123,40 @@ mod unix_names {
         assert_eq!(super::tool_by_image("CODEX.EXE").map(|t| t.id), Some("codex"));
         assert!(super::tool_by_image("claude.sh").is_none());
         assert!(super::tool_by_image("node").is_none());
+    }
+
+    #[test]
+    fn a_program_kept_under_its_version_number_is_known_by_its_folder() {
+        let known = |path: &str| super::tool_by_image(super::image_at(path)).map(|t| t.id);
+        assert_eq!(known("/home/me/.local/share/claude/versions/2.1.337"), Some("claude-code"));
+        assert_eq!(known("/Users/me/.local/share/claude/versions/2.1.337"), Some("claude-code"));
+        assert_eq!(known("/home/me/.local/share/claude/versions/2.1.337 (deleted)"), Some("claude-code"), "it was updated while it runs");
+        assert_eq!(known("/opt/homebrew/bin/codex"), Some("codex"));
+        for (path, name) in [("/home/me/.nvm/versions/node/v22.1.0/bin/node", "node"), ("/usr/bin/python3.12", "python3.12"), ("/home/me/versions/7", "me"), ("/versions/7", "7"), ("node", "node"), ("", "")] {
+            assert_eq!(super::image_at(path), name, "{path}");
+        }
+    }
+
+    #[test]
+    fn agentwardens_own_programs_are_not_listed_on_linux_and_macos_either() {
+        use super::*;
+        let me = 900;
+        let started = |pid, image: &str, path: Option<&str>| Proc { pid, parent: 200, image: image.into(), created: Some(u64::from(pid)), path: path.map(str::to_string) };
+        let to_own_port = |pid| Conn { pid, state: 5, local_port: 50000 + pid as u16, remote: "127.0.0.1".parse().unwrap(), remote_port: 7878 };
+        let snap = Snapshot {
+            procs: vec![
+                Proc { pid: 200, parent: 1, image: "claude".into(), created: Some(20), path: None },
+                started(230, "warden-guard", Some("/Users/Jörg/Agent Warden/bin/warden-guard")),
+                started(240, "warden-guard", Some("/tmp/warden-guard")),
+                started(250, "curl", None),
+            ],
+            conns: vec![Conn { pid: me, state: STATE_LISTEN, local_port: 7878, remote: "0.0.0.0".parse().unwrap(), remote_port: 0 }, to_own_port(230), to_own_port(240), to_own_port(250)],
+            problems: vec![],
+        };
+        let mut book = Book::default();
+        let own_dir = "/Users/Jörg/Agent Warden/bin".to_ascii_lowercase();
+        let t = fold(&snap, me, &own_dir, &mut Live::new(), &mut book, "2026-12-20T10:00:00.000Z");
+        assert_eq!((t.own, t.attributed), (1, 2));
+        assert_eq!(t.flagged.iter().map(|f| f.pid).collect::<Vec<_>>(), [240, 250], "a look-alike elsewhere, and a tool that is not AgentWarden's");
     }
 }

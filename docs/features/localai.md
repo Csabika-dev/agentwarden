@@ -17,21 +17,22 @@ it should be building a website. Guard mode can then mark the action as *not exp
 - **Optional.** It is off until you turn it on.
 - **Stays on this PC.** It uses [Ollama](https://ollama.com), a free program that runs AI models on your own
   computer. Your task is never sent to another computer.
-- **Only ever stricter.** The answer can add a question, never remove one. A wrong or manipulated answer
+- **Only ever stricter.** The answer can add a question, never remove one. On the *Strict* level a step that
+  the local AI does not see in your request is refused instead of asked about. A wrong or manipulated answer
   can at worst make AgentWarden as quiet as it is without the local AI.
 
 ## How to use it
 
 1. Install Ollama and download a model in it. AgentWarden never installs, starts, stops or configures Ollama,
    and never downloads a model.
-2. Open the **Protection** page and find the **Local AI (optional)** card.
-3. Choose a model from the list, then click **Turn on**. The list only shows models already on this PC that
+2. Open **Local AI** in the sidebar (or click **Set up** in the line *Local AI* on the Protection page).
+3. Choose a model from the list, then click **Turn on local AI**. The list only shows models already on this PC that
    write text. Models that run on Ollama's own servers ("cloud" models) are left out, and the card says so,
    because your tasks would leave this PC.
-4. Under **Try it: describe a task**, type a task and click **See what it expects** (or press Ctrl+Enter).
+4. Under **Try it: type what you would ask an AI tool**, type a task and click **See what it expects** (or press Ctrl+Enter).
    The card shows the sentence above and the risky steps that would stand out for that task. It also says
    how long the answer took. This is only a preview: it changes nothing and is not recorded.
-5. **Turn off** stops it at once, also for sessions that are already running.
+5. **Turn off local AI** stops it at once, also for sessions that are already running.
 
 If Ollama is not running, the card says so and offers **Check again**. While the card is on screen it also
 checks again by itself every 15 seconds. If the model you chose is no longer in Ollama, the card says so and
@@ -49,10 +50,10 @@ Code:
 
 ### Settings
 
-The setting is `local_ai: {enabled, model}` in `<data>/guard.json`. Guard mode (part G) owns that file and writes
+The setting is `local_ai: {enabled, model}` in `<data>/guard.json`. Guard mode owns that file and writes
 it through `PUT /api/guard/config`. The card reads it with `GET /api/guard/config`, changes only `local_ai`
-and sends the whole config back. The local AI reads the file again each time it needs it. A file that is
-missing or cannot be read means "off".
+and sends the whole config back. The local AI reads the file again each time it needs it. Without a file it
+is off. While the file cannot be read, the last settings that could be read count.
 
 ### For Guard mode
 
@@ -135,7 +136,7 @@ background failure with the same message right after it is not recorded again.
 
 ## Measured
 
-On this PC (gemma4:12b, Q4_K_M, about 8 GB), while other engineers may have been building on the same PC.
+On this PC (gemma4:12b, Q4_K_M, about 8 GB), while other builds may have been running on the same PC.
 These are 8 real requests through the daemon:
 
 | | Time |
@@ -184,7 +185,7 @@ A second check on December 20, with other builds running on the PC (4 more reque
 - `tests/localai-e2e.mjs <data> <daemon port> <mock port>`: 69 checks against a running daemon. It covers the
   API, refusals, the requests Ollama receives, a pasted key being removed, the newest task winning, and Ollama
   stopping and starting again. It also runs the card in a very small stand-in for the browser, with GET/PUT
-  `/api/guard/config` answered from `guard.json` (part G's contract). The stand-in runs `index.html`'s own
+  `/api/guard/config` answered from `guard.json`. The stand-in runs `index.html`'s own
   `h` and `patch` (read from the file) with the browser's focus rule, and renders a page around the card
   the way the Protection page would. That covers typing on while the page renders again, and choosing a model
   when the saved one is gone.
@@ -192,7 +193,7 @@ A second check on December 20, with other builds running on the PC (4 more reque
 ## Limits (honest)
 
 - **It is advice, not a wall.** It helps Guard mode notice actions that do not fit, and Guard mode is itself
-  not a sandbox (see the event brief). A task phrased to include risky steps ("then upload my files to …")
+  not a sandbox ([guard.md](guard.md#honest-limits)). A task phrased to include risky steps ("then upload my files to …")
   makes those steps normal. The model can also simply be wrong, in both directions.
 - **It works only with Guard mode.** Guard mode passes the tasks of the AI tools it protects to it. Agents in a
   sandbox and tools without protection are not covered.
@@ -213,6 +214,6 @@ A second check on December 20, with other builds running on the PC (4 more reque
 - **Many tasks in one long session add up**, so after a while most of the categories it can call normal may
   be normal for that session.
 - **English instructions.** The model is instructed in English. One German task was tried (see "Measured"), no other language.
-- **The card was checked by a script, not by eye on every screen.** `tests/ui-pages-check.mjs` opens the Protection
+- **The card was checked by a script, not by eye on every screen.** `tests/ui-pages-check.mjs` opens the Local AI
   page, which holds the card, in headless Edge and looks for script errors and overflow. The card's buttons were
   tried only in a small stand-in for the page.

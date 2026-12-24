@@ -1,23 +1,41 @@
 //! Proof that the exact command each tool's settings hold really starts the check program,
-//! under the shell that tool uses on Windows, from folders with awkward names.
+//! under the shell that tool uses, from folders with awkward names. The shells of Windows are
+//! here, those of Linux and macOS in `hooktest/unix.rs`.
 //!
-//! The real `warden-guard.exe` belongs to Guard mode. Here a tiny stand-in is compiled and
-//! copied under that name: it reports its arguments and the bytes it got on stdin, and
-//! leaves with the exit code it is told to. Every shell is started hidden.
+//! The real `warden-guard` belongs to Guard mode (tests/hook_program.rs starts that one). Here
+//! a tiny stand-in is compiled and copied under that name: it reports its arguments and the
+//! bytes it got on stdin, and leaves with the exit code it is told to. Every shell is started
+//! hidden.
 use std::io::Write;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
-use warden_core::guard::ActionKind;
 
 use super::tests::{scratch, Scratch};
-use super::{antigravity, claude, codex, copilot, cursor, gemini, grok, jsonedit, payload, shell, Env, Tool};
+use super::{antigravity, claude, codex, copilot, cursor, gemini, grok, jsonedit, shell, Env, Tool};
+#[cfg(windows)]
+use super::payload;
+use crate::guard::PROGRAM;
+#[cfg(windows)]
 use crate::guard::{Dialect, HookEvent};
+#[cfg(windows)]
+use warden_core::guard::ActionKind;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(unix)]
+mod unix;
+
+/// No window on the person's screen while the tests run.
+fn hidden(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
 
 const STANDIN: &str = r#"
 use std::io::Read;
@@ -48,6 +66,9 @@ const STANDIN_SAYS: &str = "{\"decision\":\"deny\",\"reason\":\"grüße — 日�
 const MESSAGE: &str = r#"{"tool_name":"Shell","tool_input":{"command":"echo grüße 日本"},"cwd":"C:\\proj"}"#;
 
 /// Folder names that break careless quoting.
+#[cfg(unix)]
+use unix::FOLDERS;
+#[cfg(windows)]
 const FOLDERS: [&str; 11] = ["plain", "with space", "brackets [x] {y}", "round (x86)", "amp & co", "o'neil", "grüße ñ 日本", "semi;colon,eq=x", "dollar $HOME `tick` #x", "all [x] (y) & o'neil é", "curly o\u{2019}neil \u{2018}x"];
 
 /// The stand-in, compiled once and kept beside the test program.
@@ -56,14 +77,15 @@ fn standin() -> &'static Path {
     BUILT.get_or_init(|| {
         let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
         let hash = STANDIN.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-        let exe = dir.join(format!("aw-hook-standin-{hash:016x}.exe"));
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let exe = dir.join(format!("aw-hook-standin-{hash:016x}{suffix}"));
         if !exe.exists() {
-            let rustc = Path::new(env!("CARGO")).with_file_name("rustc.exe");
-            assert!(rustc.exists(), "the stand-in for warden-guard.exe needs rustc next to cargo, and {} is not there", rustc.display());
+            let rustc = Path::new(env!("CARGO")).with_file_name(format!("rustc{suffix}"));
+            assert!(rustc.exists(), "the stand-in for {} needs rustc next to cargo, and {} is not there", PROGRAM, rustc.display());
             let source = dir.join(format!("aw-hook-standin-{}.rs", std::process::id()));
-            let fresh = dir.join(format!("aw-hook-standin-{}.exe", std::process::id()));
+            let fresh = dir.join(format!("aw-hook-standin-{}{suffix}", std::process::id()));
             std::fs::write(&source, STANDIN).unwrap();
-            let out = Command::new(rustc).args(["--edition", "2021", "-C", "debuginfo=0", "-o"]).arg(&fresh).arg(&source).creation_flags(CREATE_NO_WINDOW).output().unwrap();
+            let out = hidden(Command::new(rustc).args(["--edition", "2021", "-C", "debuginfo=0", "-o"]).arg(&fresh).arg(&source)).output().unwrap();
             let _ = std::fs::remove_file(&source);
             assert!(out.status.success(), "the stand-in did not compile: {}", String::from_utf8_lossy(&out.stderr));
             // Another test program may have built it in the meantime; either copy will do.
@@ -75,14 +97,20 @@ fn standin() -> &'static Path {
     })
 }
 
-/// A copy of the stand-in named `warden-guard.exe` in each awkward folder.
+/// A copy of the stand-in, named like the hook program, in each awkward folder.
 fn programs(s: &Scratch) -> Vec<PathBuf> {
     FOLDERS
         .iter()
         .map(|folder| {
-            let program = s.dir.join(folder).join(shell::PROGRAM);
+            let program = s.dir.join(folder).join(PROGRAM);
             std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-            std::fs::copy(standin(), &program).unwrap();
+            // Linux does not start a file that somebody still has open for writing, and a child
+            // of another test may have inherited that from this process. So another one copies.
+            if cfg!(unix) {
+                assert!(Command::new("cp").arg(standin()).arg(&program).status().unwrap().success());
+            } else {
+                std::fs::copy(standin(), &program).unwrap();
+            }
             program
         })
         .collect()
@@ -103,6 +131,7 @@ fn written(tool: &dyn Tool, env: &Env, program: &Path) -> anyhow::Result<Vec<(St
     Ok(out)
 }
 
+#[cfg(windows)]
 fn before(tool: &dyn Tool, env: &Env, program: &Path) -> (String, Value) {
     written(tool, env, program).unwrap().into_iter().find(|(event, _)| event.to_lowercase().starts_with("pre") || event == "BeforeTool").unwrap()
 }
@@ -120,15 +149,8 @@ struct Ran {
 fn run(s: &Scratch, shell: &mut Command, stdin: &[u8], exit: i32) -> Ran {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let report = s.dir.join(format!("report-{}.txt", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let mut child = shell
-        .env("AW_STANDIN_REPORT", &report)
-        .env("AW_STANDIN_EXIT", exit.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .unwrap();
+    let shell = shell.env("AW_STANDIN_REPORT", &report).env("AW_STANDIN_EXIT", exit.to_string());
+    let mut child = hidden(shell.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn().unwrap();
     // A shell that never starts the program may close the pipe early.
     let _ = child.stdin.take().unwrap().write_all(stdin);
     let out = child.wait_with_output().unwrap();
@@ -145,6 +167,7 @@ fn run(s: &Scratch, shell: &mut Command, stdin: &[u8], exit: i32) -> Ran {
 }
 
 /// Windows PowerShell 5.1, the one every Windows PC has.
+#[cfg(windows)]
 fn powershell(args: &[&str], script: &str) -> Command {
     let exe = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     let mut c = Command::new(exe);
@@ -153,7 +176,9 @@ fn powershell(args: &[&str], script: &str) -> Command {
 }
 
 /// cmd.exe with the rest of its command line exactly as given.
+#[cfg(windows)]
 fn cmd(rest: &str) -> Command {
+    use std::os::windows::process::CommandExt;
     let mut c = Command::new(std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()));
     c.raw_arg(rest);
     c
@@ -182,14 +207,18 @@ fn claude_code_starts_the_program_directly() {
             let args: Vec<&str> = entry["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
             let exit = if event == "PreToolUse" { 2 } else { 0 };
             let ran = run(&s, Command::new(text(&entry, "command")).args(&args), MESSAGE.as_bytes(), exit);
+            // Before an action, the entry also tells the program how long Claude Code waits.
+            let event = if event == "PreToolUse" { format!("{event} --limit 150") } else { event };
             assert_ran(&ran, "claude-code", &event, exit, &program.display().to_string());
         }
     }
 }
 
 /// What Codex adds to the command since 0.174.0 so the program's exit code survives.
+#[cfg(windows)]
 const CODEX_SUFFIX: &str = "\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1";
 
+#[cfg(windows)]
 #[test]
 fn codex_starts_the_program_through_powershell() {
     let s = scratch("hook-codex");
@@ -212,6 +241,7 @@ fn codex_starts_the_program_through_powershell() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_quoted_path_alone_starts_nothing_and_still_reports_success() {
     // The trap the fact sheets warn about, shown for real: this is why no command of
@@ -223,6 +253,7 @@ fn a_quoted_path_alone_starts_nothing_and_still_reports_success() {
     assert_eq!(ran.stdout, program.display().to_string(), "PowerShell only printed the path");
 }
 
+#[cfg(windows)]
 #[test]
 fn copilot_starts_the_program_and_keeps_its_exit_code() {
     let mut s = scratch("hook-copilot");
@@ -239,7 +270,7 @@ fn copilot_starts_the_program_and_keeps_its_exit_code() {
         }
     }
     // The program is gone (AgentWarden removed without removing its hooks).
-    let gone = s.dir.join("not here").join(shell::PROGRAM);
+    let gone = s.dir.join("not here").join(PROGRAM);
     let code_when_gone = |s: &Scratch, event: &str| {
         let entry = written(&copilot::Copilot, &s.env, &gone).unwrap().into_iter().find(|(e, _)| e == event).unwrap().1;
         let ran = run(s, &mut powershell(&vscode, &text(&entry, "powershell")), MESSAGE.as_bytes(), 0);
@@ -254,6 +285,7 @@ fn copilot_starts_the_program_and_keeps_its_exit_code() {
     assert_eq!(code_when_gone(&s, "preToolUse"), Some(2));
 }
 
+#[cfg(windows)]
 #[test]
 fn gemini_cli_starts_the_program_through_powershell() {
     let s = scratch("hook-gemini");
@@ -268,6 +300,7 @@ fn gemini_cli_starts_the_program_through_powershell() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn cursor_starts_the_program_inside_its_wrapper_and_the_message_is_still_read() {
     let s = scratch("hook-cursor");
@@ -298,6 +331,7 @@ fn cursor_starts_the_program_inside_its_wrapper_and_the_message_is_still_read() 
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn antigravity_starts_the_program_through_the_command_prompt() {
     let s = scratch("hook-antigravity");
@@ -325,6 +359,7 @@ fn antigravity_starts_the_program_through_the_command_prompt() {
     assert_eq!(refused, ["round (x86)", "amp & co", "semi;colon,eq=x", "all [x] (y) & o'neil é"]);
 }
 
+#[cfg(windows)]
 #[test]
 fn grok_starts_the_program_through_powershell() {
     let s = scratch("hook-grok");
@@ -353,17 +388,18 @@ fn the_stand_in_reports_what_it_was_given() {
 /// documentation says a permission hook that answers nothing on exit 0 counts as a
 /// refusal, so Cursor may stop at every step. A guard inside the command is not possible
 /// (Cursor allows one command only), so the person is told how to get out of it.
+#[cfg(windows)]
 #[test]
 fn cursor_gets_no_answer_when_the_check_program_is_gone() {
     let s = scratch("hook-cursor-gone");
     let message = s.dir.join("payload.json");
     std::fs::write(&message, MESSAGE).unwrap();
-    for gone in [s.dir.join("plain").join(shell::PROGRAM), s.dir.join("not here").join(shell::PROGRAM)] {
+    for gone in [s.dir.join("plain").join(PROGRAM), s.dir.join("not here").join(PROGRAM)] {
         let (_, entry) = before(&cursor::Cursor, &s.env, &gone);
         let script = format!("$OutputEncoding = [System.Text.Encoding]::UTF8; Get-Content -LiteralPath '{}' -Raw | & {{ $input | {} }}", message.display(), text(&entry, "command"));
         let ran = run(&s, &mut powershell(&["-NoProfile", "-NonInteractive"], &script), b"", 0);
         assert_eq!((ran.started, ran.code, ran.stdout.as_str()), (false, Some(0), ""), "{}", gone.display());
     }
-    let limit = cursor::Cursor.limits().iter().find(|l| l.contains("check program is missing")).expect("the limits say what happens then");
+    let limit = cursor::Cursor.limits().into_iter().find(|l| l.contains("helper program is missing")).expect("the limits say what happens then");
     assert!(limit.contains("refuse every step") && limit.contains("Remove protection") && limit.contains("hooks.json"), "{limit}");
 }

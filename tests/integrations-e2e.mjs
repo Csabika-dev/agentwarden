@@ -3,13 +3,14 @@
 //   node tests/integrations-e2e.mjs <data dir> <port> <home dir>
 //
 // The daemon must have been started with WARDEN_HOME=<home dir> (a temporary folder) and
-// with a warden-guard.exe next to wardend.exe (any program will do: it is never started
-// here). The script makes up tool folders inside <home dir>, protects and unprotects
+// with a warden-guard next to wardend (on Windows any program will do: it is never started
+// here; elsewhere AgentWarden tries once whether it starts). The script makes up tool folders inside <home dir>, protects and unprotects
 // them through the API and looks at the files and the events. Before it changes
 // anything it checks that the daemon really works in <home dir>, so it can never touch
 // the real settings of the AI tools on this PC.
 import fs from 'node:fs';
 import path from 'node:path';
+import { exe, win } from './system.mjs';
 
 const [data, port, home] = process.argv.slice(2);
 if (!data || !port || !home) {
@@ -61,7 +62,9 @@ check(true, 'every file the daemon would write is inside the temporary home fold
 check(first.every(t => ['not_installed', 'not_supported'].includes(t.status)), 'nothing is installed in an empty home folder', first.map(t => t.status));
 
 // ---------------------------------------------------------------- made-up tools
-const CLAUDE = '{\r\n  // my settings\r\n  "model": "opus",\r\n  "env": { "ANTHROPIC_API_KEY": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", "DATABASE_URL": "postgres://admin:hunter2secret@db.example.com/app" },\r\n  "hooks": {}\r\n}\r\n';
+const CLAUDE = '{\r\n  "model": "opus",\r\n  "env": { "ANTHROPIC_API_KEY": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", "DATABASE_URL": "postgres://admin:hunter2secret@db.example.com/app" },\r\n  "hooks": {}\r\n}\r\n';
+const COMMENT = '  // my settings\r\n';
+const COMMENTED = CLAUDE.replace('{\r\n', '{\r\n' + COMMENT);
 const files = {
   claude: under('.claude', 'settings.json'),
   codex: under('.codex', 'hooks.json'),
@@ -82,7 +85,7 @@ console.log('Preview shows the change and hides secrets');
   const shown = JSON.stringify(r.json);
   check(!shown.includes('sk-ant-api03') && !shown.includes('hunter2secret'), 'neither the key nor the password in the address is shown');
   check(shown.includes('postgres://admin:[hidden]@db.example.com'), 'the address keeps its host');
-  check(r.json.files[0].after.includes('warden-guard.exe') && r.json.files[0].after.includes('// my settings'), 'the new entries are shown inside the person\'s file');
+  check(r.json.files[0].after.includes(exe('warden-guard')) && r.json.files[0].after.includes('"model": "opus"'), 'the new entries are shown inside the person\'s file');
   check(read(files.claude) === CLAUDE && !exists(under('.claude', 'skills')), 'looking changed nothing');
   const denied = await call('POST', '/api/integrations/claude-code/preview', {}, { token: analyzerToken });
   check(denied.status === 403, 'another token than the dashboard user\'s is refused', denied.status);
@@ -95,7 +98,7 @@ console.log('Protect, twice, then remove gives back the file byte for byte');
   const r = await protect('claude-code', true);
   check(r.status === 200 && r.json.status === 'protected' && r.json.level === 'full' && r.json.skill === true, 'Claude Code is protected', r.text);
   const text = read(files.claude);
-  check(text.includes('// my settings') && text.includes('\r\n') && text.includes('"claude-code"'), 'comments and line endings are kept');
+  check(text.startsWith(CLAUDE.slice(0, CLAUDE.indexOf('"hooks"'))) && !/[^\r]\n/.test(text) && text.includes('"claude-code"'), 'what the person wrote and the line endings are kept');
   check(exists(under('.claude', 'skills', 'agentwarden-safety', 'SKILL.md')), 'the safety skill is installed');
   const again = await protect('claude-code', true);
   check(again.status === 200 && read(files.claude) === text && events('integration.protected').length === 1, 'a second time changes nothing and records nothing');
@@ -107,6 +110,23 @@ console.log('Protect, twice, then remove gives back the file byte for byte');
   check(!exists(under('.claude', 'skills', 'agentwarden-safety')), 'the skill and its folder are gone');
 }
 
+// Claude Code goes on as if a settings file with a comment was not there, AgentWarden's check included.
+console.log('A comment in the settings is kept, and the row says that Claude Code ignores the file');
+{
+  fs.writeFileSync(files.claude, COMMENTED);
+  const r = await protect('claude-code');
+  const text = read(files.claude);
+  check(text.startsWith(COMMENTED.slice(0, COMMENTED.indexOf('"hooks"'))) && text.includes('"claude-code"'), 'the check is written, and the comment is kept');
+  check(r.json.status === 'needs_attention' && r.json.level === 'none' && r.json.checks.some(c => c.includes('it ignores its settings file, because line 2 has a comment')) && r.json.next_step.includes('remove the comments in it (line 2)'), 'not shown as protected: why, and what to do', r.text);
+  fs.writeFileSync(files.claude, text.replace(COMMENT, ''));
+  const t = await tool('claude-code');
+  check(t.status === 'protected' && t.level === 'full', 'without the comment it is protected', [t.status, t.level, t.checks]);
+  fs.writeFileSync(files.claude, text);
+  await unprotect('claude-code');
+  check(read(files.claude) === COMMENTED, 'the file with its comment is back byte for byte');
+  fs.writeFileSync(files.claude, CLAUDE);
+}
+
 console.log('A changed entry is not shown as protected');
 {
   await protect('gemini');
@@ -115,14 +135,15 @@ console.log('A changed entry is not shown as protected');
   let t = await tool('gemini');
   check(t.status === 'needs_attention' && t.level === 'none', 'another matcher: needs attention, nothing in effect', [t.status, t.level]);
   check(t.checks.some(c => c.includes('is not as AgentWarden wrote it')) && /Click Protect/.test(t.next_step), 'the row says what happened and what to do', t.checks);
-  fs.writeFileSync(files.gemini, good.replace(' BeforeTool"', ' BeforeTool | Out-Null"'));
+  fs.writeFileSync(files.gemini, good.replace(' BeforeTool"', win ? ' BeforeTool | Out-Null"' : ' BeforeTool | cat"'));
+  check(read(files.gemini) !== good, '(the command was changed)');
   t = await tool('gemini');
   check(t.status === 'needs_attention', 'a word added after the command: needs attention', t.status);
   const broken = events('integration.broken').filter(e => e.details.tool_id === 'gemini');
   check(broken.length >= 1 && /not as AgentWarden wrote it/.test(broken[0].details.problem), 'recorded as integration.broken', broken.length);
   const r = await protect('gemini');
   const back = read(files.gemini);
-  check(r.json.status === 'protected' && back.includes('"matcher": "*"') && !back.includes('Out-Null') && !back.includes('activate_skill'), 'Protect puts it back', r.text);
+  check(r.json.status === 'protected' && back.includes('"matcher": "*"') && !/ \| (Out-Null|cat)"/.test(back) && !back.includes('activate_skill'), 'Protect puts it back', r.text);
 }
 
 console.log('A check that vanished is reported, not shown as off');
@@ -150,13 +171,13 @@ console.log('Codex: approval per entry, and again after a change');
   check(r.status === 200 && r.json.status === 'needs_attention' && /\/hooks/.test(r.json.next_step), 'protected, waiting for the approval in Codex', r.text);
   check(r.json.checks.some(c => c.includes('has not approved')), 'the person\'s own approved hook does not count as approval of the check', r.json.checks);
   check(events('integration.broken').every(e => e.details.tool_id !== 'codex'), 'waiting is not recorded as broken');
-  const names = ['session_start:0:0', 'pre_tool_use:1:0', 'post_tool_use:0:0', 'user_prompt_submit:0:0'];
+  const names = ['session_start:0:0', 'pre_tool_use:1:0', 'post_tool_use:0:0', 'user_prompt_submit:0:0', 'session_end:0:0'];
   fs.writeFileSync(files.codexConfig, state('pre_tool_use:0:0', 'own') + names.map(n => state(n, 'h1')).join(''));
   let t = await tool('codex');
-  check(t.status === 'protected' && t.level === 'partial', 'all four entries approved: protected', [t.status, t.checks]);
+  check(t.status === 'protected' && t.level === 'partial', 'all five entries approved: protected', [t.status, t.checks]);
   fs.writeFileSync(files.codexConfig, state('pre_tool_use:0:0', 'own') + names.slice(0, 2).map(n => state(n, 'h1')).join(''));
   t = await tool('codex');
-  check(t.status === 'needs_attention' && t.checks.some(c => c.includes('2 of the 4')), 'two of four approved: needs attention', t.checks);
+  check(t.status === 'needs_attention' && t.checks.some(c => c.includes('2 of the 5')), 'two of five approved: needs attention', t.checks);
   const managed = read(files.codexConfig);
   check(!managed.includes('warden'), 'AgentWarden never wrote Codex\'s settings');
   await unprotect('codex');
@@ -174,8 +195,14 @@ console.log('A change of profile shows until Protect is clicked again');
   fs.writeFileSync(guard, '{ "profile": "strict" }');
   let t = await tool('cursor');
   check(t.status === 'needs_attention' && t.level === 'partial' && t.next_step === 'Click Protect to apply the Strict profile.', 'out of date, still checked', [t.status, t.level, t.next_step]);
+  check(/still checks this tool, but the check was written for another level/.test(t.why), 'the entry says what that means', t.why);
+  // STOP ALL and lockdown count these: a tool that is still checked must be among them.
+  let st = (await call('GET', '/api/guard/state')).json;
+  check(st.protected.includes('cursor') && st.attention.includes('cursor'), 'the state counts it as protected, and as waiting for you', [st.protected, st.attention]);
   r = await protect('cursor');
   check(r.json.status === 'protected' && read(files.cursor) !== before && read(files.cursor).includes('failClosed'), 'Protect writes the Strict entries');
+  st = (await call('GET', '/api/guard/state')).json;
+  check(st.protected.includes('cursor') && !st.attention.includes('cursor') && r.json.why === null, 'then nothing waits any more', [st.protected, st.attention, r.json.why]);
   if (had === null) fs.rmSync(guard); else fs.writeFileSync(guard, had);
   t = await tool('cursor');
   check(t.status === 'needs_attention' && t.checks.some(c => c.includes('written for the Strict profile')), 'and back', t.checks);
@@ -228,7 +255,9 @@ console.log('Protect all, files that can switch a check off, and remove all');
   check(['claude-code', 'copilot', 'gemini', 'cursor', 'grok'].every(id => by(id).status === 'protected') && by('codex').status === 'needs_attention', 'five protected, Codex waits for approval', now.map(t => `${t.id}=${t.status}`));
   check(by('antigravity').status === 'not_installed' && by('chatgpt').status === 'not_supported', 'the others are untouched');
   check(now.every(t => !/cannot be bypassed|fully protected/i.test(JSON.stringify(t))), 'no promise that the protection cannot be got around');
-  check(by('cursor').limits.some(l => l.includes('refuse every step')) && by('cursor').limits.some(l => l.includes('garbled')), 'Cursor\'s limits name the missing program and the garbled letters');
+  const limits = by('cursor').limits.join('\n');
+  if (win) check(limits.includes('refuse every step') && limits.includes('garbled'), 'Cursor\'s limits name the missing program and the garbled letters');
+  else check(/is missing or takes too long, Cursor may go on without it/.test(limits) && !/garbled|Windows|\.exe/.test(limits), 'Cursor\'s limits name the missing program, and nothing that is so on Windows only', limits);
   for (const id of ['claude-code', 'codex', 'copilot', 'gemini', 'cursor', 'grok']) {
     const gone = await unprotect(id);
     check(gone.status === 200 && ['off', 'not_installed'].includes(gone.json.status), `${id}: protection removed`, gone.text);

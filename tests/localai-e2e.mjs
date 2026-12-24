@@ -258,7 +258,7 @@ async function uiTests() {
   check(select && select.value === 'small:latest' && select.childNodes.length === 1, 'the only usable model is preselected');
   check(has(el, 'One model runs on Ollama’s own servers and is not offered'), 'explains the left-out online model');
   check(!has(el, 'Try it'), 'no try box while off');
-  button(el, 'Turn on').fire('click');
+  button(el, 'Turn on local AI').fire('click');
   check(await until('on', () => has(el, 'Using small:latest')), 'Turn on saves and shows On', el.textContent);
   check(JSON.parse(fs.readFileSync(guardJson, 'utf8')).local_ai.enabled === true, 'guard.json has local_ai on');
   check(toasts.includes('Local AI is on, using small:latest'), 'confirms in plain words', toasts);
@@ -302,11 +302,11 @@ async function uiTests() {
   // the card checks again by itself every 15 seconds
   check(await until('not running', () => has(el, 'Ollama is not running.'), 20000), 'Ollama stopped: the card notices by itself', el.textContent);
   check(button(el, 'Check again'), 'and offers Check again');
-  check(has(el, 'Guard mode keeps checking as usual') && button(el, 'Turn off'), 'and still offers Turn off');
+  check(has(el, 'AgentWarden keeps checking as usual') && button(el, 'Turn off local AI'), 'and still offers Turn off');
   await startMock();
   button(el, 'Check again').fire('click');
   check(await until('back', () => has(el, 'See what it expects')), 'back when Ollama runs again');
-  button(el, 'Turn off').fire('click');
+  button(el, 'Turn off local AI').fire('click');
   check(await until('off', () => has(el, 'Off until you turn it on')), 'Turn off');
   check(JSON.parse(fs.readFileSync(guardJson, 'utf8')).local_ai.enabled === false, 'guard.json has local_ai off');
   bodyEl.replaceChildren(); // stops the card's refresh timer from doing anything

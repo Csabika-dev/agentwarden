@@ -246,6 +246,45 @@ fn only_sure_kinds_are_replaced() {
     assert!(replace("nothing to see", &mut |_| Some(String::new())).is_none());
 }
 
+/// A key also stands in a link (`%3D`), in JSON and in programs (`\u003d`, `\x3d`).
+#[test]
+fn an_escaped_sign_in_front_of_a_key_does_not_hide_it() {
+    let mut n = 0;
+    for (kind, _, key) in real_keys(11) {
+        let found_after = |before: &str| scan(&format!("x{before}{key}")).iter().any(|f| f.kind.id == kind);
+        // Some kinds are only known by the words around them.
+        if found_after(" ") {
+            n += 1;
+            for before in ["%3D", "\\u003d", "\\x3d", "\\n"] {
+                assert!(found_after(before), "{kind} after {before}");
+            }
+        }
+    }
+    assert!(n >= 12, "{n}");
+}
+
+#[test]
+fn in_an_address_only_the_password_is_replaced() {
+    let password = rnd(B62, 12, 90);
+    let text = format!("DATABASE_URL=postgres://shop:{password}@db.example.com/shop; password={password}; bearer {}", rnd(B62, 40, 91));
+    let out = replace_in_addresses(&text, &mut |f| Some(format!("<{}>", f.kind.id)));
+    assert_eq!(out, Some(text.replacen(&password, "<connection_password>", 1)));
+    // The third is the address of a sandbox's own way out: every program in it has that one.
+    for text in ["postgres://postgres:postgres@db/shop", "https://${USER}:${TOKEN}@example.com/x.git", "http://warden:aw-sbx-0123456789abcdef0123@127.0.0.1:8123", "http://localhost:8080/a@b"] {
+        assert!(replace_in_addresses(text, &mut |_| Some(String::new())).is_none(), "{text}");
+    }
+    // A version or a port, and an `@` that belongs to something else.
+    for text in [
+        "uses: docker://alpine:3.18@sha256:9f2a11c0d5", "image: docker://ghcr.io/acme/shop:release-2024@sha256:9f2a11c0d5",
+        "web1,http://10.0.0.5:8080,ops@example.com", r"API=http://localhost:3000\nADMIN_EMAIL=kim@example.com", "http://localhost:5173?to=kim@example.com",
+    ] {
+        assert!(replace_in_addresses(text, &mut |_| Some(String::new())).is_none(), "{text}");
+        assert!(scan(text).iter().all(|f| f.kind.id != IN_ADDRESS), "{text}");
+    }
+    let digits = format!("redis://cache:{}@10.0.0.5:6379/0", "8305".repeat(4));
+    assert!(replace_in_addresses(&digits, &mut |_| Some(String::new())).is_some(), "a password of digits alone is one");
+}
+
 #[test]
 fn the_rest_of_the_text_stays_as_it_was() {
     let (a, b) = (format!("gh{}_{}", "p", rnd(B62, 36, 71)), format!("sk_{}_{}", "live", rnd(B62, 24, 72)));

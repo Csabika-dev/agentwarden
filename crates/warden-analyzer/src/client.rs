@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use warden_core::event::Event;
 
-pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+pub const DEFAULT_MODEL: &str = warden_core::pricing::DEFAULT_MODEL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -71,6 +71,22 @@ pub struct Alert {
     pub recommended_action: String,
     pub ai: bool,
     pub action_taken: String,
+    #[serde(flatten)]
+    pub parts: Parts,
+}
+
+/// An alert in parts, for the page: what happened, why it matters, what to do now, and the match
+/// itself. `explanation` says it in one text, for other programs. Empty parts are not sent.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Parts {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub happened: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub todo: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub technical: String,
 }
 
 #[derive(Clone)]
@@ -284,7 +300,7 @@ mod tests {
     fn config_defaults_and_modes() {
         let c: AnalyzerConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(c, AnalyzerConfig::default());
-        assert_eq!(c.model, "claude-opus-5-5");
+        assert_eq!(c.model, "claude-opus-5-6");
         assert_eq!(c.mode(), Mode::AlertOnly);
         let c: AnalyzerConfig = serde_json::from_str(r#"{"mode":"terminate_on_critical","ai_enabled":false,"model":"m","max_calls_per_hour":5}"#).unwrap();
         assert_eq!(c.mode(), Mode::TerminateOnCritical);

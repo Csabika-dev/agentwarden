@@ -5,10 +5,12 @@
 //!   may also be hidden in what an AI tool reads.
 //! - **likely**: a random-looking value next to a telling name (`API_TOKEN=…`), a bearer
 //!   token, a password in a connection address. Only listed and recorded, never replaced in
-//!   any text: a wrong guess there would break the AI tool's work.
+//!   what an AI tool reads: a wrong guess there would break its work. One exception: what a
+//!   sandbox sends to an AI provider leaves without the passwords in addresses
+//!   ([`replace_in_addresses`]).
 //!
-//! The AI gateway and the sandbox have their own list (`gateway::redact`); nothing here
-//! changes what that one matches.
+//! The AI gateway and the sandbox have a list of their own (`gateway::redact`) and take the
+//! sure ones out as well ([`replace`]).
 //!
 //! A [`Found`] says where a key is, never what it is. To recognise the same key again it has
 //! a [`Found::fingerprint`]: 10 hex digits of a hash salted with a random number that is made
@@ -117,14 +119,18 @@ struct Rule {
 }
 
 /// Where a word starts: see [`rules`].
-const START: &str = r"(?:\b|\\[nrt]|\x1b\[[0-9;]{0,12}[mK])";
+const START: &str = r"(?:\b|\\(?:[nrt]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}|\x1b\[[0-9;]{0,12}[mK])";
+
+/// The kind of a password in an address, and in `; password = …` behind one.
+const IN_ADDRESS: &str = "connection_password";
 
 fn rules() -> &'static [Rule] {
     static R: OnceLock<Vec<Rule>> = OnceLock::new();
     R.get_or_init(|| {
         // Group 1, when there is one, is the key; otherwise the whole match is. A pattern that
         // starts at a word's start (`\b`) also starts after a line break or tab written as `\n`,
-        // `\r`, `\t` (text inside JSON) and after a colour code of a terminal.
+        // `\r`, `\t` (text inside JSON), after any other sign written as `\u003d`, `\x3d` or `%3D`,
+        // and after a colour code of a terminal.
         let list: &[(&'static str, &str, fn(&str) -> bool)] = &[
             ("anthropic_key", r"\bsk-ant-[A-Za-z0-9_\-]{20,300}", real),
             ("openai_key", r"\bsk-[A-Za-z0-9_\-]{32,300}", openai),
@@ -147,8 +153,9 @@ fn rules() -> &'static [Rule] {
             ("private_key", r"\bAGE-SECRET-KEY-1[0-9A-Z]{58}\b", real),
             // Likely only, from here on: a known format above always wins over these.
             ("twilio_key", r"\bSK[0-9a-f]{32}\b", real),
-            ("connection_password", r#"\b[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s/:@"'<>`]{0,80}:([^\s/@"'<>`]{4,200})@[A-Za-z0-9\[]"#, password),
-            ("connection_password", r#"(?i);\s{0,3}(?:password|pwd)\s{0,3}=\s{0,3}([^;"'\s<>`]{4,128})"#, password),
+            // (the first one is the address itself: `replace_in_addresses` relies on that)
+            (IN_ADDRESS, r#"\b[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s/:@"'<>`]{0,80}:([^\s/@"'<>`]{4,200})@[A-Za-z0-9\[]"#, password),
+            (IN_ADDRESS, r#"(?i);\s{0,3}(?:password|pwd)\s{0,3}=\s{0,3}([^;"'\s<>`]{4,128})"#, password),
             ("bearer_token", r"(?i)\bbearer\s{1,3}([A-Za-z0-9._~+/=\-]{20,2000})", |v| random(v, 16)),
         ];
         list.iter()
@@ -721,7 +728,7 @@ fn find(text: &str, also_likely: bool) -> Vec<Found> {
         }
         for c in r.re.captures_iter(text) {
             let Some(m) = c.get(1).or_else(|| c.get(0)) else { continue };
-            if (r.ok)(m.as_str()) {
+            if (r.ok)(m.as_str()) && !(r.id == IN_ADDRESS && port_or_version(m.as_str(), &text[m.end()..])) {
                 all.push(Found { kind: k, start: m.start(), end: m.end() });
             }
         }
@@ -750,6 +757,22 @@ fn find(text: &str, also_likely: bool) -> Vec<Found> {
 /// (None: that one stays). None when nothing was replaced.
 pub fn replace(text: &str, with: &mut dyn FnMut(&Found) -> Option<String>) -> Option<String> {
     replace_in(text, find(text, false), with)
+}
+
+/// The same for the passwords in addresses (`postgres://shop:…@db.example.com/shop`), the one
+/// likely kind whose form leaves little to guess. For texts that leave this PC.
+pub fn replace_in_addresses(text: &str, with: &mut dyn FnMut(&Found) -> Option<String>) -> Option<String> {
+    let rule = rules().iter().find(|r| r.id == IN_ADDRESS).expect("listed");
+    let k = kind(rule.id).expect("every rule's kind is listed");
+    let found = rule.re.captures_iter(text).filter_map(|c| c.get(1)).filter(|m| (rule.ok)(m.as_str()) && !port_or_version(m.as_str(), &text[m.end()..]));
+    replace_in(text, found.map(|m| Found { kind: k, start: m.start(), end: m.end() }).collect(), with)
+}
+
+/// `docker://alpine:3.18@sha256:9f…` and `http://10.0.0.5:8080,ops@example.com`: behind the colon
+/// stands a version or a port, and the `@` belongs to something else.
+fn port_or_version(value: &str, after: &str) -> bool {
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    after.starts_with("@sha256:") || ((2..=5).contains(&digits) && value[digits..].starts_with(['?', '#', ',', ';', '|', '&', '\\']))
 }
 
 fn replace_in(text: &str, found: Vec<Found>, with: &mut dyn FnMut(&Found) -> Option<String>) -> Option<String> {

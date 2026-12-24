@@ -12,9 +12,9 @@ The **tray icon** sits next to the clock and shows how protection is doing:
 | Icon | Means |
 |---|---|
 | green shield with a tick | Protection is on and nothing needs you. |
-| yellow triangle with "!" | Something needs your attention: a question is waiting, protection is paused, or a protected tool needs a look. |
-| red octagon with a cross | Something was blocked, or hidden instructions were found, in the last 15 minutes and you have not looked yet. |
-| dark red padlock with a keyhole | Lockdown is on: sandboxes are frozen and no agent can be started. The tooltip says only this, because the tray cannot tell whether this daemon's Guard mode also refuses; the dashboard says that. |
+| yellow triangle with "!" | Something needs your attention: a question is waiting or was not answered in time, actions were not checked, protection is paused, or a protected tool needs a look. |
+| red octagon with a cross | AgentWarden blocked something, or found hidden instructions, in the last 15 minutes and you have not looked yet. |
+| dark red padlock with a keyhole | Lockdown is on: sandboxes are paused and no agent can be started. The tooltip says only this, because the tray cannot tell whether this daemon's Guard mode also refuses; the dashboard says that. |
 | grey circle with a power sign | AgentWarden is off, starting or stopping. |
 
 Each state has its own shape and mark, not only its own colour. Point at the icon to see the reason in one
@@ -25,20 +25,26 @@ Click the icon to open AgentWarden. Right-click it for the menu:
 - **Open AgentWarden** (or **Start AgentWarden** when it is off)
 - **Pause protection for 15 minutes** / **for 1 hour**. Pausing always ends by itself.
 - **Turn protection back on (paused until 14:30)**
-- **Stop all sandboxes**: asks first, then stops every running or paused sandbox. Their files and the log are kept.
-- **Lockdown: stop everything** while lockdown is off, **End lockdown** while it is on (neither while
+- **Stop all sandboxes**: asks first, then stops every running or paused sandbox. Your other AI tools keep
+  running. Files and the activity record are kept.
+- **Lockdown: stop new actions** while lockdown is off, **End lockdown** while it is on (neither while
   AgentWarden is off or too old to say). Starting does not ask, like the dashboard: it destroys
-  nothing, and in an emergency a second is too long. Ending asks first ("What lockdown refuses is
-  allowed again right away. Sandboxes stay paused"). Pausing is not offered
+  nothing, and in an emergency a second is too long. Ending asks first ("Your AI tools can work again
+  right away. Sandboxes stay paused until you resume or stop them in AgentWarden."). Pausing is not offered
   during lockdown, because AgentWarden refuses it then.
-- **Start with Windows**: off until you turn it on.
+- **Start with Windows**: Setup turns it on at the first install and says so, because while AgentWarden is off
+  nothing your AI tools do is checked. Turn it off here; an update of AgentWarden keeps your choice, and
+  the uninstall removes it.
 - **Quit AgentWarden**: asks first. AgentWarden stops, so it no longer checks your AI tools until you start it again.
 
-The tray shows a **Windows notification** when something is blocked, when hidden instructions are found in
-what an AI tool read, or when a question waits for your answer. You get at most one every 30 seconds: what
-happens in between is grouped into the next one ("2 actions were blocked, 1 question is waiting for your
-answer"). Click the notification to open AgentWarden. Windows holds notifications back during focus
-sessions, presentations and full-screen games.
+The tray shows a **Windows notification** when AgentWarden blocks an action, when an AI tool read hidden
+instructions, when a question waits for your answer, or when nobody answered one in time. It says the same as
+the dashboard: "Claude Code was stopped: it wanted to read your SSH keys." Your own "no" gives no
+notification. You get at most one every 30 seconds: what happens in between is grouped into the next one ("And 2
+more. 1 question is waiting for your answer."). Click the notification to open AgentWarden. Windows holds
+notifications back during focus sessions, presentations and full-screen games. (Linux and macOS have no icon next to
+the clock; there the service itself announces a question that waits: [Linux](linux.md#guard-mode-on-linux),
+[macOS](macos.md#guard-mode-on-macos).)
 
 The tray also keeps AgentWarden running: it starts it, and starts it again if it stops by itself.
 
@@ -51,11 +57,11 @@ The tray also keeps AgentWarden running: it starts it, and starts it again if it
 
 **Or from the source code**: double-click `Setup.cmd` in the source folder. When the programs are not built yet, Setup
 builds them first. This needs Rust, MinGW-w64 and the line
-`rustup default stable-x86_64-pc-windows-gnu`, as in the [README](../../README.md#windows-or-build-from-source): without that line
+`rustup default stable-x86_64-pc-windows-gnu`, as in [INSTALL.md](../INSTALL.md#windows-build-from-source): without that line
 Rust uses Visual Studio's linker, which many PCs do not have. The first build takes a few minutes.
 
 **Remove**: Start menu > AgentWarden > **Uninstall AgentWarden**. It asks whether to delete AgentWarden's
-data too (activity log, sandboxes, backups of changed files). Answer `yes` to delete it, or press Enter to
+data too (activity record, sandboxes, saved copies for Undo). Answer `yes` to delete it, or press Enter to
 keep it.
 
 From a terminal:
@@ -96,7 +102,7 @@ the API client, `src/win.rs` the Win32 calls) and in `Setup.ps1` / `Setup.cmd`.
 
 **The tray** is a Windows program without a console. Its hidden window owns the icon; a second thread talks
 to AgentWarden every 3 seconds (every second while it starts), so a slow answer never freezes the menu.
-It reads `GET /api/guard/state` and calls `POST /api/guard/pause` (`{minutes: 15|60}`),
+It reads `GET /api/guard/state` (a notification is about its `alarm` and `pending`) and calls `POST /api/guard/pause` (`{minutes: 15|60}`),
 `POST /api/guard/resume`, `GET /api/sandboxes`, `POST /api/sandboxes/{id}/terminate`, `GET /api/lockdown`
 (on every look) and `POST /api/lockdown/start` / `end` with `{"by":"tray"}`, with the token
 from `<data>\secrets\api.token` (read again on every call, because it changes at every start). It needs no
@@ -115,12 +121,14 @@ async runtime and no HTTP library: it sends small HTTP/1.0 requests over a loopb
 - **Stopping**: Quit sends Ctrl+C to the daemon's (hidden) console, so it records that it stopped and closes
   its audit log properly, and ends it after 8 seconds if it is still there (open dashboard pages can keep it
   waiting). A daemon the tray did not start (for example one started with `AgentWarden.ps1`) keeps running.
-  When Windows signs out, the tray does not start the daemon again.
+  When Windows signs out or shuts down, the tray sends Ctrl+Break instead: the daemon records its end just the
+  same, but does not wait for open pages. The tray waits less than 3 seconds for it, and does not start it
+  again. The daemon asks Windows to be ended after the tray.
 - **Icons** are drawn in code at the small-icon size of the screen; the same drawing gives `warden-tray.exe`
   its icon and the name "AgentWarden" (through `windres` at build time). The hidden window's title mirrors
   the icon and tooltip ("AgentWarden (Green): ..."), so tests can read the state back.
 - **Start with Windows** writes the value `AgentWarden` = `"<folder>\warden-tray.exe" --background` under
-  `HKEY_CURRENT_USER\<run key>`. It is off until you turn it on.
+  `HKEY_CURRENT_USER\<run key>`. The tray itself never turns it on: Setup does, at the first install.
 - **Next to no CPU**: one small request every 3 seconds; no other timers or animation.
 
 **Setup** (Windows PowerShell 5.1; paths with spaces, brackets and non-ASCII letters work):
@@ -208,7 +216,7 @@ uninstall with and without data.
 ## Limits (honest)
 
 - Guard mode itself (the light, pause, notifications about blocks) comes from the guard part. Against a
-  daemon without it, the tray shows "running, but this version cannot show the protection status" (yellow) and
+  daemon without it, the tray shows "running, but this version cannot show if protection is on" (yellow) and
   says that pausing is not possible.
 - Notifications use the tray icon's notification balloon (shown by Windows 10 and 11 as a notification). They
   were not shown during tests; only their text was checked (`--quiet`). Their look is up to Windows.

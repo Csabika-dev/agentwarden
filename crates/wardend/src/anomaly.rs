@@ -156,7 +156,7 @@ impl Open {
                 self.waiting.insert(seq);
             }
             "ask" => self.spoil("answer"),
-            "block" if matches!(by, "you" | "no_answer") => self.spoil("refused"),
+            "block" if matches!(by, "you" | "no_answer" | "too_many") => self.spoil("refused"),
             _ => self.spoil("blocked"),
         }
     }

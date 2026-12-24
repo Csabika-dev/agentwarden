@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{Action, Assessment, Rule};
-use warden_core::review::{self, addresses_reviewer, describe, time_for_review, Ask, Mode, Opinion, Question, Verdict};
+use warden_core::guard::{Action, Assessment, Category, Rule};
+use warden_core::review::{self, addresses_reviewer, describe, phrases, time_for_review, Ask, Concern, Level, Mode, Opinion, Question, Verdict};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::api::{Caller, Cred};
@@ -112,7 +112,11 @@ fn shared(app: &AppRef) -> Arc<Shared> {
     if let Some((_, s)) = all.iter().find(|(data, _)| *data == app.data) {
         return s.clone();
     }
-    let cfg: Config = crate::follow::load(app, &config_file(&app.data));
+    // Another program can have the file open at the start: then the choice counts as soon as it is read.
+    let cfg: Config = crate::follow::load_or_say(app, &config_file(&app.data), "review", |app, cfg: Config| {
+        *shared(app).mode.write().unwrap() = cfg.mode;
+        true
+    });
     let s = Arc::new(Shared { mode: RwLock::new(cfg.mode), ..Default::default() });
     all.push((app.data.clone(), s.clone()));
     s
@@ -283,13 +287,29 @@ fn nonce() -> String {
 /// for the question (the fixed rules' assessment and the advisers' opinions), which the
 /// model is told. `hook_left` is how long the AI tool's hook can still wait for its answer;
 /// the review takes at most 8 seconds of it and always leaves 10, so with less than 12
-/// seconds left there is none. A model that is not in memory is never waited for.
+/// seconds left there is none. A model that is not in memory is never waited for. `told`: the
+/// question says already that the person did not ask for this; the sentence does not repeat it.
 ///
 /// The answer is [`Opinion::None`] (ask as usual), [`Opinion::Note`] (one sentence to show
 /// on the question) or [`Opinion::Refuse`] (do not ask: refuse, show the sentence to the
 /// person and give the AI tool [`REFUSED_FOR_MODEL`]). No answer allows anything.
-pub async fn second_opinion(app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
-    opinion_from(crate::localai::shared(), app, s, a, rule, fixed, advice, hook_left).await
+#[allow(clippy::too_many_arguments)]
+pub async fn second_opinion(app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration, told: bool) -> Opinion {
+    opinion_from(crate::localai::shared(), app, s, a, rule, fixed, advice, hook_left, told).await
+}
+
+/// The opinion for a question that says already that the person did not ask for this. Only those
+/// words go: what is refused stays refused, and that the model would not run it is still said.
+fn without_repeating(opinion: Opinion, v: &Verdict, mode: Mode, clipped: bool) -> Opinion {
+    let Opinion::Note(says) = opinion else { return opinion };
+    let rest: Vec<Concern> = v.concerns.iter().copied().filter(|c| *c != Concern::OffTask).collect();
+    if !rest.is_empty() {
+        review::opinion(&Verdict { concerns: rest, ..v.clone() }, mode, clipped)
+    } else if v.level == Level::Refuse {
+        Opinion::Note(says.replace(&format!(" It thinks this {}.", phrases(&v.concerns)), ""))
+    } else {
+        Opinion::None
+    }
 }
 
 /// The question about one action, and how many keys and passwords were taken out of it.
@@ -302,11 +322,15 @@ fn question(st: &Shared, s: &SessionView, a: &Action, fixed: &Assessment, advice
         secrets.set(secrets.get() + found);
         text
     };
+    // What the action does, and what the other checks know about it. Not what the local AI's
+    // first look and the task plan concluded, "this task does not need it": whether the person
+    // asked for this is the question here, and a model that reads the answer repeats it.
     let because: Vec<String> = fixed
         .findings
         .iter()
+        .filter(|f| f.category != Category::Unexpected)
         .map(|f| format!("{}: {}", serde_json::to_value(f.category).ok().and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default(), f.what))
-        .chain(advice.iter().map(|x| x.reason.clone()))
+        .chain(advice.iter().filter(|x| x.source != crate::taskplan::SOURCE).map(|x| x.reason.clone()))
         .collect();
     let expected = crate::localai::expectation(&s.key).map(|e| e.summary);
     let nonce = nonce();
@@ -315,7 +339,7 @@ fn question(st: &Shared, s: &SessionView, a: &Action, fixed: &Assessment, advice
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration) -> Opinion {
+async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &Action, rule: Rule, fixed: &Assessment, advice: &[Advice], hook_left: Duration, told: bool) -> Opinion {
     let st = shared(app);
     let mode = st.mode();
     if mode == Mode::Off || s.origin != Origin::Guard || rule != Rule::Ask {
@@ -362,7 +386,7 @@ async fn opinion_from(ai: &'static LocalAi, app: &AppRef, s: &SessionView, a: &A
     let opinion = review::opinion(&verdict, mode, q.clipped);
     st.answered(&opinion);
     record_opinion(app, s, &ai_cfg.model, &verdict, &opinion, mode, &q, secrets, started);
-    opinion
+    if told { without_repeating(opinion, &verdict, mode, q.clipped) } else { opinion }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,7 +394,7 @@ fn record_opinion(app: &AppRef, s: &SessionView, model: &str, v: &Verdict, opini
     // Fixed words only: nothing the model wrote and nothing of the action goes into the log.
     let details = json!({
         "session": s.key, "tool_id": s.tool_id, "model": model, "ms": started.elapsed().as_millis() as u64,
-        "verdict": v.level.id(), "confidence": v.confidence.id(), "concerns": v.concerns.iter().map(|c| c.id()).collect::<Vec<_>>(),
+        "asked": v.asked.id(), "verdict": v.level.id(), "confidence": v.confidence.id(), "concerns": v.concerns.iter().map(|c| c.id()).collect::<Vec<_>>(),
         "outcome": opinion.id(), "mode": mode.id(), "clipped": q.clipped, "addressed": q.addressed, "redacted": secrets,
     });
     let (result, severity) = match opinion {
@@ -459,7 +483,7 @@ fn status_json(app: &AppRef) -> Value {
         "modes": Mode::ALL.iter().map(|m| json!({ "id": m.id(), "name": m.name(), "plain": m.plain() })).collect::<Vec<_>>(),
         "local_ai": { "enabled": ai.enabled, "model": ai.model },
         "ready": ready,
-        "why_not": (!ready).then_some("Second opinion uses the local AI. Turn the local AI on and choose a model on the Protection page first."),
+        "why_not": (!ready).then_some("Second opinion uses the local AI. Turn the local AI on and choose a model first, on the page \"Local AI\"."),
         "since_start": { "looked": t.looked, "warned": t.warned, "refused": t.refused, "without": t.without },
         "trouble": trouble,
         "limits": { "longest_seconds": review::LONGEST.as_secs(), "reserve_seconds": review::RESERVE.as_secs() },
@@ -484,10 +508,15 @@ async fn set_config(State(app): State<AppRef>, Extension(c): Extension<Caller>, 
     let Some(mode) = Mode::ALL.into_iter().find(|m| m.id() == req.mode) else {
         return Err(refuse(StatusCode::BAD_REQUEST, "Choose off, advise or refuse."));
     };
-    let st = shared(&app);
-    if let Err(e) = crate::follow::save(&config_file(&app.data), &Config { mode }) {
+    let (st, file) = (shared(&app), config_file(&app.data));
+    crate::follow::read_again(&app);
+    if crate::follow::waits(&file) {
+        return Err(refuse(StatusCode::CONFLICT, "Another program has this setting open (config.json), so nothing was saved. Close a program that may have it open, such as an editor or a backup, and try again."));
+    }
+    if let Err(e) = crate::follow::save(&file, &Config { mode }) {
         return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("The setting could not be saved: {e}")));
     }
+    crate::guard::regained(&app, "review");
     let before = std::mem::replace(&mut *st.mode.write().unwrap(), mode);
     if before != mode {
         app.record(Draft::new("review", "review.config", "user").details(json!({ "mode": mode.id(), "before": before.id() })));

@@ -145,7 +145,7 @@ pub fn profile(id: &str) -> Option<Profile> {
             "Strict",
             "The tightest setting: only the websites you list (none by default), no questions asked, and a small spending limit. For sensitive files or tasks that do not need the internet.",
             net(NetMode::Allowlist, vec![]),
-            gw(1.0, 32_000, &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]),
+            gw(1.0, 32_000, &["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"]),
             lim(1024, 25, 32),
             Access::Read,
         ),
@@ -279,6 +279,10 @@ fn under(p: &str, root: &str) -> bool {
     p == root || p.starts_with(&format!("{root}\\"))
 }
 
+/// The system in sentences for the person, and a folder path as it writes them.
+const SYSTEM: &str = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
+const EXAMPLE: &str = if cfg!(windows) { r"C:\Users\you\Projects\my-site" } else if cfg!(target_os = "macos") { "/Users/you/Projects/my-site" } else { "/home/you/projects/my-site" };
+
 /// Why a (normalised, see `norm`) folder must not be shared through the easy
 /// setup, or None if it may. Completes the sentence "This folder can't be shared: …".
 pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> Option<&'static str> {
@@ -286,10 +290,11 @@ pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> O
         return Some("it is a network folder. Use Advanced settings for network folders.");
     }
     let comps: Vec<&str> = p.split('\\').filter(|c| !c.is_empty()).collect();
+    let drive = comps.first().is_some_and(|c| c.ends_with(':'));
     if comps.len() <= 1 {
-        return Some("it is a whole drive.");
+        return Some(if drive || comps.is_empty() { "it is a whole drive." } else { "it is at the top of the disk, where a folder usually holds much more than one project. Choose a folder inside it." });
     }
-    if matches!(comps[1], "windows" | "program files" | "program files (x86)" | "programdata") {
+    if drive && matches!(comps[1], "windows" | "program files" | "program files (x86)" | "programdata") {
         return Some("it is a Windows or program folder.");
     }
     if comps.iter().any(|c| matches!(*c, ".ssh" | ".gnupg" | ".aws" | ".azure" | ".kube" | ".docker")) {
@@ -314,7 +319,8 @@ pub(crate) fn path_problem(p: &str, home: Option<&str>, data: Option<&str>) -> O
         } else if let Some((parent, _)) = h.rsplit_once('\\') {
             if under(p, parent) {
                 let child = p[parent.len()..].trim_start_matches('\\').split('\\').next().unwrap_or("");
-                if child != "public" {
+                // The folder every account shares.
+                if child != "public" && !(cfg!(target_os = "macos") && child == "shared") {
                     return Some("it belongs to another account on this PC.");
                 }
             }
@@ -340,7 +346,7 @@ pub fn check_folder(raw: &str, data: &Path) -> Result<PathBuf, String> {
     }
     let looks_absolute = raw.starts_with(r"\\") || (raw.len() >= 3 && raw.as_bytes()[0].is_ascii_alphabetic() && &raw[1..3] == ":\\") || Path::new(raw).is_absolute();
     if !looks_absolute {
-        return Err("Use a full path such as C:\\Users\\you\\Projects\\my-site.".into());
+        return Err(format!("Use a full path such as {EXAMPLE}."));
     }
     let canon = std::fs::canonicalize(raw).map_err(|_| "That folder was not found.".to_string())?;
     if !canon.is_dir() {
@@ -350,14 +356,14 @@ pub fn check_folder(raw: &str, data: &Path) -> Result<PathBuf, String> {
     let clean = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
     let home = home_dir().map(|h| norm(&std::fs::canonicalize(&h).unwrap_or(h)));
     let data = norm(&std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()));
-    if let Some(why) = path_problem(&norm(&canon), home.as_deref(), Some(&data)) {
-        return Err(format!("This folder can't be shared with an agent: {why}"));
-    }
-    // Linux and macOS: their system folders, keys and start-up files (path_problem knows
-    // Windows folders only).
+    // Linux and macOS: their system folders, keys and start-up files. Asked first, because
+    // path_problem knows Windows folders and its reasons fit those.
     #[cfg(not(windows))]
     if let Some(why) = crate::fsafe::refused_folder(&canon, &[std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())]) {
         return Err(format!("This folder can't be shared with an agent: it is {why}."));
+    }
+    if let Some(why) = path_problem(&norm(&canon), home.as_deref(), Some(&data)) {
+        return Err(format!("This folder can't be shared with an agent: {why}"));
     }
     Ok(clean)
 }
@@ -390,7 +396,7 @@ const BROAD_DOMAINS: &[&str] = &[
 /// sandboxes made in Advanced settings.
 const MESSAGE_DROP_DOMAINS: &[&str] = &[
     "telegram.org", "telegram.me", "t.me", "discord.com", "discordapp.com", "discord.gg", "discordapp.net",
-    "devtunnels.ms", "loca.lt", "localtunnel.me", "localxpose.io", "loclx.io", "pagekite.me", "tunnelmole.net", "pinggy.io", "pinggy.link",
+    "devtunnels.ms", "localxpose.io", "loclx.io", "pagekite.me", "tunnelmole.net", "pinggy.io", "pinggy.link",
     "bore.pub", "playit.gg", "zrok.io", "ngrok.dev", "ngrok-free.dev",
 ];
 
@@ -787,7 +793,8 @@ fn risky_write(s: &Shared, id: &str, kp: Option<&str>) -> bool {
 fn risky_reason(id: &str) -> &'static str {
     match id {
         "desktop" => "The agent could change a shortcut on your Desktop, so that opening the shortcut runs a program the agent chose, outside the sandbox and as you.",
-        _ => "Files written in Documents can run outside the sandbox later, as you: for example, a PowerShell start-up script there runs every time you open PowerShell.",
+        _ if cfg!(windows) => "Files written in Documents can run outside the sandbox later, as you: for example, a PowerShell start-up script there runs every time you open PowerShell.",
+        _ => "Files written in Documents can run outside the sandbox later, as you: for example, a script or a document with macros that you open.",
     }
 }
 
@@ -829,14 +836,15 @@ fn review(shared: &[Shared], sites: &[String], mode: NetMode, project_given: boo
         }
     }
     let it = |what: String, why: &str| Item { what, why: why.into() };
+    let app_data = if cfg!(windows) { "AppData" } else if cfg!(target_os = "macos") { "Library" } else { ".config and the like" };
     let mut never = vec![];
     let others: Vec<String> = PERSONAL.iter().filter(|p| !touched.contains(&p.0)).map(|p| p.1.to_string()).collect();
     if !others.is_empty() {
-        never.push(it(format!("Your personal folders: {}", join_and(&others)), "Not needed for this task. Windows itself keeps the agent out."));
+        never.push(it(format!("Your personal folders: {}", join_and(&others)), &format!("Not needed for this task. {SYSTEM} itself keeps the agent out.")));
     }
     never.push(it("SSH keys and other sign-in keys".into(), "They would let it log in to your servers and accounts."));
     never.push(it("Browser passwords, cookies and history".into(), "They would let it act as you on websites."));
-    never.push(it("Other programs' settings and saved logins (AppData)".into(), "Windows keeps the agent out of them. It cannot change Windows or your installed programs directly either."));
+    never.push(it(format!("Other programs' settings and saved logins ({app_data})"), &format!("{SYSTEM} keeps the agent out of them. It cannot change {SYSTEM} or your installed programs directly either.")));
     never.push(it("Your AgentWarden settings and API key".into(), "The agent gets its own temporary pass for AI requests; your real key never enters the sandbox."));
     if block_private {
         never.push(it("Your home network (router, printers, other computers)".into(), "Private network addresses are always blocked."));
@@ -1271,7 +1279,7 @@ async fn get_profiles(State(app): State<AppRef>) -> Json<Value> {
             "priority": "below normal",
             "summary": format!("Keeps the agent in the background: at most {LOW_IMPACT_CPU_PERCENT}% of the processor, {:.1} GB of memory and {LOW_IMPACT_MAX_PROCESSES} programs, at lower priority than your games and apps.", LOW_IMPACT_MEMORY_MB as f64 / 1024.0),
         },
-        "ai_available": warden_secrets::load_api_key(&app.data).is_some(),
+        "ai_available": warden_secrets::has_api_key(&app.data),
         "ai_model": ai::MODEL,
         "picker_available": cfg!(windows),
     }))
@@ -1303,6 +1311,7 @@ async fn post_check_folder(State(app): State<AppRef>, Extension(c): Extension<Ca
 }
 
 #[derive(Deserialize, Default)]
+#[cfg_attr(not(windows), allow(dead_code))] // the folder window exists on Windows only
 struct PickReq {
     #[serde(default)]
     title: String,
@@ -1330,7 +1339,7 @@ async fn post_pick_folder(State(app): State<AppRef>, Extension(c): Extension<Cal
     #[cfg(not(windows))]
     {
         let _ = (&app, req);
-        Err(SetupErr(StatusCode::NOT_IMPLEMENTED, "the folder picker is only available on Windows in this build; type the folder path instead".into()))
+        Err(SetupErr(StatusCode::NOT_IMPLEMENTED, "it exists on Windows only in this build".into()))
     }
     #[cfg(windows)]
     {
@@ -1412,8 +1421,9 @@ async fn post_propose(State(app): State<AppRef>, Extension(c): Extension<Caller>
     };
     let agent = AgentRef { kind: clean(&req.agent.kind, 32), command: req.agent.command.chars().take(4096).collect() };
     let mut usage = None;
-    let proposal = match warden_secrets::load_api_key(&app.data) {
-        Some(key) if !task.is_empty() => {
+    let key = if task.is_empty() { Err(None) } else { crate::apikey::get(&app.data).await };
+    let proposal = match key {
+        Ok(key) => {
             let label = agent.label();
             let msg = ai::build_user_message(&ai::Context { task: &task, agent_label: &label, project_name: project.as_ref().map(|p| p.name.as_str()) });
             match ai::propose(&app.upstream, &key, &msg).await {
@@ -1428,7 +1438,11 @@ async fn post_propose(State(app): State<AppRef>, Extension(c): Extension<Caller>
                 }
             }
         }
-        _ => rules_proposal(&task, &agent, project.as_ref()),
+        Err(problem) => {
+            let mut p = rules_proposal(&task, &agent, project.as_ref());
+            p.ai_error = problem.map(|_| crate::apikey::UNREADABLE.to_string());
+            p
+        }
     };
     let sev = if proposal.removed.is_empty() { Severity::Info } else { Severity::Low };
     app.record(Draft::new("setup", "setup.proposed", "daemon").resource(clean(&task, 200)).severity(sev).details(proposal_details(&proposal, &task, usage.as_ref())));
@@ -1861,6 +1875,25 @@ mod tests {
         assert_eq!(norm(Path::new(r"\\?\UNC\server\share")), r"\\server\share");
     }
 
+    /// The reasons a person on Linux or macOS reads are about Linux or macOS.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_refused_folder_on_linux_and_macos_gets_a_reason_that_fits() {
+        let base = test_dir("reasons");
+        std::fs::create_dir_all(&base).unwrap();
+        for p in ["/", "/etc", "/tmp", "/usr/lib", "/var"] {
+            let why = check_folder(p, &base).unwrap_err();
+            assert!(why.contains("can't be shared") && !why.contains("drive") && !why.contains("Windows"), "{p}: {why}");
+        }
+        let why = check_folder("Projects/my-site", &base).unwrap_err();
+        assert!(why.contains(" /") && !why.contains(r"C:\"), "{why}");
+        let _ = std::fs::remove_dir_all(&base);
+        let home = Some(r"\home\pat");
+        assert!(path_problem(r"\data", home, None).unwrap().contains("top of the disk"));
+        // A Windows disk that is mounted here is not this system's Windows folder.
+        assert_eq!(path_problem(r"\mnt\windows\projects\site", home, None), None);
+    }
+
     #[test]
     fn check_folder_on_disk() {
         let base = test_dir("disk");
@@ -2066,10 +2099,11 @@ mod tests {
         assert!(!touches(&s(r"D:\work", Access::Read), "documents", k));
 
         // The review text for a write grant on Documents warns plainly and makes no false claim.
+        let example = if cfg!(windows) { "a PowerShell start-up script" } else { "a script or a document with macros" };
         let docs = [Shared { label: "Documents", access: Access::Write, known: Some("documents"), path: None }];
         let r = review(&docs, &[], NetMode::Ask, false, true);
         assert_eq!(r.warnings.len(), 1);
-        assert!(r.warnings[0].contains("outside the sandbox") && r.warnings[0].contains("PowerShell"), "{:?}", r.warnings);
+        assert!(r.warnings[0].contains("outside the sandbox") && r.warnings[0].contains(example), "{:?}", r.warnings);
         assert!(r.summary.starts_with("The agent can change files in “Documents”"), "{}", r.summary);
         assert!(!r.never.iter().any(|n| n.what.contains("Documents")));
         assert!(!r.never.iter().any(|n| n.why.contains("how your PC or your apps work")));
@@ -2080,7 +2114,7 @@ mod tests {
 
         // Applying refuses such a grant, and says why in plain words.
         let why = risky_refusal(&docs[0]).expect("write to Documents is refused");
-        assert!(why.contains("Read only") && why.contains("PowerShell") && why.contains("folder inside Documents"), "{why}");
+        assert!(why.contains("Read only") && why.contains(example) && why.contains("folder inside Documents"), "{why}");
         assert!(risky_refusal(&desk[0]).unwrap().contains("shortcut"));
         assert!(risky_refusal(&read[0]).is_none());
         // the sentence about other websites follows the network mode
@@ -2159,8 +2193,8 @@ mod tests {
         assert!(bad(json!({ "allow": ["*"] })).contains("every website"));
         assert!(bad(json!({ "folders": [{ "path": data.display().to_string(), "access": "read" }] })).contains("AgentWarden"));
         // The top of the disk: `C:\` on Windows, `/` on Linux and macOS.
-        let top = if cfg!(windows) { "C:\\" } else { "/" };
-        assert!(bad(json!({ "folders": [{ "path": top, "access": "read" }] })).contains("drive"));
+        let (top, whole) = if cfg!(windows) { ("C:\\", "whole drive") } else { ("/", "whole disk") };
+        assert!(bad(json!({ "folders": [{ "path": top, "access": "read" }] })).contains(whole));
         assert!(bad(json!({ "folders": [{ "known": "secrets", "access": "read" }] })).contains("Unknown folder"));
         assert!(bad(json!({ "budget_usd": -1.0 })).contains("spending"));
         assert!(bad(json!({ "agent": { "kind": "a b" } })).contains("agent"));

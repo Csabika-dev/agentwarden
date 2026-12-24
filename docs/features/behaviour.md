@@ -28,7 +28,8 @@ There is nothing to switch on. It starts by itself when a protected AI tool work
   a reason, you still get one question that lists them.
 - **A yes holds for the rest of that session, for the same kinds of thing in the same folders.**
   Allowing Claude Code to open one document does not allow it to open files in another folder of
-  your Documents, and it does not allow deleting anything. Those are new questions.
+  your Documents, and it does not allow deleting anything. Those are new questions. (Where your
+  profile asks about the step every time, a yes counts once, and is not a yes on a day below.)
 - **If you allow the same kind of thing on two different days**, AgentWarden treats it as normal
   for that tool in that project and stops asking about it, in every folder of that kind. The
   second question tells you so before you answer ("You allowed this on another day before. If you
@@ -205,7 +206,7 @@ words, never a path, a command or a file name.
 | `DELETE /api/anomaly/profiles/{id}/normal/{key}` | asks about it again; answers like GET |
 | `POST /api/anomaly/profiles/{id}/reset` | forgets the project; answers like GET |
 
-The security analyst's token and the hook program's token are refused on the three routes that
+The alert watcher's token and the hook program's token are refused on the three routes that
 change something (tested).
 
 ## When something is wrong
@@ -214,9 +215,9 @@ change something (tested).
   `<data>\anomaly\`, a `health.file_damaged` event is recorded, and learning starts again. The
   card says so for 30 days. Until AgentWarden has watched a project long enough again it does not
   ask about unusual behaviour there. The fixed rules are not affected.
-  If the file cannot even be moved aside (another program holds it open), AgentWarden does not
-  overwrite it: it keeps what it learns in memory, says so on the card, and moves the file aside
-  as soon as it can.
+  A file that another program holds open is tried again for a moment and then left where it is.
+  AgentWarden does not overwrite it: it keeps what it learns in memory, says so on the card, and
+  moves the file aside as soon as it can.
   To put an older file back by hand: stop AgentWarden, copy the `.bad-` file (or a backup) over
   `profiles.json`, start AgentWarden. A file that is damaged is set aside again.
 - **The learner is behind or was away.** The card says how far behind it is, and
@@ -273,7 +274,7 @@ change something (tested).
   key. Where a tool asks you itself and AgentWarden never learns the answer, that session teaches
   nothing and the answer does not count.
 - **Not built in this round:** the alert for sandboxed agents (inside a sandbox the wall settles
-  which folders can be reached; the security analyst's rules stay the only source of sandbox
+  which folders can be reached; the alert watcher's rules stay the only source of sandbox
   alerts), rules about bursts of new programs, learning per website, a list of recent unusual
   actions on the card, an on/off switch.
 - Guard core now calls the adviser and writes the records the learner reads (a yes carries

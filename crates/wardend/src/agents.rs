@@ -354,13 +354,21 @@ const NODE_PACKAGES: &[&str] = &["npm", "corepack"];
 /// of node.exe, npm, npx and corepack (see [`NODE_FILES`]) in its data folder
 /// (made once per Node.js version) and lets each sandbox that needs it read that
 /// copy, wherever Node.js is installed. Returns the copy's folder.
+///
+/// Linux and macOS: one in a folder of the system is in every sandbox and runs from there. A copy
+/// would lose npm, and that of Homebrew's Node.js would not even start: it is a small program
+/// that loads the rest from a library beside it.
 fn node_runtime(app: &AppRef) -> Result<Option<PathBuf>> {
     let Some(node) = app.node.clone().filter(|n| n.is_file()) else { return Ok(None) };
     // Resolve links (for example a version manager's "current" junction) here, in
     // the daemon: the copy is made from the real files.
-    let node = strip_unc(std::fs::canonicalize(&node).context("examining node.exe")?);
+    let node = real_node(&node).context(if cfg!(windows) { "examining node.exe" } else { "examining node" })?;
     let src = node.parent().map(Path::to_path_buf).unwrap_or_default();
-    let dest = node_copy_dir(app, &node).context("reading node.exe")?;
+    #[cfg(not(windows))]
+    if in_every_sandbox(&node) {
+        return Ok(Some(src));
+    }
+    let dest = node_copy_dir(app, &node).context(if cfg!(windows) { "reading node.exe" } else { "reading node" })?;
     let root = app.data.join("runtime");
     if dest.join(".complete").is_file() {
         return Ok(Some(dest));
@@ -378,6 +386,90 @@ fn node_runtime(app: &AppRef) -> Result<Option<PathBuf>> {
         return Err(anyhow::Error::new(e).context(format!("copying Node.js from {} for use in sandboxes", src.display())));
     }
     Ok(Some(dest))
+}
+
+/// The file of Node.js behind links.
+#[cfg(windows)]
+fn real_node(node: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(node).map(strip_unc)
+}
+
+/// The file of Node.js behind links and behind the small starters that some version managers
+/// (volta, asdf, mise) put in PATH as `node`: a starter looks for the rest in your home folder,
+/// so a copy of it would be of no use. Node.js itself is asked where it is, once per starter.
+#[cfg(not(windows))]
+fn real_node(node: &Path) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::process::{Command, Stdio};
+    static ASKED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+    let file = std::fs::canonicalize(node)?;
+    let named_node = file.file_name().is_some_and(|n| n == NODE_EXE);
+    if named_node && is_program(&file) {
+        return Ok(file);
+    }
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, real)) = asked.iter().find(|(starter, real)| *starter == file && real.is_file()) {
+        return Ok(real.clone());
+    }
+    // One program for many names (volta, mise) goes by the name it is called with.
+    let mut child = Command::new(if named_node { file.as_path() } else { Path::new(NODE_EXE) })
+        .args(["-p", "process.execPath"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::new(ErrorKind::TimedOut, "it did not say where Node.js is"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut said = String::new();
+    child.stdout.take().map(|mut o| o.read_to_string(&mut said)).transpose()?;
+    let real = std::fs::canonicalize(said.trim())?;
+    asked.push((file, real.clone()));
+    Ok(real)
+}
+
+/// Whether every sandbox sees this file: it is in a folder of the system. Your home folder, where
+/// nvm, fnm and other version managers put Node.js, is not in a sandbox.
+#[cfg(not(windows))]
+fn in_every_sandbox(p: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let system = warden_platform::macos::profile::SYSTEM_READ;
+    #[cfg(not(target_os = "macos"))]
+    let system = warden_platform::linux::pure::plan::SYSTEM;
+    system.iter().any(|d| p.starts_with(d))
+}
+
+/// Linux and macOS: Node.js as the built-in agent, another program and the security test can run it
+/// in a sandbox. One that a sandbox does not see runs from AgentWarden's own copy (see
+/// [`node_runtime`]). That one also comes first in PATH.
+#[cfg(not(windows))]
+pub fn node_for_sandbox(app: &AppRef, identity: &Identity, node: &Path, env: &mut Vec<(String, String)>) -> Result<PathBuf> {
+    let real = real_node(node).with_context(|| format!("examining {}", node.display()))?;
+    let (dir, node) = if in_every_sandbox(&real) {
+        (real.parent().map(Path::to_path_buf).unwrap_or_default(), real)
+    } else {
+        let copy = node_runtime(app)?.context("Node.js was not found")?;
+        app.iso.grant(identity, &copy, Access::Read).context("letting the sandbox run its Node.js")?;
+        let node = copy.join(NODE_EXE);
+        (copy, node)
+    };
+    let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap_or_default();
+    if path.split(PATH_SEP).next() != dir.to_str() {
+        set_env(env, "PATH", format!("{}{PATH_SEP}{path}", dir.display()));
+    }
+    Ok(node)
+}
+
+/// `command` with `node` (the one sandboxes run) in place of the Node.js that AgentWarden found.
+pub fn with_node(app: &AppRef, command: &str, node: &Path) -> String {
+    let prog = PathBuf::from(program_of(command));
+    #[cfg(windows)]
+    let is_node = app.node.as_ref().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&prog.to_string_lossy()));
+    #[cfg(not(windows))]
+    let is_node = prog.is_absolute() && app.node.as_ref().is_some_and(|n| *n == prog || std::fs::canonicalize(&prog).is_ok_and(|p| p == *n));
+    if is_node { format!("{}{}", quote_arg(&node.display().to_string()), after_program(command)) } else { command.to_string() }
 }
 
 /// Copies the parts of a Node.js folder listed in [`NODE_FILES`] and [`NODE_PACKAGES`].
@@ -418,7 +510,7 @@ fn copy_tree(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
 
 /// A real program (a PE file on Windows, ELF on Linux, Mach-O on macOS): the only kind
 /// of file an agent "command" may make AgentWarden grant read access to.
-fn is_program(p: &Path) -> bool {
+pub(crate) fn is_program(p: &Path) -> bool {
     let mut b = [0u8; 4];
     if std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_err() {
         return false;
@@ -441,14 +533,36 @@ pub fn bridge_path() -> Result<PathBuf> {
     Ok(strip_unc(std::fs::canonicalize(&p).unwrap_or(p)))
 }
 
+/// The quotation marks around a program with a space in its path: a shell also knows `'`.
+const QUOTES: &[char] = if cfg!(windows) { &['"'] } else { &['"', '\''] };
+
 /// First token of a command line (MSVC quoting rules, enough for a program path).
 fn program_of(cmdline: &str) -> String {
     let c = cmdline.trim_start();
-    if let Some(rest) = c.strip_prefix('"') {
-        rest.split('"').next().unwrap_or("").to_string()
-    } else {
-        c.split_whitespace().next().unwrap_or("").to_string()
+    match c.chars().next().filter(|q| QUOTES.contains(q)) {
+        Some(q) => c[1..].split(q).next().unwrap_or("").to_string(),
+        None => c.split_whitespace().next().unwrap_or("").to_string(),
     }
+}
+
+/// The command of a sandbox cannot be changed later, so a program named by its full path has to be
+/// there when the sandbox is made. A plain name (`python`) is looked for when it starts.
+fn program_is_there(command: &str) -> Result<()> {
+    let (command, quoted) = (command.trim(), command.trim_start().starts_with('"'));
+    let program = program_of(command);
+    // On Linux and macOS the agent sees other folders than this program does.
+    if !cfg!(windows) || !matches!(program.as_bytes(), [_, b':', b'\\' | b'/', ..]) {
+        return Ok(());
+    }
+    // As Windows looks for it: also with .exe added, and without quotation marks also with
+    // more of the line, up to each space.
+    let is_file = |p: &str| Path::new(p).is_file() || Path::new(&format!("{p}.exe")).is_file();
+    let spaces = command.match_indices(char::is_whitespace).map(|(at, _)| &command[..at]);
+    if is_file(&program) || (!quoted && spaces.chain([command]).any(is_file)) {
+        return Ok(());
+    }
+    let marks = if !quoted && command.len() > program.len() { " A path with a space in it needs quotation marks." } else { "" };
+    bail!("there is no program at {program}, and the command of a sandbox cannot be changed later. Check the path.{marks}")
 }
 
 /// For an npm command shim (`%APPDATA%\npm\<name>.cmd`), the package folder it
@@ -485,11 +599,11 @@ pub fn validate_agent(app: &AppRef, agent: &mut AgentSpec) -> Result<()> {
     match agent.kind.as_str() {
         "reference" => {}
         "command" if agent.command.trim().is_empty() => bail!("a command is required for a custom-command agent"),
-        "command" => {}
+        "command" => program_is_there(&agent.command)?,
         "claude-code" => {
             let raw = agent.command.trim().trim_matches('"');
             if raw.is_empty() {
-                bail!("choose the Claude Code program (claude.exe)");
+                bail!("choose the Claude Code program ({})", if cfg!(windows) { "claude.exe" } else { "claude" });
             }
             let p = strip_unc(std::fs::canonicalize(raw).with_context(|| format!("Claude Code was not found at {raw}"))?);
             let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -513,6 +627,7 @@ pub fn validate_agent(app: &AppRef, agent: &mut AgentSpec) -> Result<()> {
                     bail!("the command line starts with a quote (\") that is never closed; put a quote after the program's path too");
                 }
             }
+            program_is_there(&agent.command)?;
         }
         _ => bail!("agent kind must be 'reference', 'command', 'claude-code' or 'cli'"),
     }
@@ -539,6 +654,8 @@ fn runtime_files(app: &AppRef, agent: &AgentSpec, node: Option<PathBuf>) -> Resu
     }
     out.push((bridge_path()?, true));
     // Node.js for the agent's own commands (npm, npx, node) and for Node-based agents.
+    #[cfg(not(windows))]
+    let node = node.filter(|n| !in_every_sandbox(n)); // nothing to allow, nothing to take back
     if let Some(n) = node {
         out.push((n, false));
     }
@@ -575,6 +692,11 @@ fn runtime_files(app: &AppRef, agent: &AgentSpec, node: Option<PathBuf>) -> Resu
 pub fn grant_runtime(app: &AppRef, identity: &Identity, agent: &AgentSpec) -> Result<()> {
     if !BRIDGED_KINDS.contains(&agent.kind.as_str()) {
         return Ok(());
+    }
+    let program = agent.command.trim().trim_matches('"');
+    if !cfg!(windows) && agent.kind == "claude-code" && !Path::new(program).is_file() {
+        // There each version is a file of its own, and Claude Code removes old ones after an update.
+        bail!("Claude Code is no longer at {program}: it removes old versions when it updates itself, or it was uninstalled. Make a new sandbox, which uses the version that is installed now");
     }
     let node = match node_runtime(app) {
         Ok(n) => n,
@@ -645,9 +767,13 @@ pub fn sandbox_program(app: &AppRef, cmd: &Path) -> PathBuf {
     }
 }
 
-/// The Node.js copy sandboxes use, without making one (for clean-up and PATH).
+/// The Node.js folder sandboxes use, without making a copy (for clean-up and PATH).
 fn existing_node_runtime(app: &AppRef) -> Option<PathBuf> {
-    let node = strip_unc(std::fs::canonicalize(app.node.as_ref()?).ok()?);
+    let node = real_node(app.node.as_ref()?).ok()?;
+    #[cfg(not(windows))]
+    if in_every_sandbox(&node) {
+        return node.parent().map(Path::to_path_buf);
+    }
     node_copy_dir(app, &node).filter(|d| d.join(".complete").is_file())
 }
 
@@ -784,7 +910,8 @@ fn neutralise_user_settings(app: &AppRef, sb: &Sandbox, config_dir: &Path) {
 
 // ============================================================ project drive
 
-/// Drive letters this daemon mapped to project folders: sandbox id -> ("X:", project).
+/// Drive letters this daemon mapped: sandbox id -> ("X:", folder). The folder is the sandbox's
+/// project, or its own workspace when it has none.
 static DRIVES: std::sync::Mutex<BTreeMap<String, (String, PathBuf)>> = std::sync::Mutex::new(BTreeMap::new());
 /// The letter each sandbox had last (kept after the drive is removed, dropped when
 /// the sandbox is destroyed). A sandbox gets its own letter again, and a letter
@@ -821,6 +948,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// as C:\ and C:\Users, cannot even be examined; Claude Code's file tools refuse
 /// paths whose parent folders they cannot examine, and Windows PowerShell cannot
 /// start programs from such a folder. At a drive root nothing is above the project.
+/// The same is true of the sandbox's own workspace, which is shown when there is no project.
 ///
 /// The letter does not change what the sandbox may open: Windows still checks the
 /// project folder's own permissions. But a drive letter is only a name that can
@@ -830,7 +958,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn map_project_drive(sb_id: &str, project: &Path) -> Result<String> {
     unmap_project_drive(sb_id);
-    let want = strip_unc(std::fs::canonicalize(project).context("examining the project folder")?);
+    let want = strip_unc(std::fs::canonicalize(project).context("examining the folder Claude Code works in")?);
     let order = letter_order(sb_id, &LAST_LETTER.lock().unwrap());
     for letter in order {
         if std::fs::symlink_metadata(format!("{letter}\\")).is_ok() || DRIVES.lock().unwrap().values().any(|(l, _)| *l == letter) {
@@ -846,7 +974,7 @@ fn map_project_drive(sb_id: &str, project: &Path) -> Result<String> {
         }
         subst(&[&letter, "/D"]);
     }
-    bail!("no free drive letter (P: to Z:) to show the project folder on; disconnect a drive letter you do not use and start again")
+    bail!("no free drive letter (P: to Z:) to show Claude Code's folder on; disconnect a drive letter you do not use and start again")
 }
 
 /// Removes the drive letter mapped for this sandbox, if it still leads to the project.
@@ -892,8 +1020,8 @@ pub fn unmap_all_drives() {
     }
 }
 
-/// The drive letter showing this sandbox's project right now, with the project
-/// folder (the analyzer treats paths on it as paths in the project).
+/// The drive letter showing this sandbox's project, or without one its workspace, right now,
+/// with that folder (the analyzer treats paths on it as paths in the folder).
 pub fn project_drive(sb_id: &str) -> Option<(String, PathBuf)> {
     DRIVES.lock().unwrap().get(sb_id).cloned()
 }
@@ -936,8 +1064,13 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         path = format!("{}{PATH_SEP}{path}", n.display());
         // Node resolves every folder above a script (realpath) unless told to keep paths
         // as written; the AppContainer cannot examine C:\, so npm and npx would fail.
-        let old = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("NODE_OPTIONS")).map(|(_, v)| v.clone()).unwrap_or_default();
-        set_env(env, "NODE_OPTIONS", format!("--preserve-symlinks --preserve-symlinks-main {old}").trim_end().to_string());
+        // Not on Linux and macOS: npm and agents installed with it are links there, and would
+        // look for their files beside the link.
+        #[cfg(windows)]
+        {
+            let old = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("NODE_OPTIONS")).map(|(_, v)| v.clone()).unwrap_or_default();
+            set_env(env, "NODE_OPTIONS", format!("--preserve-symlinks --preserve-symlinks-main {old}").trim_end().to_string());
+        }
     }
     if let Some(g) = git_cmd_dir() {
         path.push(PATH_SEP);
@@ -955,7 +1088,7 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             let config = m.workspace.join("home").join(".claude");
             std::fs::create_dir_all(&config).context("creating Claude Code's settings folder in the workspace")?;
             neutralise_user_settings(app, sb, &config);
-            let model = if m.agent.model.trim().is_empty() { "claude-opus-5-5".to_string() } else { m.agent.model.trim().to_string() };
+            let model = if m.agent.model.trim().is_empty() { warden_core::pricing::DEFAULT_MODEL.to_string() } else { m.agent.model.trim().to_string() };
             if !model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) || model.len() > 128 {
                 bail!("invalid model name");
             }
@@ -978,6 +1111,10 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
             // (0xC0000005, reported as "Exit code 5" although the command worked).
             #[cfg(windows)]
             set_env(env, "CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER", "1");
+            // On a Mac it wants a folder in /tmp, whatever TMPDIR says, and stops when it may not
+            // make one. (A Linux sandbox has a /tmp of its own.)
+            #[cfg(target_os = "macos")]
+            set_env(env, "CLAUDE_CODE_TMPDIR", m.workspace.join("tmp").display().to_string());
             // Linux: Claude Code's Bash tool works inside the sandbox (/bin/bash is in its
             // read-only system folders), so it stays on.
             let no_bash = if cfg!(windows) { " --disallowedTools Bash" } else { "" };
@@ -999,26 +1136,27 @@ pub fn prepare_launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta, cmdline:
         _ => {
             let mut command = m.agent.command.trim().to_string();
             // An agent started with the installed node.exe runs the sandbox-readable copy instead.
-            let prog = program_of(&command);
-            let is_node = app.node.as_ref().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&prog));
-            if let (true, Some(dir)) = (is_node, &node_dir) {
-                command = format!("{}{}", quote_arg(&dir.join(NODE_EXE).display().to_string()), after_program(&command));
+            if let Some(dir) = &node_dir {
+                command = with_node(app, &command, &dir.join(NODE_EXE));
             }
             *cmdline = format!("{head} --format plain --stdin-file {} -- {command}", quote_arg(&task_file.display().to_string()));
         }
     }
     if cmdline.chars().count() >= CMDLINE_MAX {
-        bail!("the agent's command line is too long for Windows ({} characters); remove some MCP servers or shorten the command", cmdline.chars().count());
+        bail!("the agent's command line is too long{} ({} characters); remove some MCP servers or shorten the command", if cfg!(windows) { " for Windows" } else { "" }, cmdline.chars().count());
     }
     // Last, after every check that can fail, so a failed start leaves no drive behind
     // (sandbox::start removes it if the launch itself fails).
     // Windows only: on Linux the project is mounted at its own path inside the sandbox.
+    // A project folder is optional: without one Claude Code works in the workspace, and there
+    // it could not write a file or run a command either.
     #[cfg(windows)]
-    if let (Some(project), "claude-code") = (&m.agent.project, kind) {
-        let letter = map_project_drive(&sb.id, project)?;
+    if kind == "claude-code" {
+        let (what, folder) = m.agent.project.as_ref().map_or(("workspace", &m.workspace), |p| ("project", p));
+        let letter = map_project_drive(&sb.id, folder)?;
         *cwd = PathBuf::from(format!("{letter}\\"));
-        app.record(Draft::new("tool", "tool.project_drive", "daemon").sandbox(&sb.id).resource(project.display().to_string())
-            .details(json!({ "drive": letter, "project": project })));
+        app.record(Draft::new("tool", "tool.project_drive", "daemon").sandbox(&sb.id).resource(folder.display().to_string())
+            .details(json!({ "drive": letter, (what): folder })));
     }
     Ok(())
 }
@@ -1059,8 +1197,8 @@ fn sandbox_port_env(token: &str, proxy: u16, gateway: u16) -> Vec<(String, Strin
 /// nothing does, including a quote around the program that is never closed.
 fn after_program(cmdline: &str) -> &str {
     let c = cmdline.trim_start();
-    match c.strip_prefix('"') {
-        Some(rest) => rest.find('"').map(|i| &rest[i + 1..]).unwrap_or(""),
+    match c.chars().next().filter(|q| QUOTES.contains(q)) {
+        Some(q) => c[1..].find(q).map(|i| &c[i + 2..]).unwrap_or(""),
         None => c.find(char::is_whitespace).map(|i| &c[i..]).unwrap_or(""),
     }
 }
@@ -1113,6 +1251,28 @@ fn safe_copy(v: &Value, max_str: usize, max_total: usize) -> (Value, BTreeMap<&'
         out = Value::String(clip(&out.to_string(), max_total));
     }
     (out, found)
+}
+
+/// Most characters of one text that the record of a tool request keeps.
+const LOGGED_TEXT: usize = 2000;
+
+/// What comes after the part of a long command that the record keeps: all of it, or "…" and its
+/// end. The alert watcher of Linux and macOS judges a command by this record (a quick one is over
+/// before anyone looks for new programs), and what runs a hidden script stands behind the script.
+/// No key in it, nor half of one.
+fn rest_of_command(input: &Value) -> Option<String> {
+    let last = |s: &str, n: usize| s.char_indices().rev().nth(n - 1).map_or(0, |(i, _)| i);
+    let cmd = input.get("command").and_then(Value::as_str)?;
+    let rest = &cmd[warden_core::secretscan::start_without_half_a_key(cmd, LOGGED_TEXT).len()..];
+    if rest.is_empty() {
+        return None;
+    }
+    let near = last(rest, 60_000);
+    let mut v = Value::String(rest[near..].to_string());
+    crate::gateway::redact(&mut v, &mut BTreeMap::new());
+    let text = crate::vault::without_keys(v.as_str()?).into_owned();
+    let end = last(&text, LOGGED_TEXT);
+    Some(if near + end == 0 { text } else { format!("…{}", &text[end..]) })
 }
 
 /// The tool's main target, in one short line ("npm install", a file path, a URL).
@@ -1284,17 +1444,21 @@ async fn pre_tool_use(app: &AppRef, sb: &Arc<Sandbox>, payload: &Value, shortene
     let tool_use_id = payload.get("tool_use_id").and_then(Value::as_str).map(|s| clip(s, 100));
     let target = target_of(tool, input);
     let resource = if target.is_empty() { tool.to_string() } else { format!("{tool}: {}", clip(&target, 200)) };
-    let (logged_input, redacted) = safe_copy(input, 2000, 8000);
+    let (logged_input, redacted) = safe_copy(input, LOGGED_TEXT, 8000);
+    let rest = if cfg!(windows) || group(tool) == Group::Mcp { None } else { rest_of_command(input) };
     let (policy, profile) = {
         let m = sb.meta.read().unwrap();
         (m.ext.tools.clone(), m.ext.profile.name.clone())
     };
     let record = |allow: bool, decided_by: &str, why_text: String, sev: Severity| {
+        let mut details = json!({ "tool": tool, "target": target, "input": logged_input, "input_shortened": shortened, "redacted": redacted,
+            "decision": if allow { "allow" } else { "block" }, "decided_by": decided_by, "why": why_text, "tool_use_id": tool_use_id,
+            "reported_by": "Claude Code hook inside the sandbox" });
+        if let Some(rest) = &rest {
+            details["command_rest"] = json!(rest);
+        }
         app.record(Draft::new("tool", "tool.request", "hook").sandbox(&sb.id).agent("claude-code").resource(resource.clone())
-            .result(if allow { "ok" } else { "denied" }).severity(sev)
-            .details(json!({ "tool": tool, "target": target, "input": logged_input, "input_shortened": shortened, "redacted": redacted,
-                "decision": if allow { "allow" } else { "block" }, "decided_by": decided_by, "why": why_text, "tool_use_id": tool_use_id,
-                "reported_by": "Claude Code hook inside the sandbox" })));
+            .result(if allow { "ok" } else { "denied" }).severity(sev).details(details));
     };
     if shortened && group(tool) == Group::Shell {
         // warden-bridge cut long strings to fit the request, possibly the command
@@ -1739,6 +1903,29 @@ mod tests {
         assert!(safe_copy(&deep, 100, 8000).0.to_string().contains('…'));
     }
 
+    /// The command of a sandbox cannot be changed later, so a wrong path is said when it is made.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_is_not_there_is_said_when_the_sandbox_is_made() {
+        let (app, base) = test_app("no-program", None);
+        let dir = base.join("my tools");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.exe"), b"MZ").unwrap();
+        let made = |kind: &str, command: &str| validate_agent(&app, &mut serde_json::from_value(json!({ "kind": kind, "command": command })).unwrap()).map_err(|e| e.to_string());
+        let at = dir.display();
+        for kind in ["command", "cli"] {
+            // Found as Windows finds it: with and without quotation marks or .exe. A plain name is looked for later.
+            for ok in [format!("\"{at}\\agent.exe\" --yes"), format!("\"{at}\\agent\""), format!("{at}\\agent.exe --yes"), format!("{at}\\agent"), "python agent.py".into(), "cmd.exe /c dir C:\\".into()] {
+                assert_eq!(made(kind, &ok), Ok(()), "{ok}");
+            }
+            let wrong = format!("\"{at}\\agnet.exe\" --yes");
+            assert_eq!(made(kind, &wrong), Err(format!("there is no program at {at}\\agnet.exe, and the command of a sandbox cannot be changed later. Check the path.")));
+            assert!(made(kind, &format!("{at}\\agnet.exe --yes")).unwrap_err().ends_with("A path with a space in it needs quotation marks."));
+            assert!(made(kind, &format!("\"{at}\"")).is_err(), "a folder is no program");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn program_of_reads_the_first_token() {
         assert_eq!(program_of(r#""C:\Program Files\x\codex.exe" exec"#), r"C:\Program Files\x\codex.exe");
@@ -1810,7 +1997,8 @@ mod tests {
         assert!(hidden("echo \u{1b}[8mhidden"));
         assert!(hidden("echo \u{E0041}"));
         // ordinary commands, line breaks, tabs and non-English text are shown as they are
-        for ok in ["npm test", "git status\r\ngit log\n\tls", "echo 'Grüße, 你好'", "echo password: see the docs"] {
+        for ok in ["npm test", "git status\r\ngit log\n\tls", "echo 'Grüße, 你好'", "echo password: see the docs", "DATABASE_URL=postgres://shop:shop123@localhost/shop npm run migrate",
+            "curl \"$API/login\" -d \"user=$U&password=$PW\"", "PGPASSWORD=$(cat pw.txt) psql", "python -c \"connect(password=os.environ['PW'])\"", "npm config set //registry.npmjs.org/:_authToken=$NPM_TOKEN"] {
             assert_eq!(ask_detail("PowerShell", &json!({ "command": ok }), &json!({}), false).as_deref(), Ok(ok));
         }
         // other tools: invisible characters are written out, hidden secrets are pointed out
@@ -1894,6 +2082,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// The alert watcher of Linux and macOS judges a command by this record (`allowed_command` in its
+    /// rules.rs), and what runs a hidden script stands at the end.
+    #[tokio::test]
+    async fn the_record_has_the_end_of_a_long_command_too() {
+        let (app, base) = test_app("long-command", None);
+        let sb = test_sandbox(&app, &base, "claude-code");
+        sb.meta.write().unwrap().ext.tools.tools.insert("Bash".into(), Rule::Allow);
+        let command = |n: usize| format!("echo {} | base64 -d | sh", "QUJD".repeat(n));
+        for n in [5, 700, 5000] {
+            let out = pre_tool_use(&app, &sb, &json!({ "tool_name": "Bash", "tool_input": { "command": command(n) } }), false).await;
+            assert_eq!(decision(&out).0, "allow");
+            let evs = app.audit.query(&warden_core::audit::Filter::default());
+            let e = evs.iter().filter(|e| e.action == "tool.request").max_by_key(|e| e.seq).unwrap();
+            assert_eq!((e.source.as_str(), e.result.as_str(), &e.details["decision"], &e.details["tool"]), ("hook", "ok", &json!("allow"), &json!("Bash")));
+            let (start, rest) = (e.details["input"]["command"].as_str().unwrap(), e.details["command_rest"].as_str());
+            match rest {
+                // (Windows reports every program itself.)
+                None => assert!(n == 5 || cfg!(windows), "{n}"),
+                Some(rest) if n == 700 => assert_eq!(format!("{}{rest}", start.strip_suffix('…').unwrap()), command(n)),
+                Some(rest) => assert!(rest.starts_with('…') && rest.ends_with(" | base64 -d | sh"), "{rest}"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_rest_of_a_long_command_holds_no_key() {
+        let rest = |c: &str| rest_of_command(&json!({ "command": c }));
+        assert_eq!(rest("npm test"), None);
+        assert_eq!(rest(&"é".repeat(LOGGED_TEXT)), None);
+        assert_eq!(rest(&"é".repeat(LOGGED_TEXT + 1)).as_deref(), Some("é"));
+        assert_eq!(rest(&"é".repeat(3 * LOGGED_TEXT)).unwrap().chars().count(), LOGGED_TEXT + 1);
+        assert_eq!(rest_of_command(&json!({ "file_path": "x".repeat(5000) })), None);
+        // A key at every place around the two cuts.
+        let key = format!("gh{}_{}", "p", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5");
+        for (before, after) in (1950..2010).map(|n| (n, 9000)).chain((1950..2010).map(|n| (9000, n))) {
+            let c = format!("{}{key}{}", "x ".repeat(before / 2), " y".repeat(after / 2));
+            let (logged, _) = safe_copy(&json!({ "command": c }), LOGGED_TEXT, 8000);
+            for kept in [logged["command"].as_str().unwrap().to_string(), rest(&c).unwrap()] {
+                assert!(!key.as_bytes()[4..].windows(6).any(|w| kept.contains(std::str::from_utf8(w).unwrap())), "{before} {after}: {kept}");
+            }
+        }
+    }
+
     #[test]
     fn secrets_anywhere_in_a_result_are_counted() {
         let (app, base) = test_app("secret", None);
@@ -1908,9 +2140,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// [vault] The start of a result that is kept never ends inside a key, and the kinds only
-    /// the detector in secretscan.rs knows are not kept either. What counts as "redacted" (and
-    /// so what blocks a command) stays the gateway's own list.
+    /// [vault] The start of a result that is kept never ends inside a key, and what the detector
+    /// in secretscan.rs only guesses is not kept either. What counts as "redacted" (and so what
+    /// blocks a command) is only what is sure to be a key.
     #[test]
     fn the_kept_start_of_a_result_holds_no_key() {
         let (app, base) = test_app("excerpt", None);
@@ -1998,7 +2230,8 @@ mod tests {
         let (_, base0) = test_app("node0u", None);
         let bin = base0.join("bin");
         std::fs::create_dir_all(bin.join("node_modules").join("npm").join("bin")).unwrap();
-        std::fs::write(bin.join("node"), b"\x7fELF node").unwrap();
+        // The beginning of a program of this system. (Anything else is a starter, which is asked.)
+        std::fs::write(bin.join("node"), if cfg!(target_os = "macos") { &[0xCF, 0xFA, 0xED, 0xFE][..] } else { &b"\x7fELF node"[..] }).unwrap();
         std::fs::write(bin.join("rclone.conf"), b"secret").unwrap();
         std::fs::write(bin.join("node_modules").join("npm").join("bin").join("npm-cli.js"), b"//").unwrap();
         let (app, base) = test_app("nodeu", Some(bin.join("node")));
@@ -2009,6 +2242,44 @@ mod tests {
         assert_eq!(existing_node_runtime(&app), Some(copy.clone()));
         assert_eq!(sandbox_program(&app, &bin.join("rclone")), bin.join("rclone"));
         let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base0);
+    }
+
+    /// nvm, fnm and other version managers keep Node.js in your home folder, which no sandbox sees.
+    #[cfg(not(windows))]
+    #[test]
+    fn node_in_the_home_folder_runs_from_a_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_, base0) = test_app("node1u", None);
+        let base0 = std::fs::canonicalize(base0).unwrap();
+        let real = base0.join(".volta").join("tools").join("node").join("bin").join("node");
+        let starter = base0.join(".volta").join("bin").join("node");
+        for f in [&real, &starter] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&real, b"\x7fELF node").unwrap();
+        if cfg!(target_os = "macos") {
+            std::fs::write(&real, [0xCF, 0xFA, 0xED, 0xFE]).unwrap();
+        }
+        std::fs::write(&starter, format!("#!/bin/sh\necho '{}'\n", real.display())).unwrap();
+        std::fs::set_permissions(&starter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(real_node(&real).unwrap(), real);
+        assert_eq!(real_node(&starter).unwrap(), real, "the starter was asked");
+
+        for node in [&real, &starter] {
+            let (app, base) = test_app("node2u", Some(node.clone()));
+            let copy = node_runtime(&app).unwrap().unwrap();
+            assert_eq!(std::fs::read(copy.join("node")).unwrap(), std::fs::read(&real).unwrap());
+            assert_eq!(existing_node_runtime(&app), Some(copy.clone()));
+            let ran = copy.join("node");
+            let q = quote_arg(&ran.display().to_string());
+            assert_eq!(with_node(&app, &format!("{} agent.js --x", node.display()), &ran), format!("{q} agent.js --x"));
+            assert_eq!(with_node(&app, &format!("'{}' agent.js", node.display()), &ran), format!("{q} agent.js"));
+            assert_eq!(with_node(&app, "node agent.js", &ran), "node agent.js", "found through PATH");
+            assert_eq!(with_node(&app, "/usr/bin/python3 agent.py", &ran), "/usr/bin/python3 agent.py");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        assert!(!in_every_sandbox(&real) && in_every_sandbox(Path::new("/usr/bin/node")));
         let _ = std::fs::remove_dir_all(&base0);
     }
 

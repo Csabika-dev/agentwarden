@@ -34,7 +34,7 @@ Nobody had attacked anything, and the agent was not tricked. One wrong quote was
 - **The test ran on my real PC.** It should have run on a virtual machine that cannot see my files, and the agent did not ask me first.
 - **AgentWarden was not switched on.** I was building it, and I had been too lazy to set it up for myself.
 - **Guard mode alone would not have saved my files.** It checks the steps that the AI tool reports. Here the tool only reported that it starts
-  a script, and Guard mode [does not look at what a script does](../README.md#two-levels-of-protection).
+  a script, and Guard mode [does not look at what a script does](LIMITATIONS.md#guard-mode).
 - **The sandbox is made for this.** An agent in it can only change the folders I share with it, whatever a script inside tries. I would not have
   shared my video folder.
 
@@ -46,9 +46,7 @@ there is a record of the answer: AgentWarden wanted to ask me. But the question 
 
 A question that names the wrong thing is dangerous. I might have said yes.
 
-## What I changed because of it
-
-The changes to AgentWarden come with version 0.3.0. Version 0.2.1 does not have them yet.
+## What changed the same day
 
 - AgentWarden reads such a line the way PowerShell does, and names the whole drive.
 - When AgentWarden sees a command that deletes a whole drive, your whole home folder or every user's files, it always blocks it, in every level.

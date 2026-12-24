@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use warden_core::event::{Draft, ProcInfo, Severity};
@@ -18,6 +18,8 @@ use warden_core::platform::{PauseFailed, RunningAgent, Sink, Stats};
 
 /// How often the monitor looks at the sandbox's process list.
 pub const POLL: Duration = Duration::from_millis(100);
+/// How long the end of the main program waits for its exit code.
+const EXIT_CODE_WAIT: Duration = Duration::from_secs(1);
 const FREEZE_DEADLINE: Duration = Duration::from_secs(3);
 
 enum Hold {
@@ -30,6 +32,8 @@ enum Hold {
 
 struct ProcRec {
     image: Option<String>,
+    /// See `Stat::args`.
+    args: (u64, u64),
 }
 
 pub struct LinuxAgent {
@@ -306,28 +310,40 @@ pub(crate) fn read_output(master: OwnedFd, pid: u32, sb: String, sink: Sink) {
 pub(crate) fn monitor(agent: Weak<LinuxAgent>, sb: String, sink: Sink, isolation: &'static str) {
     let mut pids_max_seen = 0u64;
     let mut oom_seen = 0u64;
+    let mut main_gone: Option<Instant> = None;
     loop {
         let Some(a) = agent.upgrade() else { return };
         let exited = a.child.lock().unwrap().as_mut().map(|c| c.try_wait().ok().flatten()).unwrap_or(None);
         let now: HashSet<u32> = if exited.is_some() { HashSet::new() } else { a.members().into_iter().collect() };
         let mut procs = a.procs.lock().unwrap();
         for pid in &now {
-            if procs.contains_key(pid) {
-                continue;
-            }
+            // Read before its program and command line, so that a change in between is seen the next time.
+            let st = procfs::stat(*pid);
+            let args = st.as_ref().map_or((0, 0), |s| s.args);
+            // A process begins as a copy of the one that made it, and it may start another program
+            // in its place at any time (`exec` in a shell). That program counts like a new one.
+            let exec = match procs.get(pid) {
+                Some(known) if args == (0, 0) || args == known.args => continue,
+                known => known.is_some(),
+            };
             let image = procfs::exe(*pid);
             let cmdline = procfs::cmdline(*pid);
-            let st = procfs::stat(*pid);
             let observed = if st.is_some() { if image.is_some() { "full" } else { "partial" } } else { "exited before inspection" };
             let name = image.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).or(st.as_ref().map(|s| s.comm.clone())).unwrap_or_else(|| format!("pid {pid}"));
             sink(Draft::new("process", "process.start", "os-monitor").sandbox(&sb).resource(image.clone().unwrap_or_default())
                 .process(ProcInfo { pid: *pid, ppid: st.as_ref().map(|s| s.ppid), image: image.clone(), cmdline })
                 .permission(isolation)
-                .details(json!({ "name": name, "observed": observed })));
-            procs.insert(*pid, ProcRec { image });
-            *a.total.lock().unwrap() += 1;
+                .details(json!({ "name": name, "observed": observed, "exec": exec })));
+            procs.insert(*pid, ProcRec { image, args });
+            if !exec {
+                *a.total.lock().unwrap() += 1;
+            }
         }
-        let gone: Vec<u32> = procs.keys().filter(|p| !now.contains(p)).copied().collect();
+        // The main program's exit code comes from its parent, which ends a moment after it, or
+        // later when the program left others running. Until then it is not reported as ended.
+        let no_code_yet = exited.is_none() && procs.contains_key(&a.main) && !now.contains(&a.main)
+            && main_gone.get_or_insert_with(Instant::now).elapsed() < EXIT_CODE_WAIT;
+        let gone: Vec<u32> = procs.keys().filter(|p| !now.contains(p) && !(no_code_yet && **p == a.main)).copied().collect();
         for pid in gone {
             let rec = procs.remove(&pid);
             let image = rec.and_then(|r| r.image);

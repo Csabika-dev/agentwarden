@@ -1,0 +1,10 @@
+{
+  "name": "agentwarden-test-ai-tools",
+  "description": "The AI tools that the end-to-end tests on Windows start for real, next to Claude Code (.github/workflows/e2e-windows.yml). Their AI is a stand-in. Not part of AgentWarden.",
+  "private": true,
+  "dependencies": {
+    "@github/copilot": "1.0.129",
+    "@google/gemini-cli": "0.74.1",
+    "@openai/codex": "0.180.0"
+  }
+}

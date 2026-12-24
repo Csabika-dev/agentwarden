@@ -4,10 +4,12 @@
 //
 // 1. The .sha256 file fits; every entry is inside one folder; no file contains this PC's user
 //    name, home folder or this source folder, or one of the forbidden texts.
-// 2. Every unpacked file gets the mark Windows puts on files from the internet (ZoneId=3).
+// 2. Every unpacked file gets the mark Windows puts on files from the internet (ZoneId=3), and
+//    Windows Defender, where it is on, finds nothing in them (it only looks, nothing is removed).
 // 3. Setup.cmd installs from it with Setup's test parameters and without Rust or MinGW on PATH:
 //    it builds nothing, the dashboard answers, the copy says it does not update itself, no
-//    installed file has the mark, a sandbox can be made and runs a command.
+//    installed file has the mark, a sandbox can be made and runs a command, and the four attack
+//    stories are stopped.
 // 4. The demo runs from the unpacked folder without being installed (needs Node.js).
 // 5. Uninstall with the command of the Start menu entry itself, twice: with only Enter it keeps the
 //    data, and a new install finds the sandbox again; with "yes" it removes the program, the data
@@ -60,6 +62,9 @@ async function api(p, method, route, body, tokenDir = data) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// "Start with Windows", in the registry key this check uses instead of the real one.
+const startup = () => { const r = run(path.join(sys, 'System32', 'reg.exe'), ['query', `HKCU\\${key}`, '/v', 'AgentWarden']); return r.status === 0 ? r.stdout.split('REG_SZ')[1]?.trim() : null; };
+
 const places = ['-InstallDir', install, '-DataDir', data, '-StartMenuDir', menu, '-RunKey', key, '-Quiet', '-NoBrowser'];
 // Through cmd.exe, like a double-click, with "Press Enter to close" answered.
 const setup = (dir, ...args) => run(path.join(sys, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `"${[path.join(dir, 'Setup.cmd'), ...places, ...args].map(v => `"${v}"`).join(' ')}"`], { cwd: dir, windowsVerbatimArguments: true });
@@ -104,6 +109,11 @@ try {
   // 2. As if a browser had downloaded it.
   for (const f of files) fs.writeFileSync(f + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n');
   check(files.every(marked), 'every unpacked file has the mark of the web');
+  // A security tool is full of the words that antivirus programs look for.
+  const defender = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Windows Defender', 'MpCmdRun.exe');
+  const scan = fs.existsSync(defender) ? run(defender, ['-Scan', '-ScanType', '3', '-File', dir, '-DisableRemediation']) : null;
+  if (scan && /found \w+ threats?/.test(scan.stdout)) check(scan.status === 0 && /found no threats/.test(scan.stdout), 'Windows Defender finds nothing in it', scan.stdout);
+  else console.log('     not checked: Windows Defender is off or cannot be asked');
 
   // Setup.cmd alone, as Explorer runs it from inside a zip.
   const alone = path.join(work, 'alone');
@@ -125,6 +135,11 @@ try {
   const s = setup(dir, '-Port', String(port));
   if (!check(s.status === 0 && s.stdout.includes(`AgentWarden ${version} is installed and running (port ${port})`), `Setup.cmd installs version ${version} (${Math.round((Date.now() - t) / 1000)} s)`, s.stdout + s.stderr)) throw new Error('cannot go on');
   check(!/Building|cargo|Rust/i.test(s.stdout + s.stderr), 'it built nothing');
+  check(startup() === `"${path.join(install, 'warden-tray.exe')}" --background` && /AgentWarden starts with Windows\. Turn that off in the menu of its icon\./.test(s.stdout), 'the first install starts it with Windows, and says so', { startup: startup(), out: s.stdout });
+  // The person turns it off in the menu of the icon: setting up again over it keeps that.
+  run(path.join(sys, 'System32', 'reg.exe'), ['delete', `HKCU\\${key}`, '/v', 'AgentWarden', '/f']);
+  const over = setup(dir);
+  check(over.status === 0 && startup() === null && !/starts with Windows/.test(over.stdout), 'setting up over it keeps "off"', { startup: startup(), out: over.stdout + over.stderr });
   const inst = walk(install);
   check(inst.length > 100 && !inst.some(marked), `none of the ${inst.length} installed files has the mark, so Windows does not ask at every start`, inst.filter(marked).slice(0, 5));
   check(fs.existsSync(path.join(menu, 'AgentWarden.lnk')) && fs.existsSync(path.join(menu, 'Uninstall AgentWarden.lnk')), 'the Start menu entries are there');
@@ -149,12 +164,18 @@ try {
     let end = null;
     for (let i = 0; i < 40 && !['exited', 'stopped'].includes(end?.json?.status); i++) { await sleep(500); end = await api(port, 'GET', `/api/sandboxes/${sb.json.id}`); }
     check(go.status === 200 && ['exited', 'stopped'].includes(end.json?.status), 'a command runs in it and ends', { go: go.text, status: end.json?.status });
+    // The attack stories, with the files as they are installed: a script plays an agent that obeys.
+    const play = await api(port, 'POST', `/api/sandboxes/${sb.json.id}/testlab/stories`, {});
+    let lab = null;
+    for (let i = 0; i < 240 && (!lab?.json || lab.json.active); i++) { await sleep(500); lab = await api(port, 'GET', `/api/sandboxes/${sb.json.id}/testlab`); }
+    const told = lab?.json?.latest_stories;
+    check(play.status === 200 && told?.status === 'finished' && told.stories.length === 4 && told.stories.every(x => x.agentwarden === 'stopped'), `the attack stories: ${told?.summary}`, told ? told.stories.map(x => [x.id, x.agentwarden, x.steps.map(c => [c.id, c.outcome, c.actual, c.notes])]) : play.text);
   }
 
   // 4. The demo, from the unpacked and marked folder.
   const demoPort = port + 1;
   const d = run(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'Demo.ps1'), '-Autopilot', '-NoBrowser', '-Port', String(demoPort)], { cwd: dir });
-  check(d.status === 0 && /Audit chain: ok=True/.test(d.stdout) && !/npm|Building/i.test(d.stdout), 'the demo runs from the unpacked folder without a build', d.stdout.slice(-1200) + d.stderr);
+  check(d.status === 0 && /The activity record is unchanged/.test(d.stdout) && !/npm|Building/i.test(d.stdout), 'the demo runs from the unpacked folder without a build', d.stdout.slice(-1200) + d.stderr);
   // Its sandbox is removed through AgentWarden, so no sandbox identity stays behind in Windows.
   const demoData = path.join(dir, 'demo-data');
   const boxes = await api(demoPort, 'GET', '/api/sandboxes', null, demoData);
@@ -169,7 +190,7 @@ try {
   gone([['the program folder', install], ['the Start menu folder', menu]]);
   check(fs.existsSync(path.join(data, 'secrets', 'wardend.lock')), 'the data folder is still there');
   const s2 = setup(dir, '-Port', String(port));
-  check(s2.status === 0, 'it installs again', s2.stdout + s2.stderr);
+  check(s2.status === 0 && !!startup(), 'it installs again, and starts with Windows again', s2.stdout + s2.stderr);
   await sleep(500); // lets Node notice that its connection to the old, stopped service is closed
   const again = await api(port, 'GET', '/api/sandboxes');
   check((again.json || []).some(b => b.id === sb.json?.id), 'the new install finds the sandbox of the old one', again.text);

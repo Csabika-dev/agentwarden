@@ -1,7 +1,7 @@
 AgentWarden @VERSION@ for Windows (64-bit)
 A security layer between AI agents and your computer.
 https://github.com/Csabika-dev/agentwarden      (built from commit @COMMIT@)
-Tried on Windows 11 Home only. It is made for Windows 10 too, but was not tried there.
+Tried on Windows 11 only. It is made for Windows 10 too, but was not tried there.
 
 INSTALL
 1. Unpack the whole zip first (right-click > Extract All). Setup does not work from
@@ -12,6 +12,8 @@ INSTALL
 3. AgentWarden opens in your browser, and its icon is next to the clock (maybe behind the
    small arrow ^). Open the Protection page and choose which AI tools to protect. Setup
    itself changes no AI tool.
+4. AgentWarden starts with Windows, so your AI tools are checked after a restart too. Turn
+   that off in the menu of its icon.
 
 WHAT WINDOWS WILL PROBABLY SAY
 These programs are NOT code-signed yet, so Windows does not know who made them. It will
@@ -30,7 +32,7 @@ Setup's own window only. Setup copies the programs without the "came from the in
 mark, so Windows should not ask again each time AgentWarden starts.
 
 NODE.JS (optional)
-Guard mode, the dashboard and Claude Code in a sandbox do not need Node.js from you.
+Protecting your AI tools, the dashboard and Claude Code in a sandbox do not need Node.js.
 The built-in agent, the security test lab and the demo need Node.js 20 or newer:
     winget install OpenJS.NodeJS.LTS
 Everything else they need is in this folder.
@@ -39,7 +41,7 @@ DEMO (needs Node.js; works without installing)
 Open PowerShell in this folder:
     powershell -ExecutionPolicy Bypass -File .\Demo.ps1 -Port 7879
 A scripted agent obeys a hidden instruction in a real sandbox. What the agent tries is
-scripted; the sandbox, the refusals and the log are real.
+scripted; the sandbox, the refusals and the activity record are real.
 Press Enter in the PowerShell window to start the agent. AgentWarden keeps running
 afterwards; the window shows the command that stops it.
 
@@ -48,7 +50,7 @@ Start menu > AgentWarden > Uninstall AgentWarden. It takes AgentWarden out of yo
 tools first, and asks whether to delete its data too.
 
 GOOD TO KNOW
-- Guard mode asks before risky steps of the AI tools you already use. It helps a lot, but
+- Protection (Guard mode) asks before risky actions of the AI tools you use. It helps a lot, but
   it is not a wall: a script that a tool starts is not checked.
 - A sandbox is enforced by Windows. Use one for projects you do not trust.
 - This version does not update itself. For a newer one, download it and run its Setup.cmd:

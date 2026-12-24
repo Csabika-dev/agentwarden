@@ -18,6 +18,9 @@ pub struct Stat {
     pub starttime: u64,
     /// Resident set size in pages.
     pub rss_pages: u64,
+    /// Where its command line begins and ends in its memory: the same as its parent's until it
+    /// starts a program of its own, then another place. (0, 0) when this user may not look.
+    pub args: (u64, u64),
 }
 
 /// /proc/<pid>/stat. The command name is in parentheses and may itself contain spaces and
@@ -29,6 +32,7 @@ pub fn stat(s: &str) -> Option<Stat> {
     let rest: Vec<&str> = s.get(close + 1..)?.split_whitespace().collect();
     // rest[0] is field 3 (state); field n is rest[n - 3].
     let f = |n: usize| rest.get(n - 3).copied();
+    let place = |n: usize| f(n).and_then(|v| v.parse().ok()).unwrap_or(0);
     Some(Stat {
         comm,
         state: f(3)?.chars().next()?,
@@ -37,6 +41,7 @@ pub fn stat(s: &str) -> Option<Stat> {
         stime: f(15)?.parse().ok()?,
         starttime: f(22)?.parse().ok()?,
         rss_pages: f(24)?.parse().ok()?,
+        args: (place(48), place(49)),
     })
 }
 
@@ -85,6 +90,33 @@ pub fn io_stat(s: &str) -> (u64, u64) {
 /// The inode in a namespace link ("pid:[4026531836]").
 pub fn ns_inode(link: &str) -> Option<u64> {
     link.split_once(":[")?.1.strip_suffix(']')?.parse().ok()
+}
+
+/// Where something is mounted below `dir`, by /proc/<pid>/mountinfo: each place once, the outer ones
+/// first. A blank, a tab, a line end and a backslash stand there as `\040`, `\011`, `\012`, `\134`.
+pub fn mounts_below(mountinfo: &[u8], dir: &[u8]) -> Vec<Vec<u8>> {
+    let digit = |b: Option<&u8>| b.filter(|b| (b'0'..=b'7').contains(b)).map(|b| u32::from(b - b'0'));
+    let plain = |field: &[u8]| {
+        let (mut out, mut k) = (Vec::with_capacity(field.len()), 0);
+        while k < field.len() {
+            match (field[k], digit(field.get(k + 1)), digit(field.get(k + 2)), digit(field.get(k + 3))) {
+                (b'\\', Some(a), Some(b), Some(c)) => {
+                    out.push((a * 64 + b * 8 + c) as u8);
+                    k += 4;
+                }
+                (c, ..) => {
+                    out.push(c);
+                    k += 1;
+                }
+            }
+        }
+        out
+    };
+    let below = |p: &Vec<u8>| p.strip_prefix(dir).is_some_and(|rest| rest.len() > 1 && (rest[0] == b'/' || dir == b"/"));
+    let mut found: Vec<Vec<u8>> = mountinfo.split(|b| *b == b'\n').filter_map(|l| l.split(|b| *b == b' ').nth(4)).map(plain).filter(below).collect();
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// The socket inode in an fd link ("socket:[12345]").
@@ -165,7 +197,8 @@ mod tests {
         let s = "4242 (we ird) (x)) S 1 4242 4242 0 -1 4194560 100 0 0 0 7 3 0 0 20 0 1 0 98765 1000000 250 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
         let st = stat(s).unwrap();
         assert_eq!(st.comm, "we ird) (x)");
-        assert_eq!((st.state, st.ppid, st.utime, st.stime, st.starttime, st.rss_pages), ('S', 1, 7, 3, 98765, 250));
+        assert_eq!((st.state, st.ppid, st.utime, st.stime, st.starttime, st.rss_pages, st.args), ('S', 1, 7, 3, 98765, 250, (0, 0)));
+        assert_eq!(stat(&format!("{s} 11 12 13 140001 140032 140032 140099 0")).unwrap().args, (140001, 140032));
         assert!(stat("garbage").is_none());
     }
 
@@ -188,6 +221,22 @@ mod tests {
         assert_eq!(ns_inode("pid:[4026531836]"), Some(4026531836));
         assert_eq!(socket_inode("socket:[123]"), Some(123));
         assert_eq!(socket_inode("pipe:[123]"), None);
+    }
+
+    #[test]
+    fn what_is_mounted_below_a_folder() {
+        let info = b"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+            30 22 0:30 / /usr/lib/modules/6.18 ro shared:9 - overlay none rw\n\
+            31 22 8:2 / /usr/src rw - ext4 /dev/sdb rw\n\
+            32 31 8:3 / /usr/src/a\\040b\\134c rw - ext4 /dev/sdc rw\n\
+            33 31 8:3 / /usr/src rw - ext4 /dev/sdc rw\n\
+            34 22 8:4 / /usr2 rw - ext4 /dev/sdd rw\n";
+        let below = |d: &str| mounts_below(info, d.as_bytes()).into_iter().map(|p| String::from_utf8(p).unwrap()).collect::<Vec<_>>();
+        assert_eq!(below("/usr"), ["/usr/lib/modules/6.18", "/usr/src", "/usr/src/a b\\c"]);
+        assert_eq!(below("/usr/src"), ["/usr/src/a b\\c"]);
+        assert_eq!(below("/usr2"), Vec::<String>::new());
+        assert_eq!(below("/").len(), 4);
+        assert_eq!(mounts_below(b"\n1 2\n\xff \xff \xff \xff /usr/\xff\\04\n", b"/usr"), [b"/usr/\xff\\04".to_vec()]);
     }
 
     #[test]

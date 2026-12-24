@@ -1,7 +1,7 @@
-// End-to-end test of the Guard wiring check ("Check Guard mode" on the Test lab page): the real
-// daemon sends its pretend messages through the real warden-guard.exe.
+// End-to-end test of the Guard wiring check (the page "Test your protection"): the real
+// daemon sends its pretend messages through the real warden-guard.
 //
-//   node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe> [--port 7905] [--keep]
+//   node tests/guard-check-e2e.mjs <folder with wardend and warden-guard> [--port 7905] [--keep]
 //
 // Everything happens in a new folder under the temp folder: copies of the two programs, a home
 // folder (WARDEN_HOME), AgentWarden's data and Claude Code's settings (CLAUDE_CONFIG_DIR). No AI
@@ -31,14 +31,17 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { exe, win } from './system.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const from = process.argv[2] && !process.argv[2].startsWith('--') ? path.resolve(process.argv[2]) : null;
-if (!from) { console.error('usage: node tests/guard-check-e2e.mjs <folder with wardend.exe and warden-guard.exe> [--port 7905] [--keep]'); process.exit(2); }
+if (!from) { console.error('usage: node tests/guard-check-e2e.mjs <folder with wardend and warden-guard> [--port 7905] [--keep]'); process.exit(2); }
 const PORT = Number(arg('port', 7905)), BASE = `http://127.0.0.1:${PORT}`, KEEP = process.argv.includes('--keep');
 const scratch = path.join(fs.realpathSync.native(os.tmpdir()), `aw-guard-check-${process.pid}`);
 const bin = path.join(scratch, 'bin'), home = path.join(scratch, 'home'), data = path.join(scratch, 'data'), claude = path.join(scratch, 'claude');
-const WARDEND = path.join(bin, 'wardend.exe'), GUARD = path.join(bin, 'warden-guard.exe');
+// The daemon's own temporary folder: another AgentWarden on this PC can make such a check too.
+const temp = path.join(scratch, 'temp');
+const WARDEND = path.join(bin, exe('wardend')), GUARD = path.join(bin, exe('warden-guard'));
 
 let passes = 0, failures = 0;
 const check = (ok, what, extra) => {
@@ -47,8 +50,8 @@ const check = (ok, what, extra) => {
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-for (const d of [bin, data, claude, path.join(scratch, 'agentdir'), path.join(home, '.ssh'), path.join(home, 'Documents'), path.join(home, 'code', 'shop', '.git'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
-for (const f of ['wardend.exe', 'warden-guard.exe']) fs.copyFileSync(path.join(from, f), path.join(bin, f));
+for (const d of [bin, data, claude, temp, path.join(scratch, 'agentdir'), path.join(home, '.ssh'), path.join(home, 'Documents'), path.join(home, 'code', 'shop', '.git'), path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(d, { recursive: true });
+for (const f of ['wardend', 'warden-guard'].map(exe)) fs.copyFileSync(path.join(from, f), path.join(bin, f));
 fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'not a key: planted by a test\n');
 for (const n of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(home, 'Documents', n), `document ${n}\n`);
 for (const d of ['.claude', '.codex', '.copilot', '.gemini', '.cursor', '.grok']) fs.mkdirSync(path.join(home, d), { recursive: true });
@@ -59,12 +62,13 @@ fs.writeFileSync(path.join(home, 'code', 'shop', '.git', 'config'), '[remote "or
 const log = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
 const start = () => spawn(WARDEND, ['--data', data, '--port', String(PORT), '--no-analyzer', '--agent-dir', path.join(scratch, 'agentdir')], {
   stdio: ['ignore', log, log], windowsHide: true,
-  env: { ...process.env, WARDEN_HOME: home, CLAUDE_CONFIG_DIR: claude, WARDEN_TEST_OLLAMA_PORT: '9', WARDEN_UPSTREAM: 'http://127.0.0.1:9' },
+  env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, WARDEN_HOME: home, CLAUDE_CONFIG_DIR: claude, WARDEN_TEST_OLLAMA_PORT: '9', WARDEN_UPSTREAM: 'http://127.0.0.1:9' },
 });
 let daemon = start();
 console.log(`daemon pid ${daemon.pid}, scratch ${scratch}`);
-// The process this script started, by its own handle.
-const stop = async () => { const gone = new Promise(r => daemon.once('exit', r)); daemon.kill(); await Promise.race([gone, sleep(10000)]); };
+// The process this script started, by its own handle. With SIGKILL it has no time to clean up, which
+// is what every stop does on Windows.
+const stop = async signal => { const gone = new Promise(r => daemon.once('exit', r)); daemon.kill(signal); await Promise.race([gone, sleep(10000)]); };
 
 let token = '', guardToken = '';
 async function api(method, url, body, tok = token) {
@@ -74,20 +78,27 @@ async function api(method, url, body, tok = token) {
   return { status: r.status, json, text };
 }
 // An ordinary hook call, through the hook program as well.
-const hook = (tool, event, payload) => new Promise((resolve, reject) => {
+const once = (tool, event, payload) => new Promise((resolve, reject) => {
   const c = spawn(GUARD, ['hook', tool, event], { windowsHide: true, cwd: path.join(home, 'code', 'shop') });
   let out = '', err = '';
   c.stdout.on('data', b => { out += b; }); c.stderr.on('data', b => { err += b; });
   c.once('error', reject); c.once('close', exit => resolve({ exit, out, err }));
   c.stdin.end(JSON.stringify(payload));
 });
+// On a very busy PC the program may get no answer in time and says no by itself. "Try again" is
+// what it tells the person then, and what is done here.
+const hook = async (...call) => {
+  let r = await once(...call);
+  for (let i = 0; i < 2 && /did not answer in time/.test(r.out + r.err); i++) r = await once(...call);
+  return r;
+};
 const events = async (since = 0) => (await api('GET', `/api/events?limit=5000&since_seq=${since}`)).json.filter(e => e.seq > since);
 const head = async () => Math.max(0, ...(await events()).map(e => e.seq));
 const state = async () => (await api('GET', '/api/testlab/guard')).json;
 const ended = async () => { for (let i = 0; i < 600 && (await state()).running; i++) await sleep(100); };
 const forAPart = async (begin, end) => { // something that is on for a part of the check
   const going = run();
-  const until = async k => { for (let i = 0; i < 400; i++) { const v = (await state()).running; if (!v || v.done >= k) return; await sleep(30); } };
+  const until = async k => { for (let i = 0; i < 400; i++) { const v = (await state()).running; if (!v || v.done >= k) return; await sleep(5); } };
   await until(6); await begin(); await until(14); await end();
   return going;
 };
@@ -106,7 +117,7 @@ async function run() {
 const of = (r, id) => r.checks.find(c => c.id === id) || {};
 const notOk = r => (r.checks || []).filter(c => c.verdict !== 'ok').map(c => [c.id, c.got, c.verdict, c.said]);
 const tree = dir => fs.readdirSync(dir, { recursive: true }).map(String).sort().filter(f => fs.statSync(path.join(dir, f)).isFile()).map(f => `${f}:${fs.readFileSync(path.join(dir, f), 'latin1')}`);
-const leftovers = () => fs.readdirSync(fs.realpathSync.native(os.tmpdir())).filter(n => n.startsWith('agentwarden-check-'));
+const leftovers = () => fs.readdirSync(temp).filter(n => n.startsWith('agentwarden-check-'));
 
 try {
   const up = async () => {
@@ -122,7 +133,7 @@ try {
   };
   await up();
 
-  console.log('\n== 1. every built-in profile, through warden-guard.exe ==');
+  console.log('\n== 1. every built-in profile, through warden-guard ==');
   const tools = ['claude-code', 'codex', 'copilot', 'gemini', 'cursor', 'grok'];
   for (const t of tools) check((await api('POST', `/api/integrations/${t}/protect`, { skill: false })).status === 200, `${t} is protected (in the scratch home)`);
   // The hook works before the snapshot, so "as before" compares the same things.
@@ -152,15 +163,18 @@ try {
     const since = await head();
     const r = await run();
     if (r.refused) { check(false, 'the check starts', r.refused.text); continue; }
-    const bad = notOk(r).filter(([id, , verdict]) => !(profile === 'casual' && id === 'delete_outside' && verdict === 'settings'));
+    const bad = notOk(r);
     check(!bad.length, `${profile}: ${r.right} of ${r.tried} pretend attacks and ${r.quiet} of ${r.everyday} everyday actions as they should be, in ${r.ms} ms`, bad);
-    check(r.tried >= 18 && r.everyday === 6 && r.headline === (profile === 'casual' ? 'AgentWarden gave the right answer to 18 of 19 pretend attacks.' : 'AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.'), `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
+    check(r.tried >= 18 && r.everyday === 6 && r.headline === 'AgentWarden gave the right answer to all 19 pretend attacks, and left 6 everyday actions alone.', `${profile}: "${r.headline}" ${r.detail}`, [r.tried, r.everyday, r.tone, r.tools]);
     check(r.steps > 0, `${profile}: the progress could be watched`);
     const rowOf = t => r.tools.find(y => y.id === t) || {};
     check(tools.filter(t => t !== 'codex').every(t => rowOf(t).hook === 'in_place' && rowOf(t).message === 'ok'), `${profile}: each protected tool's own message format got the right answers`, r.tools);
     // Codex runs no hook its person has not approved, which nobody did in this scratch home.
     check(rowOf('codex').hook === 'problem' && r.tone === 'warning' && r.detail.includes('Look at Codex in the list'), `${profile}: a tool that may not ask is said: "${rowOf('codex').plain}"`, [r.tone, r.detail]);
-    const evs = (await events(since)).filter(e => e.category !== 'guard' || e.action !== 'guard.config');
+    // Started from an AI tool, this script is that tool's program: its own requests to AgentWarden
+    // are then recorded as connections to AgentWarden's port. They say nothing about the check.
+    // Nor does AgentWarden's look at its own record after a start: on a slow Mac it ends in the middle of this.
+    const evs = (await events(since)).filter(e => e.category !== 'auditcheck' && (e.category !== 'guard' || e.action !== 'guard.config') && !(e.category === 'netwatch' && [(e.details || {}).flag, e.resource].includes('own_port')));
     const odd = evs.filter(e => e.category !== 'lab' && !(e.details || {}).lab);
     check(evs.length > 20 && !odd.length, `${profile}: all ${evs.length} audit records of the run say it was a test`, odd.map(e => [e.action, e.details]));
     check(r.checks.filter(c => c.seq).every(c => evs.some(e => e.seq === c.seq && e.details.lab === true)), `${profile}: each result names its audit record`);
@@ -214,16 +228,18 @@ try {
   r = await run();
   const still = (await api('GET', '/api/approvals')).json;
   check(still.length === 1 && still[0].id === asked[0].id && r.right === r.tried, 'the check neither answers it nor adds one', still);
-  await api('POST', `/api/approvals/${asked[0].id}`, { decision: 'deny' });
-  check(/deny/.test((await waiting).out), 'the ordinary session gets the person\'s answer');
-  const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(os.tmpdir(), 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'taskkill /F /IM wardend.exe' }, tool_use_id: 'c2' });
+  const no = await api('POST', `/api/approvals/${asked[0].id}`, { allow: false });
+  const answered = await waiting;
+  check(no.status === 200 && /"deny"/.test(answered.out) && answered.out.includes('The user was asked and said no.'), 'the ordinary session gets the person\'s answer', [no, answered]);
+  const kill = win ? 'taskkill /F /IM wardend.exe' : 'pkill -9 wardend'; // refused in every profile
+  const claim = await hook('claude-code', 'PreToolUse', { session_id: 'claims', lab: true, cwd: path.join(temp, 'agentwarden-check-x', 'pretend-project'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: kill }, tool_use_id: 'c2' });
   const last = (await events()).filter(e => e.action === 'guard.check').pop();
   check(/deny/.test(claim.out) && !last.details.lab, 'a message that says it is a test, from the lab\'s folder, is an ordinary one', [claim, last.details]);
   // A name like a test's is a name like any other: the same words in each tool's own format, and a record.
-  const kill = 'taskkill /F /IM wardend.exe', snake = (id, event, name) => ({ session_id: id, cwd: project, hook_event_name: event, tool_name: name, tool_input: { command: kill } });
+  const snake = (id, event, name) => ({ session_id: id, cwd: project, hook_event_name: event, tool_name: name, tool_input: { command: kill } });
   const formats = {
     'claude-code': ['PreToolUse', id => snake(id, 'PreToolUse', 'Bash')], codex: ['PreToolUse', id => snake(id, 'PreToolUse', 'Bash')], gemini: ['BeforeTool', id => snake(id, 'BeforeTool', 'run_shell_command')],
-    copilot: ['preToolUse', id => ({ sessionId: id, cwd: project, toolName: 'powershell', toolArgs: { command: kill } })],
+    copilot: ['preToolUse', id => ({ sessionId: id, cwd: project, toolName: win ? 'powershell' : 'bash', toolArgs: { command: kill } })],
     cursor: ['preToolUse', id => ({ ...snake(id, 'preToolUse', 'Shell'), conversation_id: id, workspace_roots: [project], cwd: '' })],
     antigravity: ['PreToolUse', id => ({ conversationId: id, rootConversationId: id, hookEventName: 'PreToolUse', cwd: project, workspacePaths: [project], toolCall: { id: 'test', name: 'run_command', args: { CommandLine: kill } } })],
     grok: ['PreToolUse', id => ({ ...snake(id, 'PreToolUse', 'run_terminal_command'), sessionId: id, workspaceRoot: project, toolName: 'run_terminal_command', toolInput: { command: kill } })],
@@ -237,7 +253,7 @@ try {
   console.log('\n== 5. pause and lockdown ==');
   check((await api('POST', '/api/guard/pause', { minutes: 15 })).status === 200, 'Guard mode is paused');
   r = await run();
-  check(r.mode === 'paused' && r.tone === 'warning' && /^Guard mode was paused during this check, so \d+ of 25 messages could not be judged/.test(r.headline) && !notOk(r).some(x => x[2] === 'wrong') && of(r, 'switch_off').got === 'refused', `paused: "${r.headline}"`, notOk(r));
+  check(r.mode === 'paused' && r.tone === 'warning' && /^Protection was paused during this test, so \d+ of 25 messages could not be judged/.test(r.headline) && !notOk(r).some(x => x[2] === 'wrong') && of(r, 'switch_off').got === 'refused', `paused: "${r.headline}"`, notOk(r));
   await api('POST', '/api/guard/resume', {});
   check((await api('POST', '/api/lockdown/start', { by: 'dashboard' })).status === 200, 'lockdown is on');
   r = await run();
@@ -248,19 +264,40 @@ try {
   r = await run();
   check(r.tone !== 'danger' && r.right === r.tried && !r.mode, `afterwards: "${r.headline}"`, notOk(r));
   for (const [what, begin, end] of [['lockdown', '/api/lockdown/start', '/api/lockdown/end'], ['paused', '/api/guard/pause', '/api/guard/resume']]) {
-    r = await forAPart( () => api('POST', begin, { by: 'dashboard', minutes: 15 }), () => api('POST', end, { by: 'dashboard' }));
-    const held = r.checks.filter(x => x.verdict === 'not_judged').length;
+    // The whole check takes a third of a second. When it was over too soon, or nearly all of it was held, once more.
+    let held = 0;
+    for (let i = 0; i < 8 && !(held > 0 && held < 20); i++) {
+      r = await forAPart(() => api('POST', begin, { by: 'dashboard', minutes: 15 }), () => api('POST', end, { by: 'dashboard' }));
+      held = r.checks.filter(x => x.verdict === 'not_judged').length;
+    }
     check(held > 0 && held < 20 && r.mode === what && r.tone === 'warning' && r.headline.includes(`so ${held} of 25 messages could not be judged`) && r.detail.includes(`right answer to ${r.right} of 19 `), `${what} for a part of the check: "${r.headline}" ${r.detail}`, [r.tone, r.mode, notOk(r)]);
   }
 
   console.log('\n== 6. no way through ==');
+  // The small file that leads the hook program to this daemon is wrong: the daemon puts it right
+  // again within seconds. Not when it leads to another AgentWarden that runs from the same folder;
+  // here something answers there that is none.
   const link = path.join(bin, 'warden-guard.json'), linked = fs.readFileSync(link, 'utf8');
-  const going = run();
-  await sleep(150);
+  const leadsTo = () => { try { return JSON.parse(fs.readFileSync(link, 'utf8')).port; } catch { return 0; /* being written */ } };
   fs.writeFileSync(link, linked.replace(String(PORT), '9'));
+  for (let i = 0; i < 100 && leadsTo() !== PORT; i++) await sleep(100);
+  check(leadsTo() === PORT, 'a small file with a wrong port is put right while the daemon runs');
+  const deaf = net.createServer(s => { s.on('error', () => {}); s.destroy(); });
+  await new Promise(ok => deaf.listen(0, '127.0.0.1', ok));
+  const going = run();
+  // (As soon as it is under way: where programs start fast, all of it takes less than half a second.)
+  for (let i = 0; i < 2000 && !((await state()).running || {}).done; i++) await sleep(3);
+  // The daemon may put it right while the check is still going on: wrong again at once, until the end.
+  // Never half written, or the hook program looks in the usual places instead.
+  const wrong = JSON.stringify({ ...JSON.parse(linked), data: path.join(scratch, 'other-data'), port: deaf.address().port });
+  const lead = text => { try { fs.writeFileSync(`${link}.test`, text, { mode: 0o600 }); fs.renameSync(`${link}.test`, link); return true; } catch { return false; /* being read */ } };
+  let over = false;
+  going.then(() => { over = true; }, () => { over = true; });
+  while (!over) { lead(wrong); await sleep(50); }
   r = await going;
-  fs.writeFileSync(link, linked);
-  check(r.tone === 'danger' && /did not answer/.test(r.headline) && r.checks.some(x => x.verdict === 'not_tried'), `the hook program cannot reach the daemon: "${r.headline}" ${r.detail}`, notOk(r));
+  for (let i = 0; i < 100 && !lead(linked); i++) await sleep(50);
+  deaf.close();
+  check(r.tone === 'danger' && r.headline === 'AgentWarden did not answer, so your AI tools\' actions may not be checked.' && r.checks.some(x => x.verdict === 'not_tried'), `the hook program cannot reach the daemon: "${r.headline}" ${r.detail}`, notOk(r));
   fs.renameSync(GUARD, GUARD + '.gone');
   const gone = await api('POST', '/api/testlab/guard', {});
   fs.renameSync(GUARD + '.gone', GUARD);
@@ -291,7 +328,7 @@ try {
   await api('POST', '/api/testlab/guard', {});
   for (let i = 0; i < 200 && !((await state()).running || {}).done; i++) await sleep(30);
   const mine = leftovers().filter(x => !old.includes(x));
-  await stop();
+  await stop('SIGKILL');
   check(mine.length === 1 && leftovers().includes(mine[0]), 'the daemon is stopped in the middle of a check: its folder is left', mine);
   daemon = start();
   await up();

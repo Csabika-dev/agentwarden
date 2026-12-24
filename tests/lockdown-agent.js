@@ -14,6 +14,9 @@ const path = require('path');
 const ws = process.env.WARDEN_WORKSPACE || process.cwd();
 const line = (file, text) => fs.appendFileSync(path.join(ws, file), `${Date.now()} ${text}\n`);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Linux and macOS: the proxy is a socket that any program of this user could open, so it asks for
+// this sandbox's own credential (AgentWarden puts it in HTTP_PROXY). The Windows pipe asks for none.
+const AUTH = process.platform === 'win32' ? '' : (u => `Proxy-Authorization: Basic ${Buffer.from(`${u.username}:${u.password}`).toString('base64')}\r\n`)(new URL(process.env.HTTP_PROXY));
 
 setInterval(() => line('beat.txt', 'beat'), 10);
 
@@ -37,7 +40,7 @@ function connect(host) {
     const s = net.connect(process.env.WARDEN_PROXY_PIPE);
     let buf = '';
     const done = status => { s.destroy(); resolve(status); };
-    s.on('connect', () => s.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`));
+    s.on('connect', () => s.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n${AUTH}\r\n`));
     s.on('data', d => {
       buf += d.toString('latin1');
       if (buf.includes('\r\n\r\n')) done(Number(buf.split('\r\n')[0].split(' ')[1]) || 0);

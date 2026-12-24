@@ -1,4 +1,4 @@
-//! Claude Code's hook format (docs/dev/tool-facts/claude.md). The reference dialect, and
+//! Claude Code's hook format (docs/tool-facts/claude.md). The reference dialect, and
 //! the only one tested with the real program.
 //!
 //! - Allow is "no opinion": nothing on stdout, exit 0. Claude Code's own permission
@@ -13,14 +13,31 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use warden_core::guard::{Action, ActionKind, Rule};
 
-use super::dialect::{Dialect, HookEvent, HookReply, Outcome};
+use super::dialect::{search, Dialect, HookEvent, HookReply, Outcome};
+use super::payload::kind_of;
 
 pub struct Claude;
 
 /// The hook time limit to write into Claude Code's settings for the events that can wait
-/// for the person (seconds): longer than [`Dialect::ask_seconds`].
-#[allow(dead_code)] // for the settings writer in `integrations`
+/// for the person (seconds): longer than [`Dialect::ask_seconds`], with time left to copy files
+/// after a late yes.
 pub const HOOK_TIMEOUT_SECS: u64 = 150;
+/// What AgentWarden wrote there up to 0.2.1, and what counts where nobody can say.
+pub const OLD_TIMEOUT_SECS: u64 = 30;
+
+/// The seconds Claude Code waits for AgentWarden's hook on `event`, as its settings say now (the
+/// shortest, where there are several entries). None: there is no entry, or no number that makes
+/// sense.
+pub fn limit_in(settings: &Value, event: &str) -> Option<u64> {
+    let groups = settings.get("hooks")?.get(event)?.as_array()?;
+    let ours = groups.iter().filter_map(|g| g.get("hooks")?.as_array()).flatten().filter(|h| {
+        let program = h.get("command").and_then(Value::as_str).and_then(|c| c.rsplit(['\\', '/']).next()).unwrap_or_default().to_ascii_lowercase();
+        let arg = |n: usize| h.get("args").and_then(|a| a.get(n)).and_then(Value::as_str);
+        program.starts_with("warden-guard") && arg(0) == Some("hook") && arg(1) == Some(Claude.id())
+    });
+    let limits: Option<Vec<u64>> = ours.map(|h| h.get("timeout")?.as_f64().filter(|t| *t >= 1.0).map(|t| t as u64)).collect();
+    limits?.into_iter().min()
+}
 
 /// Claude Code cuts a hook's text off at 10,000 characters and shows only a preview of
 /// the rest, so a long notice could be missed. Stay far below.
@@ -48,25 +65,26 @@ fn all_text(v: &Value, out: &mut String) {
     }
 }
 
-fn action(payload: &Value) -> Action {
-    let tool = text(payload, "tool_name");
-    let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
-    let path = |keys: &[&str]| keys.iter().map(|k| text(&input, k)).find(|p| !p.is_empty()).into_iter().collect::<Vec<_>>();
-    let kind = match tool.as_str() {
-        "Bash" | "PowerShell" | "Monitor" => ActionKind::Shell { command: text(&input, "command") },
+/// What a step does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(event: &str, payload: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&payload["tool_input"], |input| {
+        // A command a skill runs while it loads: no tool call, so no PreToolUse.
+        let command = event == "PreSkillShellCommand";
+        Ok(if command { ActionKind::Shell { command: text(input, "command") } } else { kind(payload, input) })
+    })
+}
+
+fn kind(payload: &Value, input: &Value) -> ActionKind {
+    let path = |keys: &[&str]| keys.iter().map(|k| text(input, k)).find(|p| !p.is_empty()).into_iter().collect::<Vec<_>>();
+    match text(payload, "tool_name").as_str() {
+        "Bash" | "PowerShell" | "Monitor" => ActionKind::Shell { command: text(input, "command") },
         "Read" | "NotebookRead" => ActionKind::Read { paths: path(&["file_path", "notebook_path"]) },
-        // A search reads every file under a folder (the session's own when none is given)
-        // that a pattern names.
-        "Grep" => {
-            let root = path(&["path"]).pop().unwrap_or_else(|| ".".into());
-            let glob = text(&input, "glob");
-            ActionKind::Read { paths: vec![if glob.is_empty() { root } else { format!("{}/{glob}", root.trim_end_matches(['/', '\\'])) }] }
-        }
+        "Grep" => search(input),
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => ActionKind::Write { paths: path(&["file_path", "notebook_path"]) },
-        "WebFetch" => ActionKind::Web { url: text(&input, "url") },
+        "WebFetch" => ActionKind::Web { url: text(input, "url") },
         // A web search sends its question to another computer: it is not a search in local files.
-        "WebSearch" => ActionKind::Web { url: text(&input, "query") },
-        "ReadMcpResourceTool" => ActionKind::Mcp { server: text(&input, "server"), tool: "read resource".into(), arguments: input.to_string() },
+        "WebSearch" => ActionKind::Web { url: text(input, "query") },
+        "ReadMcpResourceTool" => ActionKind::Mcp { server: text(input, "server"), tool: "read resource".into(), arguments: input.to_string() },
         t if t.starts_with("mcp__") => {
             // mcp__<server>__<tool>; the server's name is also given on its own.
             let (server, name) = t[5..].split_once("__").unwrap_or((&t[5..], ""));
@@ -75,8 +93,12 @@ fn action(payload: &Value) -> Action {
         }
         // Planning, to-do lists, sub-agents, file name searches: nothing to check.
         _ => ActionKind::Other,
-    };
-    Action { app: "claude-code".into(), session: text(payload, "session_id"), cwd: cwd(payload), tool, kind }
+    }
+}
+
+fn action(event: &str, payload: &Value) -> Action {
+    let kind = does(event, payload).unwrap_or(ActionKind::Other);
+    Action { app: "claude-code".into(), session: text(payload, "session_id"), cwd: cwd(payload), tool: text(payload, "tool_name"), kind }
 }
 
 fn cwd(payload: &Value) -> Option<PathBuf> {
@@ -89,6 +111,16 @@ fn specific(event: &str, fields: Value) -> HookReply {
     HookReply { stdout: Some(json!({ "hookSpecificOutput": out }).to_string()), stderr: None, exit: 0 }
 }
 
+/// The same answer with a line that Claude Code shows the person and does not give to the AI.
+fn and_shows(r: HookReply, line: &str) -> HookReply {
+    if line.is_empty() {
+        return r;
+    }
+    let mut v: Value = r.stdout.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| json!({}));
+    v["systemMessage"] = json!(clip(line));
+    HookReply { stdout: Some(v.to_string()), ..r }
+}
+
 impl Dialect for Claude {
     fn id(&self) -> &'static str {
         "claude-code"
@@ -97,24 +129,22 @@ impl Dialect for Claude {
     fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent> {
         let session = text(payload, "session_id");
         Some(match event {
-            "PreToolUse" => HookEvent::Before(action(payload)),
-            // A command a skill runs while it loads: no tool call, so no PreToolUse.
-            "PreSkillShellCommand" => {
-                let mut a = action(payload);
-                a.kind = ActionKind::Shell { command: payload.pointer("/tool_input/command").and_then(Value::as_str).unwrap_or_default().into() };
-                HookEvent::Before(a)
-            }
+            "PreToolUse" | "PreSkillShellCommand" => HookEvent::Before(action(event, payload)),
             "PostToolUse" => {
                 let mut output = String::new();
                 all_text(payload.get("tool_response").unwrap_or(&Value::Null), &mut output);
-                HookEvent::After { action: action(payload), output, failed: false }
+                HookEvent::After { action: action(event, payload), output, failed: false }
             }
-            "PostToolUseFailure" => HookEvent::After { action: action(payload), output: text(payload, "error"), failed: true },
+            "PostToolUseFailure" => HookEvent::After { action: action(event, payload), output: text(payload, "error"), failed: true },
             "UserPromptSubmit" => HookEvent::Prompt { session, cwd: cwd(payload), text: text(payload, "prompt") },
             "SessionStart" => HookEvent::SessionStart { session, cwd: cwd(payload) },
             "SessionEnd" => HookEvent::SessionEnd { session },
             _ => return None,
         })
+    }
+
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if matches!(event, "PreToolUse" | "PreSkillShellCommand") { does(event, payload).err() } else { None }
     }
 
     fn asks_natively(&self, event: &str, payload: &Value) -> bool {
@@ -124,19 +154,12 @@ impl Dialect for Claude {
     fn reply(&self, event: &str, _payload: &Value, outcome: &Outcome) -> HookReply {
         match (event, outcome.rule) {
             ("PreToolUse" | "PreSkillShellCommand", Rule::Block) | ("PreSkillShellCommand", Rule::Ask) => {
-                let mut r = specific(event, json!({ "permissionDecision": "deny", "permissionDecisionReason": clip(&outcome.for_model) }));
-                // Shown to the person; the reason above goes to the AI.
-                if !outcome.for_user.is_empty() {
-                    let mut v: Value = serde_json::from_str(r.stdout.as_deref().unwrap_or("{}")).unwrap_or_default();
-                    v["systemMessage"] = json!(clip(&outcome.for_user));
-                    r.stdout = Some(v.to_string());
-                }
-                r
+                and_shows(specific(event, json!({ "permissionDecision": "deny", "permissionDecisionReason": clip(&outcome.for_model) })), &outcome.for_user)
             }
             ("PreToolUse", Rule::Ask) => specific(event, json!({ "permissionDecision": "ask", "permissionDecisionReason": clip(&outcome.for_user) })),
             // The task's permission plan, shown to the person once (not to the model). A request
             // is never refused.
-            ("UserPromptSubmit", Rule::Allow) if !outcome.for_user.is_empty() => HookReply { stdout: Some(json!({ "systemMessage": clip(&outcome.for_user) }).to_string()), stderr: None, exit: 0 },
+            ("UserPromptSubmit", Rule::Allow) => and_shows(HookReply::default(), &outcome.for_user),
             ("PostToolUse" | "PostToolUseFailure", _) => {
                 let mut fields = json!({});
                 if let Some(w) = &outcome.warning {
@@ -146,7 +169,8 @@ impl Dialect for Claude {
                 if let (Some(v), "PostToolUse") = (&outcome.output, event) {
                     fields["updatedToolOutput"] = v.clone();
                 }
-                if fields.as_object().is_some_and(|f| f.is_empty()) { HookReply::default() } else { specific(event, fields) }
+                let r = if fields.as_object().is_some_and(|f| f.is_empty()) { HookReply::default() } else { specific(event, fields) };
+                and_shows(r, &outcome.for_user)
             }
             _ => HookReply::default(),
         }
@@ -183,7 +207,8 @@ mod tests {
         assert_eq!(before("Read", json!({ "file_path": "C:\\proj\\a.txt", "limit": 5 })).kind, ActionKind::Read { paths: vec!["C:\\proj\\a.txt".into()] });
         assert_eq!(before("Grep", json!({ "pattern": "x", "path": "C:\\Users\\me\\.ssh" })).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh".into()] });
         assert_eq!(before("Grep", json!({ "pattern": "x" })).kind, ActionKind::Read { paths: vec![".".into()] });
-        assert_eq!(before("Grep", json!({ "pattern": "x", "path": "C:\\Users\\me\\", "glob": ".env*" })).kind, ActionKind::Read { paths: vec!["C:\\Users\\me/.env*".into()] });
+        assert_eq!(before("Grep", json!({ "pattern": "x", "path": "C:\\Users\\me\\", "glob": ".env*" })).kind, ActionKind::Read { paths: vec!["C:\\Users\\me/**/.env*".into()] });
+        assert_eq!(before("Grep", json!({ "pattern": "x", "glob": "*.ts .env" })).kind, ActionKind::Read { paths: vec!["**/*.ts".into(), "**/.env".into()] });
         for t in ["Write", "Edit", "MultiEdit"] {
             assert_eq!(before(t, json!({ "file_path": "C:\\proj\\a.txt", "content": "x" })).kind, ActionKind::Write { paths: vec!["C:\\proj\\a.txt".into()] });
         }
@@ -266,6 +291,9 @@ mod tests {
         for event in ["PostToolUse", "PostToolUseFailure"] {
             assert_eq!(json_of(&Claude.reply(event, &p, &warn)), json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": "careful" } }));
             assert_eq!(Claude.reply(event, &p, &Outcome::default()), HookReply::default());
+            // What the person is told stands beside it: Claude Code does not give that to the AI.
+            let both = json_of(&Claude.reply(event, &p, &Outcome { for_user: "found it".into(), ..warn.clone() }));
+            assert_eq!(both, json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": "careful" }, "systemMessage": "found it" }));
         }
         // A result with its keys hidden goes back whole, next to the notice; a failed call's cannot.
         let done = json!({ "tool_response": { "stdout": "k", "stderr": "", "interrupted": false } });
@@ -293,5 +321,27 @@ mod tests {
         assert!(!Claude.asks_natively("PreToolUse", &bypass));
         assert!(!Claude.asks_natively("PreSkillShellCommand", &pre("Bash", json!({}))));
         assert!(Claude.ask_seconds() < HOOK_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn reads_how_long_claude_code_waits() {
+        let own = |timeout: Value| json!({ "type": "command", "command": "C:\\Program Files\\AgentWarden\\Warden-Guard.exe", "args": ["hook", "claude-code", "PreToolUse"], "timeout": timeout });
+        let settings = |hooks: Vec<Value>| json!({ "hooks": { "PreToolUse": [{ "matcher": "*", "hooks": hooks }] } });
+        assert_eq!(limit_in(&settings(vec![own(json!(150))]), "PreToolUse"), Some(150));
+        assert_eq!(limit_in(&settings(vec![own(json!(45.5))]), "PreToolUse"), Some(45));
+        // Two of them: the one that gives up first counts. The person's own hooks do not.
+        assert_eq!(limit_in(&settings(vec![own(json!(150)), own(json!(30))]), "PreToolUse"), Some(30));
+        assert_eq!(limit_in(&settings(vec![json!({ "type": "command", "command": "my-lint.exe", "timeout": 5 }), own(json!(150))]), "PreToolUse"), Some(150));
+        // On Linux and macOS the program has no ending.
+        assert_eq!(limit_in(&settings(vec![json!({ "command": "/opt/agentwarden/warden-guard", "args": ["hook", "claude-code", "PreToolUse", "--limit", "150"], "timeout": 150 })]), "PreToolUse"), Some(150));
+        // Nothing that makes sense, also in only one of them.
+        for odd in [json!(null), json!("30"), json!(0), json!(-5), json!([30]), json!({})] {
+            assert_eq!(limit_in(&settings(vec![own(odd.clone())]), "PreToolUse"), None, "{odd}");
+            assert_eq!(limit_in(&settings(vec![own(json!(150)), own(odd.clone())]), "PreToolUse"), None, "{odd}");
+        }
+        assert_eq!(limit_in(&settings(vec![own(json!(1e99))]), "PreToolUse"), Some(u64::MAX));
+        for none in [json!({}), json!(null), json!({ "hooks": [] }), json!({ "hooks": { "PreToolUse": {} } }), settings(vec![]), settings(vec![own(json!(150))])] {
+            assert_eq!(limit_in(&none, "PreSkillShellCommand"), None, "{none}");
+        }
     }
 }

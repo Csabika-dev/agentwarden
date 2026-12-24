@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; frame-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="description" content="Try AgentWarden in your browser. The dashboard and the rules are the real ones. The computer and the AI are pretend.">
+<title>Try AgentWarden</title>
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://csabika-dev.github.io/agentwarden/">
+<meta property="og:title" content="Try AgentWarden in your browser">
+<meta property="og:description" content="An AI wants to delete your holiday photos. AgentWarden asks you first. The rules are the real ones; the computer and the AI are pretend.">
+<meta property="og:image" content="https://csabika-dev.github.io/agentwarden/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="AgentWarden asks before Claude Code deletes the folder Holiday photos: 24 files, saved first so that Undo can put them back">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233fb6a8' stroke-width='2'%3E%3Cpath d='M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z'/%3E%3Cpath d='M9 12l2 2 4-4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="site.css">
+</head>
+<body data-view="terminal">
+<header>
+  <h1>Try AgentWarden</h1>
+  <p>The dashboard and the rules are the real ones. The computer and the AI are pretend.</p>
+  <nav aria-label="More about AgentWarden">
+    <a href="https://youtu.be/Eo_7oKUtc90" target="_blank" rel="noopener">Video</a>
+    <a href="https://github.com/Csabika-dev/agentwarden/releases/latest" target="_blank" rel="noopener">Download</a>
+    <a href="https://github.com/Csabika-dev/agentwarden" target="_blank" rel="noopener">Source</a>
+  </nav>
+</header>
+<div id="switch" role="group" aria-label="What to show">
+  <button type="button" data-to="terminal" aria-pressed="true">AI</button>
+  <button type="button" data-to="dashboard" aria-pressed="false">Dashboard<span id="waiting" hidden> (look here)</span></button>
+</div>
+<div id="strip">
+  <p id="hint" role="status">Starting the pretend computer…</p>
+  <button type="button" id="go" hidden></button>
+</div>
+<main>
+  <section id="left" aria-label="The AI, and what to try">
+    <div id="terminal">
+      <div id="bar">Claude Code (pretend) <span>~\Projects\shop</span></div>
+      <div id="log" role="log" aria-label="What the AI does" tabindex="0"><p class="intro">An AI works on this computer. AgentWarden checks every step: it lets ordinary work through, asks you about risky steps, and can undo changes.</p></div>
+      <form id="type" hidden>
+        <div id="examples" role="group" aria-label="Examples"></div>
+        <label><span aria-hidden="true">&gt;</span><span class="hide">Command</span><input id="command" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
+      </form>
+    </div>
+    <h2 class="hide">Things to try</h2>
+    <ol id="stories"></ol>
+  </section>
+  <section id="right" aria-label="The dashboard of AgentWarden">
+    <iframe id="app" src="app/index.html" title="AgentWarden's dashboard"></iframe>
+  </section>
+</main>
+<noscript><p id="noscript">This page needs JavaScript. <a href="https://youtu.be/Eo_7oKUtc90">Watch the video instead.</a></p></noscript>
+<script src="app/computer.js"></script>
+<script src="stories.js"></script>
+<script src="site.js"></script>
+</body>
+</html>

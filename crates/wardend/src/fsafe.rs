@@ -138,17 +138,26 @@ fn attributes(md: &std::fs::Metadata) -> u32 {
     std::os::windows::fs::MetadataExt::file_attributes(md)
 }
 
-#[cfg(not(windows))]
+/// macOS: a file or folder that iCloud (or another cloud program) keeps only on its servers.
+#[cfg(target_os = "macos")]
+fn attributes(md: &std::fs::Metadata) -> u32 {
+    const SF_DATALESS: u32 = 0x4000_0000;
+    if std::os::macos::fs::MetadataExt::st_flags(md) & SF_DATALESS != 0 { NOT_ON_THIS_DISK } else { 0 }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn attributes(_md: &std::fs::Metadata) -> u32 {
     0
 }
 
-const REPARSE_POINT: u32 = 0x400;
 /// Offline, recall on open, recall on data access: reading would fetch the file from a server.
 const NOT_ON_THIS_DISK: u32 = 0x1000 | 0x0004_0000 | 0x0040_0000;
 
+/// A symbolic link, a junction or a mounted disk: the name of another place. (What OneDrive and
+/// other cloud programs keep in step carries the same mark on Windows, a "reparse point", and is no
+/// link: it is where its name says. On many PCs that is all of Documents and the desktop.)
 fn is_link(md: &std::fs::Metadata) -> bool {
-    md.file_type().is_symlink() || attributes(md) & REPARSE_POINT != 0
+    md.file_type().is_symlink()
 }
 
 /// Linux and macOS: a link the operating system put at the top of the disk (`/var` on macOS,
@@ -166,7 +175,7 @@ fn system_link(_path: &Path, _md: &std::fs::Metadata) -> bool {
 }
 
 /// `s` as a real folder on a local disk: [`local_path`], and neither the folder nor any
-/// folder above it is a link or junction.
+/// folder above it is a link or junction, or only on a cloud's server.
 pub fn plain_dir(s: &str) -> Option<PathBuf> {
     let p = local_path(s)?;
     // From the drive downwards, so nothing behind a link is touched before the link is seen.
@@ -177,7 +186,7 @@ pub fn plain_dir(s: &str) -> Option<PathBuf> {
         if system_link(a, &md) {
             continue;
         }
-        if is_link(&md) || !md.is_dir() {
+        if is_link(&md) || !md.is_dir() || attributes(&md) & NOT_ON_THIS_DISK != 0 {
             return None;
         }
     }
@@ -216,41 +225,98 @@ fn kind_of(md: &std::fs::Metadata) -> Kind {
     let mtime = || md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
     if attributes(md) & NOT_ON_THIS_DISK != 0 {
         Kind::Elsewhere
-    } else if md.file_type().is_symlink() || (md.is_dir() && is_link(md)) {
+    } else if is_link(md) {
         Kind::Link
     } else if md.is_dir() {
         Kind::Folder
     } else if md.is_file() {
-        // A file that is a reparse point but not a link (a synced cloud file that is on this
-        // disk): its content is here and reading it reads that.
+        // Also a synced cloud file that is on this disk: reading it reads what is here.
         Kind::File { size: md.len(), mtime: mtime() }
     } else {
         Kind::Other
     }
 }
 
-/// Everything directly inside `dir` with its [`Kind`], at most `limit` entries; nothing is
-/// followed or opened. `dir` must come from [`plain_dir`] or be a [`Kind::Folder`] found here.
-pub fn entries(dir: &Path, limit: usize) -> Vec<(PathBuf, Kind)> {
-    list(dir, limit).map(|(v, _)| v).unwrap_or_default()
-}
-
-/// [`entries`] for a caller that must say what it could not see: the entries, and how many
-/// more could not be looked at. Err: the folder itself could not be listed.
-pub fn list(dir: &Path, limit: usize) -> std::io::Result<(Vec<(PathBuf, Kind)>, usize)> {
-    let (mut found, mut failed) = (vec![], 0);
+/// Everything directly inside `dir` with its [`Kind`], at most `limit` entries, and why others
+/// could not be looked at; nothing is followed or opened. Err: the folder itself could not be
+/// listed. `dir` must come from [`plain_dir`] or be a [`Kind::Folder`] found here.
+pub fn list(dir: &Path, limit: usize) -> std::io::Result<(Vec<(PathBuf, Kind)>, Vec<std::io::Error>)> {
+    let (mut found, mut failed) = (vec![], vec![]);
     for e in std::fs::read_dir(dir)?.take(limit) {
         match e.and_then(|e| Ok((e.path(), kind_of(&e.metadata()?)))) {
             Ok(x) => found.push(x),
-            Err(_) => failed += 1,
+            Err(e) => failed.push(e),
         }
     }
     Ok((found, failed))
 }
 
-/// The [`Kind`] of one path whose folder came from [`plain_dir`] or [`entries`]. None: not there.
+/// The [`Kind`] of one path whose folder came from [`plain_dir`] or [`list`]. None: not there.
 pub fn entry(path: &Path) -> Option<Kind> {
-    std::fs::symlink_metadata(path).ok().map(|md| kind_of(&md))
+    look(path).ok().flatten()
+}
+
+/// [`entry`] for a caller that must say what it could not see. Err: whether it is there is not known.
+pub fn look(path: &Path) -> std::io::Result<Option<Kind>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(md) => Ok(Some(kind_of(&md))),
+        Err(e) if not_there(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether an error says that nothing has this name (one that no file can have included).
+pub fn not_there(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidFilename, InvalidInput, NotADirectory, NotFound};
+    matches!(e.kind(), NotFound | NotADirectory | InvalidFilename | InvalidInput)
+}
+
+/// Whether an error is the plain rights of a file or folder, which hold for everything the same
+/// person starts. (On a Mac the person can also have closed it to AgentWarden alone, which is
+/// another error.)
+pub fn closed_to_person(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied && !(cfg!(target_os = "macos") && e.raw_os_error() == Some(1))
+}
+
+/// When anything about a file last changed: what it holds, its name or its dates. A program can give
+/// a file any date it likes, and an archive that is unpacked brings old ones with it; this one the
+/// system keeps for itself. None: not there, or not known. The folder must come from [`plain_dir`].
+pub fn touched(path: &Path) -> Option<std::time::SystemTime> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    let changed = changed(path, &md)?;
+    Some(md.modified().ok()?.max(changed).max(md.created().unwrap_or(changed)))
+}
+
+#[cfg(unix)]
+fn changed(_path: &Path, md: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(u64::try_from(md.ctime()).ok()?, u32::try_from(md.ctime_nsec()).ok()?))
+}
+
+#[cfg(windows)]
+fn changed(path: &Path, md: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
+    // Only its dates are asked for: no other program is kept from the file, and nothing is read.
+    let f = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(7).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(path).ok()?;
+    // SAFETY: an all-zero FILE_BASIC_INFO is valid; it is written by the call.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open while `f` lives, and the size given is that of `info`.
+    let ok = unsafe { GetFileInformationByHandleEx(f.as_raw_handle(), FileBasicInfo, (&raw mut info).cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32) };
+    if ok == 0 {
+        return None;
+    }
+    // Hundreds of nanoseconds since 1601. A disk that keeps no such date (FAT) says 0.
+    match u64::try_from(info.ChangeTime).ok()? {
+        0 => md.modified().ok(),
+        t => std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(t.checked_sub(116_444_736_000_000_000)?.checked_mul(100)?)),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn changed(_path: &Path, md: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    md.modified().ok()
 }
 
 /// The same path with its last part named as it is on disk: Windows also finds a file by the
@@ -278,10 +344,95 @@ pub fn as_on_disk(path: &Path) -> PathBuf {
     if len == 0 { path.to_path_buf() } else { dir.join(std::ffi::OsString::from_wide(&found.cFileName[..len])) }
 }
 
-/// Linux and macOS keep no second name for a file.
-#[cfg(not(windows))]
+/// macOS also finds a file in any letter case (on most of its disks), and by either way to
+/// write an accented letter.
+#[cfg(target_os = "macos")]
+pub fn as_on_disk(path: &Path) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    /// What the system writes: how much it is, where the name starts (counted from that
+    /// field) and how long it is with its NUL, and the name.
+    #[repr(C, align(4))]
+    struct Answer {
+        _size: u32,
+        start: i32,
+        len: u32,
+        name: [u8; 1024],
+    }
+    let (Some(dir), Some(_), Ok(c)) = (path.parent(), path.file_name(), std::ffi::CString::new(path.as_os_str().as_bytes())) else { return path.to_path_buf() };
+    let mut answer = Answer { _size: 0, start: 0, len: 0, name: [0; 1024] };
+    // SAFETY: an all-zero attrlist is valid.
+    let mut want: libc::attrlist = unsafe { std::mem::zeroed() };
+    want.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    want.commonattr = libc::ATTR_CMN_NAME;
+    // SAFETY: `c` is NUL-terminated and outlives the call; the call writes at most the given
+    // size to `answer`, any bytes of which are valid.
+    let asked = unsafe { libc::getattrlist(c.as_ptr(), (&raw mut want).cast(), (&raw mut answer).cast(), std::mem::size_of::<Answer>(), libc::FSOPT_NOFOLLOW) };
+    let start = usize::try_from(answer.start).ok().and_then(|s| s.checked_sub(8));
+    let name = start.zip((answer.len as usize).checked_sub(1)).and_then(|(s, len)| answer.name.get(s..s + len));
+    match name.filter(|n| asked == 0 && !n.is_empty()) {
+        Some(n) => dir.join(std::ffi::OsString::from_vec(n.to_vec())),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Linux finds a file by its own name only.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn as_on_disk(path: &Path) -> PathBuf {
     path.to_path_buf()
+}
+
+/// Whether the disk a folder is on tells capital letters in names apart, so that `README` and
+/// `readme` are two files. Linux: yes (a USB stick's own system does not, which is not looked
+/// at). macOS: it is chosen for each disk, and most do not. Windows: no.
+#[cfg(target_os = "macos")]
+pub fn tells_case_apart(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        /// The last answer: one folder is asked about once for each file in it.
+        static LAST: std::cell::RefCell<Option<(PathBuf, bool, Instant)>> = const { std::cell::RefCell::new(None) };
+    }
+    if let Some(known) = LAST.with(|l| l.borrow().as_ref().filter(|(d, _, at)| d == dir && at.elapsed() < Duration::from_secs(1)).map(|(_, apart, _)| *apart)) {
+        return known;
+    }
+    let asked = |d: &Path| {
+        let c = std::ffi::CString::new(d.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `c` is NUL-terminated and outlives the call.
+        match unsafe { libc::pathconf(c.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    };
+    // A folder that is not there (yet) lies on the disk of the nearest one that is.
+    let apart = dir.ancestors().find_map(asked).unwrap_or(false);
+    LAST.with(|l| *l.borrow_mut() = Some((dir.to_path_buf(), apart, Instant::now())));
+    apart
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tells_case_apart(_dir: &Path) -> bool {
+    !cfg!(windows)
+}
+
+/// Names read from one folder when a name is looked for in any letter case.
+const MAX_NAMES: usize = 50_000;
+
+/// What a folder holds under `name` (in lower case), whatever its letter case, for a path
+/// that is only known in lower case: at most one place, unless the disk tells case apart. The
+/// folder must come from [`plain_dir`] or [`list`].
+pub fn in_any_case(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let plain = dir.join(name);
+    if !tells_case_apart(dir) {
+        return entry(&plain).map(|_| as_on_disk(&plain)).into_iter().collect();
+    }
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().take(MAX_NAMES);
+    let mut found: Vec<PathBuf> = names.filter(|e| e.file_name().to_string_lossy().to_lowercase() == name).map(|e| e.path()).collect();
+    if found.is_empty() && entry(&plain).is_some() {
+        found.push(plain);
+    }
+    found.sort();
+    found
 }
 
 /// Where one of the operating system's own links at the top of the disk leads (macOS:
@@ -330,7 +481,44 @@ const UNIX_SYSTEM_TREES: &[&str] = &[
 /// refused themselves; a folder inside them is fine (macOS's per-user temporary folder is in
 /// `/private/var/folders`, Linux's in `/tmp`).
 #[cfg_attr(windows, allow(dead_code))]
-const UNIX_BROAD: &[&str] = &["/opt", "/var", "/private", "/private/var", "/private/tmp", "/tmp", "/var/tmp", "/home", "/Users", "/Volumes", "/mnt", "/media", "/srv", "/Applications", "/nix"];
+const UNIX_BROAD: &[&str] = &["/opt", "/var", "/private", "/private/var", "/private/tmp", "/tmp", "/var/tmp", "/home", "/var/home", "/Users", "/Volumes", "/mnt", "/media", "/srv", "/Applications", "/nix"];
+/// In the home folder: where everything of one kind goes. No project either, though a person
+/// may give one of them to a sandbox.
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_HOME_BROAD: &[&str] = &["Documents", "Desktop", "Downloads", "Pictures", "Music", "Movies", "Videos", "Public", "Library", ".config", ".local", ".local/share"];
+
+/// Where disks are mounted, and how many names further down the disk itself is.
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_DISKS: &[(&str, usize)] = &[("/Volumes", 1), ("/mnt", 1), ("/media", 2), ("/run/media", 2)];
+
+/// What a folder is that holds far more than one project.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Broad {
+    /// All of a disk.
+    Disk,
+    System,
+    /// Where everything of one kind or of everybody goes: Documents, `/home`.
+    Many,
+}
+
+/// Linux and macOS: whether a folder (absolute, links resolved) holds far more than one
+/// project. Whatever the letter case. The home folder itself is not looked at.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn unix_broad(folder: &str, home: &str) -> Option<Broad> {
+    let p = unix_lexical(folder)?;
+    let same = |b: &str| p.eq_ignore_ascii_case(b);
+    // How many names below the folder that disks are mounted in.
+    let below = |dir: &str| if unix_inside(&p, dir, true) { p.split('/').count() - dir.split('/').count() } else { 0 };
+    // Somebody who works as root has a home folder in one of these.
+    let system = |t: &str| !unix_inside(home, t, true) && (unix_inside(&p, t, true) || unix_inside(t, &p, true));
+    if p == "/" || UNIX_DISKS.iter().any(|(dir, names)| (1..=*names).contains(&below(dir))) {
+        Some(Broad::Disk)
+    } else if UNIX_BROAD.iter().any(|b| same(b)) || UNIX_HOME_BROAD.iter().any(|f| !home.is_empty() && same(&format!("{}/{f}", home.trim_end_matches('/')))) {
+        Some(Broad::Many)
+    } else {
+        (below("/run/media") == 0 && UNIX_SYSTEM_TREES.iter().any(|t| system(t))).then_some(Broad::System)
+    }
+}
 /// In the home folder: keys, sign-in and start-up files, and what starts programs at login.
 #[cfg_attr(windows, allow(dead_code))]
 const UNIX_HOME_TREES: &[&str] = &[
@@ -418,9 +606,162 @@ pub fn refused_folder(p: &Path, own: &[PathBuf]) -> Option<&'static str> {
     unix_refusal(p, home.to_str(), &mine, &on_path, cfg!(target_os = "macos"))
 }
 
+/// Folders as OneDrive keeps them, made by the part of Windows that OneDrive uses as well.
+#[cfg(all(test, windows))]
+pub(crate) mod cloud {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use std::path::{Path, PathBuf};
+
+    #[repr(C)]
+    struct Registration {
+        size: u32,
+        name: *const u16,
+        version: *const u16,
+        identity: *const c_void,
+        identity_len: u32,
+        file_identity: *const c_void,
+        file_identity_len: u32,
+        provider: [u32; 4],
+    }
+
+    #[repr(C)]
+    struct Policies {
+        size: u32,
+        hydration: [u16; 2],
+        population: [u16; 2],
+        in_sync: u32,
+        hard_link: u32,
+        management: u32,
+    }
+
+    /// A file to make whose content is only there.
+    #[repr(C)]
+    struct OnlyThere {
+        name: *const u16,
+        times: [i64; 4],
+        attributes: u32,
+        size: i64,
+        identity: *const c_void,
+        identity_len: u32,
+        flags: u32,
+        result: i32,
+        usn: i64,
+    }
+
+    #[link(name = "cldapi", kind = "raw-dylib")]
+    extern "system" {
+        fn CfRegisterSyncRoot(root: *const u16, registration: *const Registration, policies: *const Policies, flags: u32) -> i32;
+        fn CfUnregisterSyncRoot(root: *const u16) -> i32;
+        fn CfConvertToPlaceholder(file: *mut c_void, identity: *const c_void, identity_len: u32, flags: u32, usn: *mut i64, overlapped: *mut c_void) -> i32;
+        fn CfCreatePlaceholders(folder: *const u16, files: *mut OnlyThere, count: u32, flags: u32, done: *mut u32) -> i32;
+    }
+
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    extern "system" {
+        fn RtlSetThreadPlaceholderCompatibilityMode(mode: i8) -> i8;
+    }
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain([0]).collect()
+    }
+
+    /// A folder and everything in it, kept in step with a cloud until this is dropped. Meanwhile
+    /// this thread sees the marks Windows gives them. From many programs, and on Windows 11 from
+    /// AgentWarden's, Windows hides them, but which ones is its own choice.
+    pub(crate) struct Kept(PathBuf, i8);
+
+    impl Kept {
+        /// `only_there`: files whose content is gone from this disk afterwards. None: this Windows
+        /// makes no such folders.
+        pub(crate) fn new(root: &Path, only_there: &[&Path]) -> Option<Kept> {
+            let (name, version, at) = (wide(OsStr::new("AgentWarden test")), wide(OsStr::new("1")), wide(root.as_os_str()));
+            let registration = Registration {
+                size: std::mem::size_of::<Registration>() as u32,
+                name: name.as_ptr(),
+                version: version.as_ptr(),
+                identity: std::ptr::null(),
+                identity_len: 0,
+                file_identity: std::ptr::null(),
+                file_identity_len: 0,
+                provider: [0xA6E7_3A5D, 1, 2, 3],
+            };
+            // Files may be only there; the list of a folder is always here.
+            let policies = Policies { size: std::mem::size_of::<Policies>() as u32, hydration: [2, 0], population: [3, 0], in_sync: 0, hard_link: 0, management: 0 };
+            // SAFETY: the texts end with a zero and the structures are the documented ones; all outlive the call.
+            let made = unsafe { CfRegisterSyncRoot(at.as_ptr(), &registration, &policies, 0) };
+            if made < 0 {
+                eprintln!("skipped: this Windows makes no cloud folder ({made:#x})");
+                return None;
+            }
+            // SAFETY: takes and gives a number (2: show them).
+            let kept = Kept(root.to_path_buf(), unsafe { RtlSetThreadPlaceholderCompatibilityMode(2) });
+            let sizes: Vec<i64> = only_there.iter().map(|p| std::fs::metadata(p).unwrap().len() as i64).collect();
+            only_there.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+            let mut folders = vec![root.to_path_buf()];
+            while let Some(folder) = folders.pop() {
+                for p in std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()) {
+                    // (GENERIC_WRITE; a folder is opened, and a link not followed.)
+                    let f = std::fs::OpenOptions::new().access_mode(0x4000_0000).share_mode(7).custom_flags(0x0200_0000 | 0x0020_0000).open(&p).unwrap();
+                    // SAFETY: the handle is open for the call, and its other places may be null.
+                    let done = unsafe { CfConvertToPlaceholder(f.as_raw_handle(), std::ptr::null(), 0, 1, std::ptr::null_mut(), std::ptr::null_mut()) };
+                    assert!(done >= 0, "{}: {done:#x}", p.display());
+                    if p.is_dir() {
+                        folders.push(p);
+                    }
+                }
+            }
+            for (p, size) in only_there.iter().zip(sizes) {
+                let (folder, name, mut done) = (wide(p.parent().unwrap().as_os_str()), wide(p.file_name().unwrap()), 0);
+                let mut file = OnlyThere { name: name.as_ptr(), times: [133_000_000_000_000_000; 4], attributes: 0x80, size, identity: c"id".as_ptr().cast(), identity_len: 2, flags: 2, result: 0, usn: 0 };
+                // SAFETY: as above; one file is told and one is given.
+                let made = unsafe { CfCreatePlaceholders(folder.as_ptr(), &mut file, 1, 0, &mut done) };
+                assert!(made >= 0 && done == 1, "{}: {made:#x}", p.display());
+            }
+            Some(kept)
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            // SAFETY: the text ends with a zero and outlives the call.
+            unsafe {
+                CfUnregisterSyncRoot(wide(self.0.as_os_str()).as_ptr());
+                RtlSetThreadPlaceholderCompatibilityMode(self.1);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Documents and the desktop are in OneDrive on many PCs.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_kept_in_step_with_a_cloud_is_an_ordinary_folder() {
+        let root = std::env::temp_dir().join(format!("aw-cloud-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("shop").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let (here, there) = (src.join("here.txt"), src.join("there.txt"));
+        std::fs::write(&here, "hello").unwrap();
+        std::fs::write(&there, "x".repeat(20_000)).unwrap();
+        if let Some(kept) = cloud::Kept::new(&root, &[&there]) {
+            let marked = |p: &Path| attributes(&std::fs::symlink_metadata(p).unwrap()) & 0x400 != 0;
+            assert!(marked(&src) && marked(&here), "as OneDrive does it");
+            assert_eq!(plain_dir(src.to_str().unwrap()), Some(src.clone()));
+            assert_eq!(entry(&src), Some(Kind::Folder));
+            assert!(matches!(entry(&here), Some(Kind::File { size: 5, .. })));
+            assert_eq!(read_file(&here, 100).as_deref(), Some(&b"hello"[..]));
+            assert_eq!(children(&src, 10), [(here.clone(), false)]);
+            // What is only there is not fetched.
+            assert_eq!((entry(&there), read_file(&there, 100_000)), (Some(Kind::Elsewhere), None));
+            drop(kept);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn unix_paths_are_absolute_and_plain() {
@@ -468,6 +809,35 @@ mod tests {
         for good in ["/Users/me/code/app", "/private/var/folders/zz/abc/T/aw-test", "/private/tmp/aw-x", "/Volumes/Work/project", "/Users/me/Library/Mobile Documents/x"] {
             assert_eq!(r(good), None, "{good} is an ordinary folder");
         }
+    }
+
+    #[test]
+    fn a_folder_with_far_more_than_a_project_is_no_project_on_linux_and_macos() {
+        let linux = |p: &str| unix_broad(p, "/home/me");
+        for (what, folders) in [
+            (Broad::Disk, &["/", "/mnt/c", "/media/me", "/media/me/STICK", "/run/media/me/STICK"][..]),
+            (Broad::System, &["/usr", "/usr/share/app", "/etc", "/var/lib/x", "/run", "/run/media"]),
+            (Broad::Many, &["/opt", "/var", "/tmp", "/home", "/var/home", "/mnt", "/media", "/home/me/Documents", "/home/me/downloads", "/home/me/.config", "/home/me/.local/share"]),
+        ] {
+            for f in folders {
+                assert_eq!(linux(f), Some(what), "{f} holds more than a project");
+            }
+        }
+        for project in [
+            "/home/me/code/shop", "/home/me/Documents/book", "/home/me/.config/nvim", "/opt/shop", "/srv/www/shop", "/tmp/try", "/mnt/c/code", "/media/me/STICK/shop", "/run/media/me/STICK/shop",
+            "/home/you/shop", "/var/home/you/shop", "/var/www/shop",
+        ] {
+            assert_eq!(linux(project), None, "{project} can be a project");
+        }
+        let mac = |p: &str| unix_broad(p, "/Users/me");
+        for broad in ["/System/Library", "/Library", "/Users", "/Volumes", "/Volumes/Work", "/private/var", "/private/tmp", "/Applications", "/Users/me/Library", "/Users/me/Movies", "/users/ME/desktop"] {
+            assert!(mac(broad).is_some(), "{broad} holds more than a project");
+        }
+        for project in ["/Users/me/code/shop", "/Volumes/Work/shop", "/private/var/folders/zz/abc/T/try", "/private/tmp/try", "/Users/me/Library/Mobile Documents/shop"] {
+            assert_eq!(mac(project), None, "{project} can be a project");
+        }
+        // In a container the person is root.
+        assert_eq!((unix_broad("/root/shop", "/root"), unix_broad("/root/shop", "/home/me"), unix_broad("/root/Documents", "/root")), (None, Some(Broad::System), Some(Broad::Many)));
     }
 
     #[test]
@@ -596,6 +966,84 @@ mod tests {
         }
         assert_eq!(as_on_disk(Path::new(r"C:\")), Path::new(r"C:\"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_may_not_be_looked_at_is_told_from_what_is_not_there() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-closed-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("inner").join("f.txt"), b"x").unwrap();
+        assert!(matches!(look(&dir.join("inner").join("f.txt")), Ok(Some(Kind::File { size: 1, .. }))));
+        for nothing in [dir.join("nothing"), dir.join("no").join("folder"), dir.join("inner").join("f.txt").join("x"), dir.join("n".repeat(400))] {
+            assert!(matches!(look(&nothing), Ok(None)), "{}", nothing.display());
+        }
+        if let Some(_closed) = crate::testdir::close_folder(&dir.join("inner")) {
+            assert!(closed_to_person(&list(&dir.join("inner"), 10).unwrap_err()));
+            // (Windows still finds a file there by its name.)
+            #[cfg(unix)]
+            assert!(closed_to_person(&look(&dir.join("inner").join("f.txt")).unwrap_err()) && entry(&dir.join("inner").join("f.txt")).is_none());
+            assert_eq!(list(&dir, 10).unwrap().0, [(dir.join("inner"), Kind::Folder)]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One name each on Linux, one for all spellings on a Mac's usual disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_is_found_in_any_letter_case() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sub")).unwrap();
+        std::fs::write(dir.join("File.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(dir.join("File.txt"), dir.join("Link")).unwrap();
+        // The disk itself says whether it tells them apart, not the system's name.
+        let apart = !dir.join("FILE.TXT").exists();
+        assert_eq!(tells_case_apart(&dir), apart);
+        assert_eq!(tells_case_apart(&dir.join("not").join("there")), apart, "the disk of the nearest folder there is");
+        assert_eq!(in_any_case(&dir, "file.txt"), [dir.join("File.txt")]);
+        assert_eq!(in_any_case(&dir, "sub"), [dir.join("Sub")]);
+        assert_eq!(in_any_case(&dir, "link"), [dir.join("Link")], "a link keeps its own name");
+        assert!(in_any_case(&dir, "nothing").is_empty() && in_any_case(&dir.join("nothing"), "x").is_empty());
+        assert_eq!(as_on_disk(&dir.join("File.txt")), dir.join("File.txt"));
+        if apart {
+            std::fs::write(dir.join("file.txt"), b"y").unwrap();
+            assert_eq!(in_any_case(&dir, "file.txt"), [dir.join("File.txt"), dir.join("file.txt")]);
+            assert_eq!(as_on_disk(&dir.join("FILE.txt")), dir.join("FILE.txt"), "no such file");
+        } else {
+            assert_eq!(as_on_disk(&dir.join("FILE.txt")), dir.join("File.txt"));
+            assert_eq!(as_on_disk(&dir.join("LINK")), dir.join("Link"));
+            assert_eq!(as_on_disk(&dir.join("not there")), dir.join("not there"));
+            // The same letter as one sign and as two.
+            std::fs::write(dir.join("caf\u{e9}.txt"), b"x").unwrap();
+            assert_eq!(as_on_disk(&dir.join("cafe\u{301}.txt")), dir.join("caf\u{e9}.txt"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Mac's disk can be made to tell capital letters apart. Tried on a small one in a file.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_disk_that_tells_letters_apart_is_seen() {
+        let dir = std::env::temp_dir().join(format!("aw-fsafe-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hdiutil = |args: &[&str]| std::process::Command::new("/usr/bin/hdiutil").args(args).output().unwrap();
+        let (image, at) = (dir.join("disk.dmg"), dir.join("disk"));
+        let (image, at) = (image.to_str().unwrap(), at.to_str().unwrap());
+        let made = hdiutil(&["create", "-size", "20m", "-fs", "Case-sensitive APFS", "-volname", "aw-test", "-quiet", image]);
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let on = hdiutil(&["attach", image, "-mountpoint", at, "-nobrowse", "-quiet"]);
+        assert!(on.status.success(), "{}", String::from_utf8_lossy(&on.stderr));
+        let disk = Path::new(at);
+        let seen = std::panic::catch_unwind(|| {
+            std::fs::write(disk.join("README"), b"1").unwrap();
+            std::fs::write(disk.join("readme"), b"2").unwrap();
+            assert!(tells_case_apart(disk) && !tells_case_apart(&dir), "each disk says it for itself");
+            assert_eq!(in_any_case(disk, "readme"), [disk.join("README"), disk.join("readme")]);
+        });
+        hdiutil(&["detach", at, "-force", "-quiet"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        seen.unwrap();
     }
 
     #[cfg(unix)]

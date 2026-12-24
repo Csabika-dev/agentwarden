@@ -1,14 +1,14 @@
 // AgentWarden dashboard: automatic updates. Extends the dashboard only through window.AW.
-// Adds AW.update.card(): the version, what is going on in one sentence, the choice of how
-// updates are handled, "Check now", and what was refused and why. Shown in Settings; the
-// Protection page uses the card when this script is present.
+// AW.update.card(), shown in Settings: the version, what is going on in one sentence, the choice
+// of how updates are handled, "Check now", and what was refused and why. AW.update.notice(): the
+// rows about it on the Protection page.
 // Every element is built with AW.h (no innerHTML): reasons for a refusal contain text
 // from the refused release.
 (() => {
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, icon, card, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+const { h, api, act, icon, card, slot, slotDiv, when, fmtAgo, fmtAt } = AW;
 
 // The last answer of GET /api/update. `busy`: the button the user just pressed.
 const st = { data: null, at: 0, loading: false, error: null, busy: null };
@@ -80,9 +80,9 @@ function modeChoice(d) {
 function refusedNote(r) {
   if (!r) return null;
   return h('div', { class: 'callout bad section', role: 'note' },
-    h('b', {}, 'An update was refused'), r.at ? h('span', { class: 'muted' }, ' on ' + fmtDateTime(r.at)) : null,
+    h('b', {}, 'An update was refused'), r.at ? h('span', { class: 'muted' }, ' ', when(r.at, fmtAt)) : null,
     h('div', {}, 'AgentWarden did not install ', r.version ? 'version ' + r.version : 'a release it was offered', ' because ', String(r.reason || 'it failed the safety checks'), '.'),
-    h('div', { class: 'muted', style: 'margin-top:4px' }, 'Nothing was changed. AgentWarden only installs updates that are signed by its publisher and arrive complete and unchanged. The details are in the audit log.'));
+    h('div', { class: 'muted', style: 'margin-top:4px' }, 'Nothing was changed. AgentWarden only installs updates that are signed by its publisher and arrive complete and unchanged. The details are in the activity record.'));
 }
 
 function body(d) {
@@ -95,12 +95,12 @@ function body(d) {
   const canInstall = works && d.can_install === true;
   return [
     h('p', { style: 'margin:0 0 8px' }, h('span', { class: 'badge ' + s[1] }, icon(s[2]), s[0])),
-    h('p', { style: 'margin:0 0 8px' }, String(d.message || '')),
+    h('p', { style: 'margin:0 0 8px' }, String(d.message || '').replace(/^Updates: (.)/, (_, c) => c.toUpperCase())), // the card's title says it already
     d.error ? h('div', { class: 'callout warn', role: 'note' }, String(d.error)) : null,
     h('dl', { class: 'kv' },
       h('dt', {}, 'This version'), h('dd', {}, String(d.current || '—')),
       d.latest ? [h('dt', {}, 'Newest version'), h('dd', {}, String(d.latest), notes ? [' · ', h('a', { href: notes, target: '_blank', rel: 'noopener noreferrer' }, 'What is new')] : null)] : null,
-      works && d.mode !== 'off' ? [h('dt', {}, 'Last looked'), h('dd', {}, d.checked ? fmtAgo(d.checked) : 'Not yet')] : null),
+      works && d.mode !== 'off' ? [h('dt', {}, 'Last looked'), h('dd', {}, d.checked ? when(d.checked, fmtAgo) : 'Not yet')] : null),
     d.test_source ? h('div', { class: 'callout warn section', role: 'note' }, 'Test mode: this copy takes updates from a test server on this PC, not from AgentWarden\'s publisher.') : null,
     works ? h('div', { class: 'row section' },
       canInstall ? h('button', { type: 'button', class: 'btn btn-primary', 'data-fkey': 'update-install', disabled: !!st.busy, onclick: install },
@@ -122,15 +122,31 @@ function updateCard() {
         : h('p', { class: 'muted' }, 'Loading…'));
 }
 
-// For the Protection page: the card only while there is something to decide or to know
-// (a new version, an update under way, one that failed, or a refusal in the last week). Null
-// otherwise: the service keeps a refusal until the next install, and Settings still shows it.
+// For the Protection page: rows only while there is something to decide or to know (a new version,
+// an update under way, one that failed, or a refusal in the last week). Null otherwise: the service
+// keeps a refusal until the next install, and Settings still shows it. An update that installs by
+// itself needs no decision while it is on its way, unless it waits for something.
 const RECENT_MS = 7 * 24 * 3600 * 1000;
+const NEWS = {
+  available: d => (d.latest ? `Version ${d.latest} is available` : 'A new version is available'), downloading: () => 'An update is being downloaded',
+  ready: () => 'An update is ready to install', installing: () => 'An update is being installed', failed: () => 'The update did not work',
+};
 function notice() {
   load(false);
   const d = st.data;
-  const refusedLately = d && d.refused && !(Date.now() - new Date(d.refused.at) > RECENT_MS);
-  return d && (['available', 'downloading', 'ready', 'installing', 'failed'].includes(d.state) || refusedLately) ? updateCard() : null;
+  if (!d) return null;
+  const onItsWay = d.mode === 'auto' && (['available', 'downloading'].includes(d.state) || (d.state === 'ready' && !d.waiting_for));
+  const news = NEWS[d.state] && !onItsWay ? NEWS[d.state](d) : null;
+  const refusedLately = d.refused && !(Date.now() - new Date(d.refused.at) > RECENT_MS);
+  if (!news && !refusedLately) return null;
+  const message = String(d.message || ''), rest = message.startsWith(news + '.') ? message.slice(news.length + 1).trim() : message; // the title said that much
+  const more = { id: 'update-open', label: 'Open Settings', onclick: () => AW.goSettings('update') };
+  const can = d.can_install === true;
+  return [
+    news ? { id: 'news', title: news, text: [rest, d.error, can ? 'Installing restarts AgentWarden for a few seconds.' : ''].filter(Boolean).join(' '),
+      buttons: [can ? { id: 'update-install', label: d.state === 'failed' ? 'Try again' : d.state === 'ready' ? 'Install now' : 'Download and install', icon: 'download', disabled: !!st.busy, onclick: install } : null, more].filter(Boolean) } : null,
+    refusedLately ? { id: 'refused', title: 'An update was refused', text: `AgentWarden did not install ${d.refused.version ? 'version ' + d.refused.version : 'a release it was offered'} because ${String(d.refused.reason || 'it failed the safety checks')}. Nothing was changed.`, buttons: [NEWS[d.state] ? null : more].filter(Boolean) } : null,
+  ].filter(Boolean);
 }
 
 AW.update = { card: updateCard, notice };
@@ -138,11 +154,14 @@ AW.update = { card: updateCard, notice };
 // Live events: follow an update as it happens instead of waiting for the next poll.
 AW.hooks.events.push(e => { if (e && e.category === 'update') load(true); });
 
-// Settings: the card sits below the page's own cards.
+// Settings: the first card of "This installation".
 const system = AW.VIEWS.system;
 if (system) {
   const { mount, update } = system;
-  system.mount = (el, ...rest) => { mount.call(system, el, ...rest); el.append(slotDiv('update', { class: 'section' })); };
+  system.mount = (el, ...rest) => {
+    mount.call(system, el, ...rest);
+    if (!(AW.settingsSlot && AW.settingsSlot('installation', 'update', 10))) el.append(slotDiv('update', { class: 'section' }));
+  };
   system.update = (el, ...rest) => { update.call(system, el, ...rest); slot(el, 'update', updateCard()); };
 }
 })();

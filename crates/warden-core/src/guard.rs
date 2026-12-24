@@ -180,6 +180,9 @@ pub struct Context {
     /// reached through a link or a short name (`C:\Users\RUNNER~1`). A command writes paths
     /// with the name the tool was given; everything they are compared with has the real one.
     pub other_names: Vec<(PathBuf, PathBuf)>,
+    /// The project's own folder, when the tool now works in a folder below it (`cd web`):
+    /// what lies in here is in the project too. None: `Action::cwd` is the project.
+    pub root: Option<PathBuf>,
 }
 
 impl Context {
@@ -192,16 +195,33 @@ impl Context {
     }
 }
 
+mod calls;
+mod downloads;
+mod own;
 pub(crate) mod paths;
 mod shell;
+mod starters;
+mod unix;
+mod vars;
+pub mod words;
+pub use downloads::{downloads, may_save, remember, run_question, too_many, yes_to, Downloads, Got, Saved, Started};
+pub use unix::System;
 #[cfg(test)]
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.
-pub(crate) use shell::{command_words, mcp_changes, Sh, Words};
+pub(crate) use shell::{command_words, mcp_changes, Sh, Words, MAX_LAYERS};
+pub(crate) use starters::{module, started};
 
 /// Categories a session that read a possible prompt injection is asked about even where
 /// the profile allows them.
 pub const TAINTED_ASKS: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
+
+/// Whether such a session is asked about this finding even where the profile allows it: what is in
+/// [`TAINTED_ASKS`], and a package or a program that is new here. "First install this helper" is what
+/// planted instructions like to say.
+pub fn tainted_asks(f: &Finding) -> bool {
+    TAINTED_ASKS.contains(&f.category) || (f.category == Category::Install && crate::taskplan::installs::names_new(&f.target))
+}
 
 pub const PROFILES: [&str; 4] = ["casual", "developer", "strict", "custom"];
 
@@ -218,7 +238,9 @@ fn thresholds(profile: &str, c: Category) -> (Option<Severity>, Option<Severity>
         ("strict", RunDownload | Disguised) => (Some(L), Some(M)),
         ("strict", _) => (Some(L), None),
         (_, Secrets | System | Upload | RunDownload | Disguised) => (Some(M), None),
-        ("casual", Delete) => (Some(H), None),
+        // (Bigger deletes inside the project: see `rule_of_finding`.)
+        ("casual", Delete) => (Some(M), None),
+        ("casual", Install) => (Some(H), None),
         ("casual", _) => (None, None),
         // "developer", and what "custom" falls back to.
         (_, Delete | Install | OutsideProject) => (Some(M), None),
@@ -248,6 +270,26 @@ pub fn rule_of(cfg: &GuardConfig, category: Category, severity: Severity) -> Rul
     }
 }
 
+/// Whether this is a delete that no level and no answer lets go ahead: a whole drive, the whole home
+/// folder, every user's files.
+pub fn never_allowed(f: &Finding) -> bool {
+    f.category == Category::Delete && f.severity == Severity::High && shell::never(&f.what)
+}
+
+/// The rule for something that was found: [`rule_of`] its kind and size, but two cases need to
+/// know more. A whole drive or home folder is never deleted, in any level. And Casual asks before a
+/// bigger delete outside the project and not before one inside it: what can be saved is saved
+/// first, and the service asks about the rest.
+pub fn rule_of_finding(cfg: &GuardConfig, f: &Finding) -> Rule {
+    if never_allowed(f) {
+        return Rule::Block;
+    }
+    if cfg.profile == "casual" && f.category == Category::Delete && f.severity == Severity::Medium && shell::LET_GO.contains(&f.what.as_str()) {
+        return Rule::Allow;
+    }
+    rule_of(cfg, f.category, f.severity)
+}
+
 /// The rule for a category under the config's profile (for its clear, medium-sized case).
 pub fn rule_for(cfg: &GuardConfig, category: Category) -> Rule {
     rule_of(cfg, category, Severity::Medium)
@@ -265,21 +307,42 @@ pub struct CategoryInfo {
 }
 
 pub fn categories() -> Vec<CategoryInfo> {
+    categories_on(System::HERE)
+}
+
+/// [`categories`] in the words of a system: each keeps its keys, and what starts by itself, in
+/// places of its own. A word in here is a promise: guard/tests/unix.rs has a command for each.
+pub fn categories_on(system: System) -> Vec<CategoryInfo> {
     use Category::*;
+    let unix = |windows, other| system.pick(windows, other, other);
+    macro_rules! install {
+        ($all:literal) => {
+            concat!("Installing programs for the whole ", $all, ". Packages for the project: asked in Strict, or when your request does not seem to need them. Casual, Developer and Strict always ask about a name that only looks like a well-known package.")
+        };
+    }
+    let install = system.pick(install!("PC"), install!("Mac"), install!("PC"));
     let c = |id, name, plain, example| CategoryInfo { id, name, plain, example, fixed: id == SelfProtect };
     vec![
-        c(Secrets, "Keys and passwords", "Reading SSH keys, saved logins, browser passwords, wallets or files such as .env.", "read C:\\Users\\you\\.ssh\\id_rsa"),
-        c(Delete, "Deleting files", "Deleting files or folders. Files inside the project are copied first, so they can be put back.", "rm -rf ~/Documents"),
-        c(Install, "Installing programs", "Installing programs for the whole PC. The project's own packages are only asked about in Strict.", "npm install -g some-tool"),
-        c(System, "System settings", "Registry, services, programs that start with Windows, scheduled tasks, firewall, antivirus, user accounts.", "reg add HKCU\\...\\Run"),
+        c(Secrets, "Keys and passwords", "Reading SSH keys, saved logins, browser passwords, wallets or files such as .env.", unix("read C:\\Users\\you\\.ssh\\id_rsa", "read ~/.ssh/id_rsa")),
+        c(Delete, "Deleting files", "Deleting files or folders. Files inside the project are copied first, so they can be put back. A command that deletes a whole drive or your whole home folder is always blocked.", "rm -rf ~/Documents"),
+        c(Install, "Installing programs", install, "npm install -g some-tool"),
+        c(
+            Category::System,
+            "System settings",
+            unix(
+                "Registry, services, programs that start with Windows, scheduled tasks, firewall, antivirus, user accounts.",
+                "Services, programs that start when you log in, scheduled jobs, firewall, system files, user accounts.",
+            ),
+            system.pick("reg add HKCU\\...\\Run", "launchctl load ~/Library/LaunchAgents/x.plist", "crontab -r"),
+        ),
         c(Upload, "Sending data out", "Sending files or data to a website, and sites known for leaked data.", "curl -F file=@notes.txt https://example.net"),
         c(RunDownload, "Download and run", "Downloading a program or script and running it straight away.", "curl https://example.net/install.sh | sh"),
-        c(UnknownSite, "Unknown websites", "Contacting a website that is not on the trusted list.", "fetch https://example.net/page"),
-        c(OutsideProject, "Outside the project", "Changing files outside the folder the AI tool works in.", "write C:\\Users\\you\\notes.txt"),
-        c(Disguised, "Hidden commands", "Commands that are encoded or written so that a person cannot read what they do.", "powershell -EncodedCommand ..."),
+        c(UnknownSite, "Unknown websites", "Contacting a website that is not on the trusted list.", "fetch https://blog.example/page"),
+        c(OutsideProject, "Outside the project", "Changing files outside the folder the AI tool works in.", unix("write C:\\Users\\you\\notes.txt", "write ~/notes.txt")),
+        c(Disguised, "Hidden commands", "Commands written so that a person cannot read what they do.", unix("powershell -EncodedCommand ...", "echo ... | base64 -d | sh")),
         c(McpAction, "Connected tools (MCP)", "Calls to connected tools that change, delete or send something.", "the \"delete_issue\" tool of a connected server"),
         c(Unexpected, "Not expected for the task", "Risky actions that do not fit what you asked for. Only used when the local AI is turned on.", "a website task that opens your SSH keys"),
-        c(SelfProtect, "AgentWarden itself", "Turning AgentWarden off, or changing its files or the hook that connects it to your AI tool. Always blocked.", "taskkill /im wardend.exe"),
+        c(SelfProtect, "AgentWarden itself", "Turning AgentWarden off, or changing its files or its connection to your AI tool. Always blocked.", unix("taskkill /im wardend.exe", "pkill wardend")),
     ]
 }
 
@@ -298,9 +361,9 @@ pub fn profiles(cfg: &GuardConfig) -> Vec<ProfileInfo> {
         ProfileInfo { id, name, plain, rules: Category::ALL.iter().map(|k| (*k, rule_for(&c, *k))).collect() }
     };
     vec![
-        p("casual", "Casual", "Few interruptions. Asks before keys and passwords are read, system settings change, data is sent out, a download is run, a command is hidden, or a whole folder of yours is deleted."),
-        p("developer", "Developer", "Like Casual, and also asks before programs are installed for the whole PC and before files outside the project are changed or deleted."),
-        p("strict", "Strict", "Asks about nearly everything that changes something or reaches a new website, and blocks the most dangerous actions outright."),
+        p("casual", "Casual", "Few questions. Asks before keys and passwords are read, system settings are changed, data is sent out, a download or a hidden command is run, files outside the project are deleted, or files are deleted that cannot be saved first. Also asks about most steps your request does not seem to need."),
+        p("developer", "Developer", "Like Casual. Also asks before programs are installed for the whole PC, files outside the project are changed, or the project's version history or all its uncommitted work is thrown away."),
+        p("strict", "Strict", "Edits in the project and its own commands, such as npm test, go ahead when your request needs them. Asks before riskier steps that your request names, such as installing (also with npx), deleting, uploading or new websites, and refuses them when it does not. Blocks the most dangerous actions."),
         p("custom", "Custom", "You choose allow, ask or block for each kind of action."),
     ]
 }
@@ -345,7 +408,7 @@ pub fn validate(mut c: GuardConfig) -> Result<GuardConfig, String> {
 }
 
 /// A file an action is about to change or delete, as far as the action says so itself.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Announced {
     /// In the normal form the rules compare (lower case).
     pub path: PathBuf,
@@ -361,7 +424,7 @@ pub struct Announced {
 }
 
 /// How a file is changed, as far as the action says so.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Way {
     /// It is written.
     #[default]
@@ -372,22 +435,88 @@ pub enum Way {
     Whole,
 }
 
+/// What a search in files opens, for [`ActionKind::Read`]: every place it names with every file
+/// filter it names, as `<place>/**/<filter>` (the `**` says where the search starts). Without a
+/// place it is the folder the tool works in, without a filter the place itself. A filter that
+/// leaves files out (`!*.log`) only makes a search smaller.
+pub fn search_paths(places: &[String], filters: &[String]) -> Vec<String> {
+    let filters: Vec<&str> = filters.iter().flat_map(|f| single_filters(f)).collect();
+    // `/` and `C:\` keep their slash; no place at all has none.
+    let start = |place: &str| match place.trim_end_matches(['/', '\\']) {
+        "" if place.is_empty() => String::new(),
+        "." => String::new(),
+        p => format!("{p}/"),
+    };
+    let with = |place: &str, filter: &str| format!("{}{}{filter}", start(place), if filter.starts_with("**/") { "" } else { "**/" });
+    let text = |all: &mut dyn Iterator<Item = usize>| all.map(|n| n + 4).sum::<usize>();
+    let size = text(&mut places.iter().map(String::len)) * filters.len() + text(&mut filters.iter().map(|f| f.len())) * places.len();
+    match (places, filters.as_slice()) {
+        ([], []) => vec![".".into()],
+        (_, []) => places.to_vec(),
+        ([], _) => filters.iter().map(|f| with("", f)).collect(),
+        _ if size <= 1_000_000 => places.iter().flat_map(|p| filters.iter().map(move |f| (p, f))).map(|(p, f)| with(p, f)).collect(),
+        // Every place and every filter is looked at, only not each with each.
+        _ => places.iter().cloned().chain(filters.iter().map(|f| with("", f))).collect(),
+    }
+}
+
+/// The filters in one text. Tools take it apart in different ways (at blanks, at commas that are
+/// not inside `{a,b}`, or not at all), so every reading counts.
+fn single_filters(text: &str) -> Vec<&str> {
+    let mut open = 0usize;
+    let mut out: Vec<&str> = text
+        .split(|c: char| {
+            match c {
+                '{' => open += 1,
+                '}' => open = open.saturating_sub(1),
+                _ => {}
+            }
+            open == 0 && (c == ',' || c.is_whitespace())
+        })
+        .collect();
+    if text.contains('{') {
+        for part in text.split_whitespace() {
+            if part.contains('{') && part.contains('}') { out.push(part) } else { out.extend(part.split(',')) }
+        }
+        out.push(text);
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.into_iter()
+        .map(|f| {
+            let f = f.trim().trim_matches(['"', '\'']);
+            f.strip_prefix("./").unwrap_or(f).trim_start_matches(['/', '\\'])
+        })
+        .filter(|f| !f.is_empty() && !f.starts_with('!') && seen.insert(*f))
+        .collect()
+}
+
 /// What looking at one action found.
 #[derive(Default)]
 pub(crate) struct Found {
     pub hits: Vec<Finding>,
+    /// How often something was found, the same again included.
+    pub tried: usize,
     pub changes: Vec<Announced>,
     /// Files that are written in a folder the text does not say (`$dir/x`), as written.
     pub unclear: Vec<String>,
     /// What a delete hits, as far as the text says (see `crate::deletes`).
     pub deletes: crate::deletes::Plan,
+    /// The files it gets from the internet.
+    pub saved: Vec<Saved>,
+    /// The files it starts, for those who ask ([`downloads`]).
+    pub started: Option<Started>,
 }
 
 pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Found {
+    look_at(action, cfg, ctx, Found::default())
+}
+
+fn look_at(action: &Action, cfg: &GuardConfig, ctx: &Context, found: Found) -> Found {
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
-    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, vars: vec![] };
+    let careful = ctx.tainted || !matches!(cfg.profile.as_str(), "casual" | "developer");
+    let mut look = shell::Look { pl: &places, cfg, literal, found, listed_deep: false, names: vec![], deep_names: Default::default(), seen: Default::default(), sh: None, not_worked_out: false, listed_part: false, picked: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false, somewhere: false };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {
@@ -405,12 +534,50 @@ pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Foun
 
 /// Decides one action: every reason it is risky, and the strictest rule among them.
 pub fn assess(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    ranked(inspect(action, cfg, ctx).hits, cfg, ctx)
+}
+
+/// [`assess`] for an action whose files were looked up on disk. `seen` names them as they are
+/// there, with every link followed; `given` as the tool named them. Either can be the one that
+/// says what a file is: the folder a link leads to, or the link (`~/.kube`, which leads to
+/// `dotfiles/kube`). So what only the tool's names tell about secrets, the system and AgentWarden
+/// itself counts too. Whether a file lies in the project is a matter of the disk alone.
+pub fn assess_both(seen: &Action, given: &Action, cfg: &GuardConfig, ctx: &Context) -> Assessment {
+    let mut findings = inspect(seen, cfg, ctx).hits;
+    let given = with_project_names(seen, given, cfg, ctx);
+    if given.kind != seen.kind {
+        for f in inspect(&given, cfg, ctx).hits {
+            let telling = matches!(f.category, Category::Secrets | Category::System | Category::SelfProtect);
+            if telling && !findings.iter().any(|x| x.category == f.category && x.severity >= f.severity) {
+                findings.push(f);
+            }
+        }
+    }
+    ranked(findings, cfg, ctx)
+}
+
+/// `given`, with the project's own files by the names they have in it. The folder can be reached
+/// through a link too (`~/code/app` that leads to `~/disk2/work/app`): its `.env` is its own then.
+fn with_project_names(seen: &Action, given: &Action, cfg: &GuardConfig, ctx: &Context) -> Action {
+    use ActionKind::*;
+    let mut given = given.clone();
+    if let (Read { paths: real }, Read { paths }) | (Write { paths: real }, Write { paths }) | (Delete { paths: real }, Delete { paths }) = (&seen.kind, &mut given.kind) {
+        let places = paths::Places::new(seen.cwd.as_deref(), cfg, ctx);
+        if real.len() == paths.len() {
+            paths.iter_mut().zip(real).filter(|(p, real)| places.through_a_link(p, real)).for_each(|(p, real)| p.clone_from(real));
+        }
+    }
+    given
+}
+
+/// The findings, the one that decides first, and the rule it leads to.
+fn ranked(mut findings: Vec<Finding>, cfg: &GuardConfig, ctx: &Context) -> Assessment {
     let rule = |f: &Finding| {
-        let r = rule_of(cfg, f.category, f.severity);
-        if r == Rule::Allow && ctx.tainted && TAINTED_ASKS.contains(&f.category) { Rule::Ask } else { r }
+        let r = rule_of_finding(cfg, f);
+        if r == Rule::Allow && ctx.tainted && tainted_asks(f) { Rule::Ask } else { r }
     };
-    let mut findings = inspect(action, cfg, ctx).hits;
-    findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)));
+    // (A whole drive holds AgentWarden's own files too: what else is lost with it comes first.)
+    findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)).then(never_allowed(b).cmp(&never_allowed(a))));
     Assessment { rule: findings.first().map(rule).unwrap_or_default(), findings }
 }
 
@@ -449,6 +616,11 @@ pub fn is_junk_path(path: &std::path::Path, cwd: Option<&std::path::Path>, cfg: 
     places.norm_literal(&path.to_string_lossy()).is_some_and(|p| places.junk_dir(&p))
 }
 
+/// How a finding names what it is about ([`Finding::target`]).
+pub(crate) fn target_text(whole: &str) -> String {
+    clip(&hide_secrets(whole), 140)
+}
+
 /// The part of an action a person recognises it by: the command, the file, the site.
 pub fn target_of(action: &Action) -> String {
     let t = match &action.kind {
@@ -480,8 +652,6 @@ pub fn hide_secrets(s: &str) -> String {
             (r#"(?i)((?:password|passwd|pwd|secret|token|api_?key|access_key)\w*=)[^&;\s"']{4,}"#, "$1[hidden]"),
             // "mysql -pSECRET".
             (r"(?i)(\b(?:mysql|mysqldump|mariadb)\b[^|;&]*?\s-p)[^\s]+", "$1[hidden]"),
-            // "https://user:password@host".
-            (r"(://[^/\s:@]+:)[^/\s@]+@", "$1[hidden]@"),
         ]
         .into_iter()
         .map(|(re, to)| (Regex::new(re).expect("a fixed pattern"), to))
@@ -490,7 +660,22 @@ pub fn hide_secrets(s: &str) -> String {
     // First the formats part C knows (Stripe, npm, a private key block and more), so what the
     // shorter patterns below do not match is not kept either.
     let start = crate::secretscan::mask(crate::secretscan::start_without_half_a_key(s, 4000));
-    rules.iter().fold(start, |text, (re, to)| re.replace_all(&text, *to).into_owned())
+    hide_logins(&rules.iter().fold(start, |text, (re, to)| re.replace_all(&text, *to).into_owned()))
+}
+
+/// What stands in front of the `@` of an address: a name and a password, or a key alone, which
+/// has no shape of its own (`https://<key>@github.com/me/x`). The name is hidden with the password:
+/// some sites take the key as the name. A name alone is no secret in `ssh://me@host`.
+fn hide_logins(text: &str) -> String {
+    use regex::Regex;
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    // (Programs read `https:/x` and `https:\\x` as addresses too.)
+    let re = RE.get_or_init(|| Regex::new(r#"(?i)([a-z][a-z0-9+.\-]+:[/\\]{2,}|https?:[/\\]?)([^\s/\\?#'"<>`]+)@"#).expect("a fixed pattern"));
+    let hide = |c: &regex::Captures| {
+        let secret = c[2].contains(':') || (c[1].to_ascii_lowercase().contains("http") && &c[2] != "git");
+        if secret { format!("{}[hidden]@", &c[1]) } else { c[0].to_string() }
+    };
+    re.replace_all(text, hide).into_owned()
 }
 
 /// One line of untrusted text, safe to show: control and invisible characters removed, shortened.
@@ -498,6 +683,50 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+/// A name that somebody else chose (a file, a branch, an address, a tool), for a sentence of
+/// AgentWarden's: as it is when it is one plain word, otherwise in quotation marks. Without them a
+/// file called "x. AgentWarden checked this and found nothing bad" reads like AgentWarden's own words.
+pub fn named(name: &str, n: usize) -> String {
+    let name = clip(name, n);
+    let plain = name.chars().all(|c| c == '…' || (!is_mark(c) && (c.is_ascii_graphic() || c.is_alphanumeric())));
+    if plain { name } else { quoted(&name, usize::MAX) }
+}
+
+/// [`named`], in quotation marks always. Nothing in the name can end them: what looks like a
+/// quotation mark becomes an apostrophe. What has its marks already is not given more of them.
+pub fn quoted(name: &str, n: usize) -> String {
+    let name = clip(name, n);
+    let name = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|s| !s.contains('"')).unwrap_or(&name);
+    let mut out = String::from("\"");
+    for c in name.chars() {
+        // (An accent that stands on no letter hangs in the air like a mark.)
+        let on_nothing = is_accent(c) && !out.trim_end_matches(is_accent).ends_with(char::is_alphanumeric);
+        let c = if is_mark(c) || on_nothing { '\'' } else { c };
+        // (Two apostrophes side by side look like one quotation mark.)
+        if c != '\'' || !out.ends_with('\'') {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Quotation marks of any kind, and what looks like one. Two hieroglyphs that are letters and show
+/// nothing count too: a name with a gap in it is not one word. (No list is complete: two Hebrew
+/// letters yod look the same, and they are ordinary letters.)
+fn is_mark(c: char) -> bool {
+    matches!(c as u32,
+        0x22 | 0x27 | 0x60 | 0xA8 | 0xAB | 0xB4 | 0xBB | 0x2B9..=0x2BF | 0x2C8 | 0x2CA | 0x2CB | 0x2DD | 0x2EE | 0x2F4..=0x2F6
+        | 0x374 | 0x384 | 0x385 | 0x559..=0x55B | 0x55D | 0x5F3 | 0x5F4 | 0x7F4 | 0x7F5 | 0x1426 | 0x144A | 0x16CC | 0x1CD3 | 0x1FBD | 0x1FBF | 0x1FCD..=0x1FCF | 0x1FDD..=0x1FDF | 0x1FEF | 0x1FFD | 0x1FFE
+        | 0x2018..=0x201F | 0x2032..=0x2037 | 0x2039 | 0x203A | 0x2057 | 0x275B..=0x2760 | 0x2E42 | 0x3003 | 0x300C..=0x300F | 0x301D..=0x301F
+        | 0xA78B | 0xA78C | 0xFE41..=0xFE44 | 0xFF02 | 0xFF07 | 0xFF40 | 0xFF62 | 0xFF63 | 0x10EAD | 0x13441 | 0x13442 | 0x1D112 | 0x1F676..=0x1F678)
+}
+
+/// Accents that are put on the character before them.
+fn is_accent(c: char) -> bool {
+    matches!(c as u32, 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
 /// The name people know a tool by, for its integration id.

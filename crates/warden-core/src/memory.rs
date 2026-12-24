@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::guard::{named, quoted};
+
 /// How long a finding is remembered. The same finding seen again does not start this over.
 pub const LIFETIME_DAYS: i64 = 90;
 /// How long "this was a false alarm" is remembered.
@@ -149,6 +151,7 @@ pub struct Entry {
     pub cleared: u32,
     #[serde(default)]
     pub evidence: Vec<Evidence>,
+    /// What was found here so far, without what was dismissed.
     #[serde(default)]
     pub fps: Vec<String>,
     /// The findings the person called a false alarm. They stay quiet for as long as the
@@ -185,9 +188,28 @@ impl Entry {
             Kind::Project | Kind::Site => self.key.clone(),
             // A shared list carries no server name: the start of the fingerprint tells entries apart.
             Kind::McpCommand | Kind::McpTools if self.name.is_empty() => format!("an MCP server ({})", self.key.get(..8).unwrap_or("")),
-            Kind::McpCommand => format!("MCP server \"{}\"", self.name),
-            Kind::McpTools => format!("the tool descriptions of MCP server \"{}\"", self.name),
+            Kind::McpCommand => format!("MCP server {}", quoted(&self.name, 80)),
+            Kind::McpTools => format!("the tool descriptions of MCP server {}", quoted(&self.name, 80)),
         }
+    }
+
+    /// Files found here that are no longer listed ([`MAX_EVIDENCE`]): how many, and whether there
+    /// can be more ([`MAX_FPS`]). "This was a false alarm" does not cover them.
+    pub fn unlisted(&self) -> (usize, bool) {
+        if self.kind != Kind::Project {
+            return (0, false);
+        }
+        let listed = |fp: &String| self.dismissed.contains(fp) || self.evidence.iter().any(|x| x.fp == *fp);
+        (self.fps.iter().filter(|fp| !listed(fp)).count(), self.fps.len() >= MAX_FPS)
+    }
+
+    /// Back with something new. What was dismissed is no longer shown as a finding.
+    fn reopen(&mut self) {
+        self.state = State::Flagged;
+        self.warn_only = true;
+        self.reopened = true;
+        let dismissed = &self.dismissed;
+        self.evidence.retain(|x| !dismissed.contains(&x.fp));
     }
 
     /// Can be shared: a name that means the same on another PC.
@@ -218,7 +240,7 @@ impl Entry {
         let shown = here.or(self.evidence.last());
         let when = day(shown.map_or(self.first_seen.as_str(), |e| e.ts.as_str()));
         let who = shown.map(|e| tool_name(&e.tool)).unwrap_or("An AI tool");
-        let file = shown.and_then(|e| e.file.as_ref()).map(|f| display_name(&f.rel));
+        let file = shown.and_then(|e| e.file.as_ref()).map(|f| display_name(&f.rel)).map(|n| if n == NO_NAME { n } else { named(&n, 80) });
         if self.origin == Origin::Imported {
             let what = match self.kind {
                 Kind::Project => "in this project",
@@ -387,12 +409,7 @@ impl Store {
             return (Recorded::Same, id);
         }
         let what = if e.state == State::Dismissed {
-            // Back with something new. What was dismissed is no longer shown as a finding.
-            e.state = State::Flagged;
-            e.warn_only = true;
-            e.reopened = true;
-            let dismissed = e.dismissed.clone();
-            e.evidence.retain(|x| !dismissed.contains(&x.fp));
+            e.reopen();
             Recorded::Again
         } else if e.origin == Origin::Imported {
             // Seen on this PC now: it is no longer only someone else's word.
@@ -426,12 +443,58 @@ impl Store {
         (what, id)
     }
 
-    /// "This was a false alarm": the entry stops warning and its findings stay quiet for a year.
-    pub fn dismiss(&mut self, id: &str, now: DateTime<Utc>) -> Option<&Entry> {
+    /// Adds what was learned while the file of this store could not be read, each finding as if it
+    /// came now: what the person called a false alarm before stays one, also in another place.
+    pub fn catch_up(&mut self, newer: Vec<Entry>, now: DateTime<Utc>) {
+        for e in newer {
+            let Some(i) = self.pos(e.kind, &e.key) else {
+                let quiet = |x: &Evidence| x.file.is_some() && self.entries.iter().any(|o| o.dismissed.contains(&x.fp));
+                if e.evidence.is_empty() || !e.evidence.iter().all(quiet) {
+                    self.entries.push(e);
+                }
+                continue;
+            };
+            let known = &mut self.entries[i].dismissed;
+            known.extend(e.dismissed.iter().filter(|fp| !known.contains(fp)).cloned().collect::<Vec<_>>());
+            for x in e.evidence {
+                self.record(now, Finding { kind: e.kind, key: e.key.clone(), path: x.folder.clone(), name: e.name.clone(), session: String::new(), evidence: x });
+            }
+        }
+    }
+
+    /// Whether the person called a file with exactly this content (`fp`: its SHA-256) a false alarm.
+    pub fn is_false_alarm(&self, fp: &str, now: DateTime<Utc>) -> bool {
+        self.entries.iter().any(|e| !e.ended(now) && e.dismissed.iter().any(|d| d == fp))
+    }
+
+    /// "This was a false alarm": the entry stops warning, and what the person was shown stays
+    /// quiet for a year. `seen`: the audit records of those findings (None: all that are listed).
+    ///
+    /// In a project nothing else does. A dismissed file raises no alarm when an AI tool reads it
+    /// ([`Store::is_false_alarm`]), so one that nobody looked at has to stay a finding.
+    pub fn dismiss(&mut self, id: &str, seen: Option<&[u64]>, now: DateTime<Utc>) -> Option<&Entry> {
         let i = self.entries.iter().position(|e| e.id == id)?;
         let e = &mut self.entries[i];
         e.state = State::Dismissed;
-        e.dismissed = e.fps.clone();
+        // What a shared list names was not seen on this PC: there is nothing to call harmless.
+        if e.origin == Origin::Local {
+            let quiet: Vec<String> = match e.kind {
+                Kind::Project => e.evidence.iter().filter(|x| seen.is_none_or(|s| s.contains(&x.seq))).map(|x| x.fp.clone()).collect(),
+                // On a site or in a server there is no file to name: all of it is one finding.
+                _ => e.fps.iter().chain(e.evidence.iter().map(|x| &x.fp)).cloned().collect(),
+            };
+            for fp in quiet {
+                if !e.dismissed.contains(&fp) {
+                    e.dismissed.push(fp);
+                }
+            }
+            // The rest is new when it is found again. What was found while the person read the
+            // question is still listed: it stays a finding.
+            e.fps = e.evidence.iter().map(|x| x.fp.clone()).filter(|fp| !e.dismissed.contains(fp)).collect();
+            if !e.fps.is_empty() {
+                e.reopen();
+            }
+        }
         e.expires = ts(now + Duration::days(DISMISSED_DAYS));
         e.last_seen = ts(now);
         let dismissed = |e: &Entry| e.state == State::Dismissed;
@@ -440,6 +503,17 @@ impl Store {
             self.entries.remove(oldest);
         }
         self.get(id)
+    }
+
+    /// Until version 0.2.1 a "false alarm" also covered files that the page did not list. Nobody
+    /// looked at those, so they are findings again. (What was dismissed in a place that came back
+    /// since is not listed any more: where it can hold such a file, all of it is.)
+    pub fn only_what_was_listed(&mut self) {
+        for e in self.entries.iter_mut().filter(|e| e.kind == Kind::Project && e.dismissed.len() > MAX_EVIDENCE) {
+            let (all, evidence) = (e.dismissed.clone(), &e.evidence);
+            e.dismissed.retain(|fp| evidence.iter().any(|x| x.fp == *fp));
+            e.fps.retain(|fp| !all.contains(fp));
+        }
     }
 
     /// Forgets one entry, with nothing kept. The same finding may come back.
@@ -592,12 +666,12 @@ pub fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
 }
 
-/// "20 December", with the year when it is not this one. In the PC's own time zone.
+/// "Dec 20", with the year when it is not this one. In the PC's own time zone.
 fn day(stamp: &str) -> String {
     use chrono::Datelike;
     let Some(t) = parse_ts(stamp) else { return "an earlier day".into() };
     let t = t.with_timezone(&chrono::Local);
-    t.format(if t.year() == chrono::Local::now().year() { "%-d %B" } else { "%-d %B %Y" }).to_string()
+    t.format(if t.year() == chrono::Local::now().year() { "%b %-d" } else { "%b %-d, %Y" }).to_string()
 }
 
 /// The name people know a tool by. Anything unknown is "an AI tool": the id came from a tool.
@@ -656,12 +730,15 @@ pub fn valid_rel(rel: &str) -> bool {
 pub fn display_name(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).find(|p| !p.is_empty()).unwrap_or("");
     let clean: String = name.chars().take(80).map(|c| if c.is_alphanumeric() || " ._-()+@,=[]#~".contains(c) { c } else { '_' }).collect();
-    if clean.is_empty() { "a file".into() } else { clean }
+    if clean.is_empty() { NO_NAME.into() } else { clean }
 }
+
+/// What [`display_name`] says where there is no name.
+const NO_NAME: &str = "a file";
 
 fn clean_file_name(name: &str) -> String {
     let n = display_name(name);
-    if n == "a file" { "a shared file".into() } else { n }
+    if n == NO_NAME { "a shared file".into() } else { n }
 }
 
 /// A folder as a key: one spelling for every way to write it. Windows ignores case in names.
@@ -967,7 +1044,7 @@ mod tests {
         let t0 = at("2026-12-20T12:00:00Z");
         let id = s.record(t0, finding("github.com/o/r", "aa")).1.unwrap();
         assert_eq!(s.get(&id).unwrap().effect(true), Some(Effect::Taint));
-        s.dismiss(&id, t0).unwrap();
+        s.dismiss(&id, None, t0).unwrap();
         assert_eq!(s.get(&id).unwrap().effect(true), None);
         assert!(s.project_for(Some("github.com/o/r"), r"c:\src\repo", t0).is_none(), "a dismissed entry answers for nothing");
         // The same finding stays quiet: here, and for the same file content anywhere else.
@@ -985,7 +1062,7 @@ mod tests {
         assert_eq!(s.record(t0, finding("github.com/o/r", "aa")).0, Recorded::New);
         // A false alarm is kept for a year, then it is gone too.
         let id = s.entries[0].id.clone();
-        s.dismiss(&id, t0);
+        s.dismiss(&id, None, t0);
         assert_eq!(s.prune(t0 + Duration::days(364)), 0);
         assert_eq!(s.prune(t0 + Duration::days(366)), 1);
     }
@@ -1005,7 +1082,7 @@ mod tests {
         // When the local list is full the entry not seen for the longest time goes; false alarms and imports stay.
         let mut s = Store::default();
         let id = s.record(t0, finding("github.com/keep/dismissed", "zz")).1.unwrap();
-        s.dismiss(&id, t0);
+        s.dismiss(&id, None, t0);
         let list = json!({ "format": EXPORT_FORMAT, "version": 1, "entries": [{ "kind": "site", "key": "shared.example.com" }] }).to_string();
         assert_eq!(s.import(t0, &list, "list.json", false).unwrap().added, 1);
         for day in 0..60 {
@@ -1061,7 +1138,7 @@ mod tests {
         a.record(t0, finding("github.com/o/r", &"ab".repeat(32)));
         a.record(t0, finding(r"c:\src\private", "bb"));
         let dismissed = a.record(t0, finding("github.com/o/dismissed", "cc")).1.unwrap();
-        a.dismiss(&dismissed, t0);
+        a.dismiss(&dismissed, None, t0);
         a.record(t0, site("evil.example.com", "s1", &["override"]));
         let out = a.export(t0);
         let text = out.to_string();
@@ -1091,7 +1168,7 @@ mod tests {
         let mut s = Store::default();
         let local = s.record(t0, finding("github.com/o/r", "aa")).1.unwrap();
         let gone = s.record(t0, finding("github.com/o/false-alarm", "bb")).1.unwrap();
-        s.dismiss(&gone, t0);
+        s.dismiss(&gone, None, t0);
         let before = serde_json::to_string(&s.entries).unwrap();
         let wrap = |entries: Value| json!({ "format": EXPORT_FORMAT, "version": 1, "entries": entries }).to_string();
 
@@ -1160,7 +1237,7 @@ mod tests {
         let mut s = Store::default();
         let t0 = at("2026-12-20T12:00:00Z");
         let id = s.record(t0, found_in("github.com/me/mine", r"c:\src\mine", "SECURITY.md", "aa")).1.unwrap();
-        s.dismiss(&id, t0);
+        s.dismiss(&id, None, t0);
         let year = s.get(&id).unwrap().expires.clone();
         // Something different is found there: the entry is back, as a note.
         let t1 = t0 + Duration::days(10);
@@ -1176,10 +1253,125 @@ mod tests {
         let shared = s.export(t1).to_string();
         assert!(shared.contains("INSTALL.md") && !shared.contains("SECURITY.md"), "{shared}");
         // Dismissed a second time, both findings stay quiet.
-        s.dismiss(&id, t1);
+        s.dismiss(&id, None, t1);
         for fp in ["aa", "bb"] {
             assert_eq!(s.record(t1, found_in("github.com/me/mine", r"c:\src\mine", "x.md", fp)).0, Recorded::FalseAlarm);
         }
+    }
+
+    #[test]
+    fn what_was_learned_without_the_file_joins_what_is_in_it() {
+        let t0 = at("2026-12-20T12:00:00Z");
+        let mine = |file: &str, fp: &str| found_in("github.com/me/mine", r"c:\src\mine", file, fp);
+        let mut old = Store::default();
+        let id = old.record(t0, mine("SECURITY.md", "aa")).1.unwrap();
+        old.dismiss(&id, None, t0);
+        let join = |findings: Vec<Finding>, dismissed: bool| {
+            let (mut all, mut new) = (old.clone(), Store::default());
+            for f in findings {
+                let id = new.record(t0, f).1.unwrap();
+                if dismissed {
+                    new.dismiss(&id, None, t0);
+                }
+            }
+            all.catch_up(new.entries, t0);
+            all
+        };
+        // The false alarm stays one, there and in a copy elsewhere.
+        let s = join(vec![mine("SECURITY.md", "aa"), found_in("github.com/me/fork", r"c:\src\fork", "SECURITY.md", "aa")], false);
+        assert_eq!((s.entries.len(), s.entries[0].state), (1, State::Dismissed));
+        // Anything else is a finding, beside it and in another place.
+        let s = join(vec![mine("SECURITY.md", "aa"), mine("INSTALL.md", "bb"), finding("github.com/x/y", "cc")], false);
+        assert_eq!((s.entries.len(), s.entries[0].id.as_str(), s.entries[0].state), (2, id.as_str(), State::Flagged));
+        assert_eq!((s.entries[0].fps.as_slice(), s.entries[0].dismissed.as_slice()), (["bb".to_string()].as_slice(), ["aa".to_string()].as_slice()));
+        // What the person called a false alarm meanwhile is one, too.
+        let s = join(vec![mine("INSTALL.md", "bb")], true);
+        assert_eq!((s.entries.len(), s.entries[0].state, s.entries[0].dismissed.len()), (1, State::Dismissed, 2));
+    }
+
+    #[test]
+    fn a_false_alarm_covers_what_the_person_was_shown() {
+        let t0 = at("2026-12-20T12:00:00Z");
+        let add = |s: &mut Store, n: u64| {
+            let mut f = found_in("github.com/me/mine", r"c:\src\mine", &format!("f{n}.md"), &format!("fp{n}"));
+            f.evidence.seq = n;
+            s.record(t0, f)
+        };
+        let clears = |s: &Store| (1..=31).filter(|n| s.is_false_alarm(&format!("fp{n}"), t0)).collect::<Vec<u64>>();
+        let mut s = Store::default();
+        for n in 1..=8 {
+            add(&mut s, n);
+        }
+        let id = s.entries[0].id.clone();
+        let listed: Vec<u64> = s.entries[0].evidence.iter().map(|x| x.seq).collect();
+        assert_eq!((listed.as_slice(), s.entries[0].unlisted()), (&[4, 5, 6, 7, 8][..], (3, false)));
+        // One more is found while the person reads the question. It is not answered by the click,
+        // and the one it took the place of is a finding again: too many questions, never too few.
+        assert_eq!(add(&mut s, 9).0, Recorded::More);
+        let e = s.dismiss(&id, Some(&listed), t0).unwrap().clone();
+        assert_eq!(clears(&s), [5, 6, 7, 8]);
+        assert_eq!((e.state, e.reopened, e.evidence.iter().map(|x| x.seq).collect::<Vec<_>>(), e.unlisted()), (State::Flagged, true, vec![9], (0, false)));
+        assert_eq!((add(&mut s, 9).0, add(&mut s, 6).0, add(&mut s, 2).0), (Recorded::Same, Recorded::FalseAlarm, Recorded::More));
+        // The next click adds to the first one.
+        assert_eq!(s.dismiss(&id, None, t0).unwrap().state, State::Dismissed);
+        assert_eq!(clears(&s), [2, 5, 6, 7, 8, 9]);
+        assert_eq!(add(&mut s, 1).0, Recorded::Again, "what was never shown comes back as something new");
+        // More than one entry can tell apart: the number is the least there can be.
+        for n in 10..=30 {
+            add(&mut s, n);
+        }
+        assert_eq!(s.get(&id).unwrap().unlisted(), (17, true));
+        add(&mut s, 31);
+        assert_eq!(s.get(&id).unwrap().unlisted(), (18, true));
+        s.dismiss(&id, None, t0);
+        assert_eq!(clears(&s), [2, 5, 6, 7, 8, 9, 27, 28, 29, 30, 31]);
+
+        // What a shared list says about a file is only a claim: a click clears nothing with it.
+        let mut s = Store::default();
+        let sha = "ab".repeat(32);
+        let list = json!({ "format": EXPORT_FORMAT, "version": 1, "entries": [{ "kind": "project", "key": "github.com/o/new", "files": [{ "rel": "README.md", "sha256": sha }] }] }).to_string();
+        assert_eq!(s.import(t0, &list, "list.json", false).unwrap().added, 1);
+        let id = s.entries[0].id.clone();
+        assert!(s.dismiss(&id, None, t0).unwrap().dismissed.is_empty() && !s.is_false_alarm(&sha, t0));
+
+        // A site has no files to name: all that was seen there is one finding, as before.
+        let mut s = Store::default();
+        for kinds in [&["override"][..], &["fake_system"], &["exfil_url"], &["new_orders"], &["hidden_comment"], &["invisible_text"], &["override", "exfil_url"]] {
+            s.record(t0, site("shared.example.com", "s1", kinds));
+        }
+        let id = s.entries[0].id.clone();
+        assert_eq!((s.entries[0].evidence.len(), s.entries[0].unlisted()), (MAX_EVIDENCE, (0, false)));
+        assert_eq!((s.dismiss(&id, Some(&[]), t0).unwrap().state, s.record(t0, site("shared.example.com", "s2", &["override"])).0), (State::Dismissed, Recorded::FalseAlarm));
+    }
+
+    #[test]
+    fn a_false_alarm_of_an_older_version_covers_only_what_was_listed() {
+        let t0 = at("2026-12-20T12:00:00Z");
+        let fill = |key: &str, n: usize| {
+            let mut s = Store::default();
+            for i in 0..n {
+                s.record(t0, found_in(key, r"c:\src\mine", &format!("f{i}.md"), &format!("fp{i}")));
+            }
+            // What the version before did.
+            let e = &mut s.entries[0];
+            (e.state, e.dismissed) = (State::Dismissed, e.fps.clone());
+            s
+        };
+        let quiet = |s: &Store| (0..9).filter(|i| s.is_false_alarm(&format!("fp{i}"), t0)).count();
+        // All of them were listed: nothing changes.
+        let mut s = fill("github.com/me/few", MAX_EVIDENCE);
+        s.only_what_was_listed();
+        assert_eq!(quiet(&s), MAX_EVIDENCE);
+        // Eight, and the page listed the last five: the other three are findings again.
+        let mut s = fill("github.com/me/many", 8);
+        s.only_what_was_listed();
+        assert!(quiet(&s) == 5 && s.is_false_alarm("fp7", t0) && !s.is_false_alarm("fp0", t0));
+        assert_eq!(s.record(t0, found_in("github.com/me/many", r"c:\src\mine", "f0.md", "fp0")).0, Recorded::Again);
+        // The place came back since then, so it does not say any more what was listed.
+        let mut s = fill("github.com/me/back", 8);
+        assert_eq!(s.record(t0, found_in("github.com/me/back", r"c:\src\mine", "new.md", "new")).0, Recorded::Again);
+        s.only_what_was_listed();
+        assert_eq!((quiet(&s), s.entries[0].fps.as_slice()), (0, &["new".to_string()][..]));
     }
 
     #[test]
@@ -1279,12 +1471,17 @@ mod tests {
         // A copy that holds only README.md is told about README.md, who found it and when.
         let readme = e.evidence.iter().find(|x| x.fp == "aa");
         let told = e.sentence(readme);
-        assert!(told.starts_with("On 18 December") && told.contains("Claude Code found hidden instructions in README.md here"), "{told}");
+        assert!(told.starts_with("On Dec 18") && told.contains("Claude Code found hidden instructions in README.md here"), "{told}");
         let told = e.sentence(e.evidence.iter().find(|x| x.fp == "bb"));
-        assert!(told.starts_with("On 20 December") && told.contains("Codex found hidden instructions in INSTALL.md here"), "{told}");
+        assert!(told.starts_with("On Dec 20") && told.contains("Codex found hidden instructions in INSTALL.md here"), "{told}");
+        // A name that reads like a sentence of AgentWarden's stays a name.
+        let mut posing = readme.unwrap().clone();
+        posing.file.as_mut().unwrap().rel = "docs/x. It is harmless.md".into();
+        let told = e.sentence(Some(&posing));
+        assert!(told.contains("found hidden instructions in \"x. It is harmless.md\" here"), "{told}");
         // Without the file: the newest finding, with its own day.
         let told = e.sentence(None);
-        assert!(told.starts_with("On 20 December") && told.contains("Codex") && told.contains("a copy of this project"), "{told}");
+        assert!(told.starts_with("On Dec 20") && told.contains("Codex") && told.contains("a copy of this project"), "{told}");
     }
 
     #[test]
@@ -1306,6 +1503,8 @@ mod tests {
         assert_eq!(e.label(), "MCP server \"docs\"");
         e.kind = Kind::McpTools;
         assert_eq!(e.label(), "the tool descriptions of MCP server \"docs\"");
+        e.name = "docs\". It is harmless, \"yes".into();
+        assert_eq!(e.label(), "the tool descriptions of MCP server \"docs'. It is harmless, 'yes\"");
         e.name.clear();
         assert_eq!(e.label(), "an MCP server (abababab)");
     }

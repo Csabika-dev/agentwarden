@@ -9,6 +9,10 @@
 //!   PTRACE_TRACEME, still works; processes outside the sandbox are not even visible);
 //! - TIOCSTI and TIOCLINUX (typing into a terminal).
 //!
+//! Sockets are only for the families IPv4, IPv6, Unix and netlink (EAFNOSUPPORT for all others).
+//! A network namespace does not hold back every other one: over AF_VSOCK a program in a virtual
+//! machine talks to the computer the machine runs on, whatever namespace it is in.
+//!
 //! clone3 gets ENOSYS: its flags are in memory a filter cannot read, and libc falls back
 //! to clone, whose flags are checked. Any other architecture than the one the filter was
 //! built for (for example 32-bit system calls on x86_64) kills the process.
@@ -38,6 +42,9 @@ pub const RET_ALLOW: u32 = 0x7fff_0000;
 pub const RET_ERRNO: u32 = 0x0005_0000;
 pub const EPERM: u32 = 1;
 pub const ENOSYS: u32 = 38;
+pub const EAFNOSUPPORT: u32 = 97;
+/// AF_UNIX, AF_INET, AF_INET6, AF_NETLINK.
+const FAMILIES: [u32; 4] = [1, 2, 10, 16];
 
 const OFF_NR: u32 = 0;
 const OFF_ARCH: u32 = 4;
@@ -59,6 +66,7 @@ pub struct Numbers {
     pub clone3: u32,
     pub ptrace: u32,
     pub ioctl: u32,
+    pub socket: u32,
     /// Refused outright.
     pub denied: &'static [(&'static str, u32)],
     /// x86_64: x32 system calls (bit 30 set) are refused.
@@ -71,6 +79,7 @@ pub const X86_64: Numbers = Numbers {
     clone3: 435,
     ptrace: 101,
     ioctl: 16,
+    socket: 41,
     x32_bit: true,
     denied: &[
         ("unshare", 272), ("setns", 308), ("mount", 165), ("umount2", 166), ("pivot_root", 155), ("chroot", 161),
@@ -90,6 +99,7 @@ pub const AARCH64: Numbers = Numbers {
     clone3: 435,
     ptrace: 117,
     ioctl: 29,
+    socket: 198,
     x32_bit: false,
     denied: &[
         ("unshare", 97), ("setns", 268), ("mount", 40), ("umount2", 39), ("pivot_root", 41), ("chroot", 51),
@@ -132,6 +142,14 @@ pub fn program(arch: Arch) -> Vec<Insn> {
     }
     p.push(i(JEQ_K, 0, 1, n.clone3));
     p.push(i(RET_K, 0, 0, RET_ERRNO | ENOSYS));
+    // socket: only for the families above (args[0]).
+    p.push(i(JEQ_K, 0, FAMILIES.len() as u8 + 3, n.socket));
+    p.push(i(LD_W_ABS, 0, 0, off_arg(0)));
+    for (k, family) in FAMILIES.iter().enumerate() {
+        p.push(i(JEQ_K, (FAMILIES.len() - k) as u8, 0, *family));
+    }
+    p.push(i(RET_K, 0, 0, RET_ERRNO | EAFNOSUPPORT));
+    p.push(i(RET_K, 0, 0, RET_ALLOW));
     // clone: refused when any namespace flag is set in its flags (args[0]).
     p.push(i(JEQ_K, 0, 4, n.clone));
     p.push(i(LD_W_ABS, 0, 0, off_arg(0)));
@@ -214,6 +232,12 @@ mod tests {
             assert_eq!(verdict(arch, n.ptrace, 0 /* TRACEME */, 0), RET_ALLOW);
             assert_eq!(verdict(arch, n.ioctl, 0, TIOCSTI as u64), RET_ERRNO | EPERM);
             assert_eq!(verdict(arch, n.ioctl, 0, 0x5401 /* TCGETS */), RET_ALLOW);
+            for family in 0..=50u64 {
+                let expected = if [1, 2, 10, 16].contains(&family) { RET_ALLOW } else { RET_ERRNO | EAFNOSUPPORT };
+                assert_eq!(verdict(arch, n.socket, family, 1), expected, "socket family {family}");
+                // (The kernel only looks at the low half of the argument.)
+                assert_eq!(verdict(arch, n.socket, family | 1 << 32, 1), expected, "socket family {family}");
+            }
             assert_eq!(verdict(arch, 0, 0, 0), RET_ALLOW, "ordinary calls pass");
             // a different architecture is killed
             assert_eq!(run(&program(arch), 0x4000_0003 /* i386 */, 1, [0; 6]).unwrap(), RET_KILL_PROCESS);
@@ -226,7 +250,7 @@ mod tests {
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let n = numbers(arch);
             let mut nrs: Vec<u32> = n.denied.iter().map(|d| d.1).collect();
-            nrs.extend([n.clone, n.clone3, n.ptrace, n.ioctl]);
+            nrs.extend([n.clone, n.clone3, n.ptrace, n.ioctl, n.socket]);
             let before = nrs.len();
             nrs.sort_unstable();
             nrs.dedup();

@@ -1,15 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["crates/warden-core", "crates/warden-secrets", "crates/warden-platform", "crates/wardend", "crates/warden-analyzer", "crates/warden-tray"]
+members = ["crates/warden-core", "crates/warden-secrets", "crates/warden-platform", "crates/wardend", "crates/warden-analyzer", "crates/warden-tray", "crates/warden-try"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 
 [workspace.dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Without float_roundtrip, about one in nine numbers with 16 or 17 digits is read as its neighbour.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1", features = ["full"] }
 sha2 = "0.10"
 hex = "0.4"
@@ -21,3 +22,12 @@ regex = "1"
 
 [profile.release]
 opt-level = 2
+
+# The rule engine for the browser page (crates/warden-try): small, because it is downloaded.
+[profile.try]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

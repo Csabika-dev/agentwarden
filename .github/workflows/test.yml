@@ -25,9 +25,11 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - name: Linux packages (OpenSSL for reqwest's native-tls)
+      # OpenSSL for reqwest's native-tls; the shells an AI tool may run a hook with
+      # (crates/wardend/src/integrations/hooktest/unix.rs tries each one that is there).
+      - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config zsh fish dash
 
       # Ubuntu 23.10+ refuses unprivileged user namespaces through AppArmor unless a
       # profile allows them. A user installs the one-time fix AgentWarden prints; the CI
@@ -39,6 +41,24 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sysctl kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces || true
           uname -a
+
+      # Some systems (Linux inside Windows, for one) keep a part of /usr on a disk of its own. The
+      # sandbox must start there, too, and show that part read-only.
+      - name: A disk inside /usr
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p "/usr/local/aw mounted"
+          sudo mount -t tmpfs -o mode=1777 tmpfs "/usr/local/aw mounted"
+          echo there > "/usr/local/aw mounted/note.txt"
+          # One that another disk hides: nobody can get to it, and it must not be in the way.
+          sudo mkdir -p /usr/local/aw-over/a
+          sudo mount -t tmpfs tmpfs /usr/local/aw-over/a
+          sudo mount -t tmpfs tmpfs /usr/local/aw-over
+          # And one in a folder that only the administrator may enter.
+          sudo mkdir -p /usr/local/aw-closed
+          sudo mount -t tmpfs -o mode=0700 tmpfs /usr/local/aw-closed
+          sudo mkdir /usr/local/aw-closed/b
+          sudo mount -t tmpfs tmpfs /usr/local/aw-closed/b
 
       # A systemd user manager for the runner user, so sandboxes get their own cgroup
       # (freeze, kill, limits). Lingering starts user@<uid>.service without a login.
@@ -58,7 +78,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          # Programs for the two kinds of Mac are not the same.
+          key: ${{ runner.os }}${{ runner.os == 'macOS' && runner.arch == 'X64' && '-intel' || '' }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: cargo build
         run: cargo build --workspace --all-targets
@@ -77,6 +98,14 @@ jobs:
           # --no-fail-fast: every package's tests run even when an earlier one fails, so one
           # run shows every failure on every system.
           cargo test --workspace --no-fail-fast "${skip[@]}" 2>&1 | tee test.log
+
+      # "Try AgentWarden in your browser" (demo/site) is made of the rules and of the dashboard's own
+      # files, so a change to one of them can break it. pages.yml publishes it later, by hand.
+      - name: The page to try in the browser
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          rustup target add wasm32-wasip1
+          node demo/build-site.mjs "$RUNNER_TEMP/site"
 
       # The Linux sandbox's end-to-end test again, on its own with its output shown, so a
       # failure is easy to read in the log. It runs even when a test above failed.

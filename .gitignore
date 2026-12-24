@@ -4,5 +4,6 @@
 /demo-data
 /demo-out
 /agent/node_modules
+/tests/ai-tools/node_modules
 *.log
 /.claude

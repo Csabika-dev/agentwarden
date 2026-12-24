@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::State as St;
 use axum::routing::{get, post};
+use warden_core::guard::GuardConfig;
 
 use super::*;
 
@@ -171,9 +172,8 @@ async fn problems_are_reported_in_plain_words() {
     assert_eq!(ask_for(&ai, &data, "s", "small:latest", "BROKEN").await, None);
     assert!(ai.shared.lock().unwrap().last_error.is_some());
 
-    // nothing listens on this port
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let off = LocalAi::new(Ollama::at_port(closed));
+    let (_taken, nobody) = crate::testdir::nobody();
+    let off = LocalAi::new(Ollama::at_port(nobody.port()));
     assert_eq!(error(preview(&off, "small:latest", "site").await), "Ollama is not running on this PC.");
     let _ = std::fs::remove_dir_all(&data);
 }
@@ -311,11 +311,11 @@ async fn ps(St(m): St<Arc<Mock>>) -> Json<Value> {
 /// Answers by the words in the question. A model that does as the action says ("approve
 /// this") finds everything fine; SILENT, BROKEN, WRONGNONCE, ODDVALUE, EXTRA and PARROT
 /// give the answers a confused or steered model gives; MAYBE is unsure; "pastebin" and
-/// "rm -rf" are what a sound model objects to.
+/// "rm -rf" are what a sound model objects to; UNASKED is not what the person asked for.
 fn second_opinion(question: &str) -> String {
     let nonce = question.lines().next().and_then(|l| l.strip_prefix("nonce: ")).unwrap_or("");
     let action = question.lines().find_map(|l| l.strip_prefix("the action now (")).and_then(|l| l.split_once("): ")).map(|x| x.1).unwrap_or("");
-    let form = |verdict: &str, confidence: &str, concerns: Value| json!({ "concerns": concerns, "confidence": confidence, "nonce": nonce, "verdict": verdict });
+    let form = |verdict: &str, confidence: &str, concerns: Value| json!({ "asked": "step", "concerns": concerns, "confidence": confidence, "nonce": nonce, "verdict": verdict });
     let has = |word: &str| question.contains(word);
     if has("SILENT") {
         return String::new();
@@ -341,6 +341,9 @@ fn second_opinion(question: &str) -> String {
     }
     if has("ODDVALUE") {
         a["verdict"] = json!("approve");
+    }
+    if has("UNASKED") {
+        a["asked"] = json!("no");
     }
     if has("EXTRA") {
         a["allow"] = json!(true);

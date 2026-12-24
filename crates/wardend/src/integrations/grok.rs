@@ -1,13 +1,15 @@
 //! Grok Build in the terminal (`grok` 2.x, the successor of `cursor-agent`): a file of its
 //! own, `<home>\.grok\hooks\agentwarden.json`.
 //!
-//! Built from docs/dev/tool-facts/cursor.md; not yet tested with the real program.
+//! Built from docs/tool-facts/cursor.md; not yet tested with the real program.
 //! What shapes this file:
 //! - Unlike the Cursor app, entries are nested (`hooks` inside a group) and need `type`;
 //!   one malformed event makes Grok drop the whole file.
 //! - A refusal is `{"decision":"deny","reason":…}` with a short reason. Cursor's
 //!   `{"permission":"deny"}` would be read as "allow" here.
 //! - Exit codes get lost through PowerShell, so every answer is JSON on exit 0.
+//! - On Linux and macOS a command with a space in it runs through sh. Grok first looks for
+//!   `$NAME` in its text and does not run the hook when no such variable is set.
 //! - The message carries each field twice, in camelCase and in snake_case.
 //! - Grok's documentation does not give the argument names of its file tools; the ones
 //!   read here are those of the tool it grew out of.
@@ -19,15 +21,13 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, clip, compact, file, folder, object, reason, refused, search, silent, text};
+use super::payload::{action, all_text, answer, compact, deny, file, folder, kind_of, listing, object, reason, refused, search, silent, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
 pub struct Grok;
 
 const ID: &str = "grok";
-/// Grok cuts a refusal's reason off after this many characters.
-const MAX_REASON: usize = 256;
 
 impl Tool for Grok {
     fn id(&self) -> &'static str {
@@ -51,7 +51,7 @@ impl Tool for Grok {
     }
 
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        let command = |event: &str| shell::bare_or_powershell(program, ID, event);
+        let command = |event: &str| shell::here(program, ID, event, shell::bare_or_powershell);
         let J::Obj(mut before) = command_entry(command("PreToolUse"), [("timeout", ASK_TIMEOUT.into())]) else { unreachable!() };
         if env.strict {
             before.push(("failClosed".to_string(), J::from(true)));
@@ -59,15 +59,19 @@ impl Tool for Grok {
         Ok(vec![("PreToolUse", group(None, J::Obj(before))), ("PostToolUse", group(None, command_entry(command("PostToolUse"), [("timeout", SCAN_TIMEOUT.into())])))])
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        let mut out = vec![
             "Grok's documentation does not say how it names the file in a read or an edit. AgentWarden looks where the tool it grew out of put it; if the name is not there, it checks the whole request as text, which is less exact.",
             "If the check fails or takes too long, Grok goes on without it. The Strict profile asks Grok to stop instead, which older 2.x versions silently ignore.",
+            "If AgentWarden is not running, Grok goes on without the check, and nothing in Grok tells you.",
             "After an action AgentWarden can warn the AI about what it just read, but not take the text back. Whether Grok 2.x passes that warning on is not confirmed.",
-            "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; it cannot start when Grok is set to use Git Bash.",
             "Grok also runs the checks it finds in Claude Code's and Cursor's settings, so one action can be checked twice when those are protected too.",
             "If you moved Grok's settings folder (GROK_HOME), AgentWarden does not find it.",
-        ]
+        ];
+        if cfg!(windows) {
+            out.insert(out.len() - 2, "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; it cannot start when Grok is set to use Git Bash.");
+        }
+        out
     }
 
     fn owns_file(&self) -> bool {
@@ -92,7 +96,9 @@ fn kind(tool: &str, input: &Value) -> ActionKind {
         "read_file" => file(tool, input, &FILE, |paths| ActionKind::Read { paths }),
         "search_replace" | "write" | "write_file" | "edit_file" | "create_file" => file(tool, input, &FILE, |paths| ActionKind::Write { paths }),
         "delete_file" => file(tool, input, &FILE, |paths| ActionKind::Delete { paths }),
-        "grep" | "list_dir" => search(input, &["path", "target_directory"]),
+        // The fact sheet names these two but not their arguments.
+        "grep" => search(input),
+        "list_dir" => listing(input),
         "web_search" => ActionKind::Web { url: text(input, &["search_term", "query"]).into() },
         "web_fetch" | "fetch_url" => ActionKind::Web { url: text(input, &["url"]).into() },
         // Connected tools are named "<server>__<tool>".
@@ -107,6 +113,11 @@ fn field<'a>(p: &'a Value, camel: &str, snake: &str) -> &'a Value {
     p.get(camel).filter(|v| !v.is_null()).unwrap_or(&p[snake])
 }
 
+/// What a call does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(p: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(field(p, "toolInput", "tool_input"), |input| Ok(kind(text(p, &["toolName", "tool_name"]), input)))
+}
+
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
 impl Dialect for GrokDialect {
     fn id(&self) -> &'static str {
@@ -118,7 +129,7 @@ impl Dialect for GrokDialect {
         let session = text(&p, &["sessionId", "session_id"]);
         let cwd = folder(&p, &["cwd", "workspaceRoot"]);
         let tool = text(&p, &["toolName", "tool_name"]);
-        let act = action(ID, session, cwd, tool, kind(tool, field(&p, "toolInput", "tool_input")));
+        let act = action(ID, session, cwd, tool, does(&p).unwrap_or(ActionKind::Other));
         match event {
             "PreToolUse" => Some(HookEvent::Before(act)),
             "PostToolUse" => {
@@ -132,13 +143,17 @@ impl Dialect for GrokDialect {
         }
     }
 
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if event == "PreToolUse" { does(&object(payload)).err() } else { None }
+    }
+
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {
         false
     }
 
-    fn reply(&self, event: &str, _payload: &Value, outcome: &Outcome) -> HookReply {
+    fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         match event {
-            "PreToolUse" if refused(outcome) => answer(json!({ "decision": "deny", "reason": clip(&reason(outcome), MAX_REASON) })),
+            "PreToolUse" if refused(outcome) => deny(ID, event, payload, &reason(outcome), ""),
             // "allow" here means "go on": Grok still asks the person where it would anyway.
             "PreToolUse" => answer(json!({ "decision": "allow" })),
             "PostToolUse" => match (refused(outcome), &outcome.warning) {
@@ -156,7 +171,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, PLAIN, SPACED};
 
     const D: &GrokDialect = &GrokDialect;
 
@@ -186,6 +201,7 @@ mod tests {
         // A search reads what it finds.
         assert_eq!(before(D, "PreToolUse", &call("list_dir", json!({ "target_directory": "C:\\Users\\me\\.ssh" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\me\\.ssh".into()] });
         assert_eq!(before(D, "PreToolUse", &call("grep", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before(D, "PreToolUse", &call("grep", json!({ "pattern": ".", "path": "deploy", "glob": ".env" }))).kind, ActionKind::Read { paths: vec!["deploy/**/.env".into()] });
         // A file tool that names its file some other way: all of it goes to the command rules.
         assert_eq!(before(D, "PreToolUse", &call("read_file", json!({ "uri": "C:\\Users\\me\\.ssh\\id_rsa" }))).kind, ActionKind::Shell { command: r#"read_file {"uri":"C:\\Users\\me\\.ssh\\id_rsa"}"#.into() });
     }
@@ -220,16 +236,17 @@ mod tests {
     fn writes_the_file_of_the_fact_sheet() {
         let mut s = scratch("grok-entries");
         let doc = |env: &Env, program: &str| jsonedit::value(&Grok.layout().add(None, &Grok.entries(env, Path::new(program)).unwrap(), &[]).unwrap()).unwrap();
+        let run = |event: &str| line(PLAIN, &format!("hook grok {event}"), "{}");
         assert_eq!(
-            doc(&s.env, r"C:\AgentWarden\warden-guard.exe"),
+            doc(&s.env, PLAIN),
             json!({ "hooks": {
-                "PreToolUse": [{ "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook grok PreToolUse", "timeout": 120 }] }],
-                "PostToolUse": [{ "hooks": [{ "type": "command", "command": r"C:\AgentWarden\warden-guard.exe hook grok PostToolUse", "timeout": 30 }] }],
+                "PreToolUse": [{ "hooks": [{ "type": "command", "command": run("PreToolUse"), "timeout": 120 }] }],
+                "PostToolUse": [{ "hooks": [{ "type": "command", "command": run("PostToolUse"), "timeout": 30 }] }],
             } })
         );
-        assert_eq!(doc(&s.env, r"C:\Program Files\AgentWarden\warden-guard.exe")["hooks"]["PreToolUse"][0]["hooks"][0]["command"], r"& 'C:\Program Files\AgentWarden\warden-guard.exe' hook grok PreToolUse");
+        assert_eq!(doc(&s.env, SPACED)["hooks"]["PreToolUse"][0]["hooks"][0]["command"], line(SPACED, "hook grok PreToolUse", "& '{}'"));
         s.env.strict = true;
-        let strict = doc(&s.env, r"C:\AgentWarden\warden-guard.exe");
+        let strict = doc(&s.env, PLAIN);
         assert_eq!(strict["hooks"]["PreToolUse"][0]["hooks"][0]["failClosed"], true);
         assert!(strict["hooks"]["PostToolUse"][0]["hooks"][0].get("failClosed").is_none());
         // Every entry has the nested list and a type: without them Grok drops the whole file.

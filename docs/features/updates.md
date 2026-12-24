@@ -42,7 +42,9 @@ sentence, and these choices:
 
 Only an installed copy (in `%LOCALAPPDATA%\Programs\AgentWarden`, made by `Setup.ps1`) updates
 itself. A copy that runs from the source folder, or from the unpacked download without installing it,
-says so: "Updates: this copy was not installed by Setup, so it does not update itself. ..."
+says so: "Updates: this copy was not installed by Setup, so it does not update itself. ..." On Linux and
+macOS no copy updates itself, and the card says what to do: get the new download, or the new source code with
+git, and run its `setup.sh`.
 
 The choice is stored in `<data>\update.json` (`{"mode": "auto" | "notify" | "off"}`). If that file
 is there but cannot be read, AgentWarden behaves like **Ask me first** and the card asks you to
@@ -53,11 +55,20 @@ version and run its `Setup.cmd`. Such a copy never asks GitHub, so the releases 
 
 ## For the publisher: making a release
 
-There are two things to publish. `Package.ps1` makes the zip that people download by hand (see
-[tray-and-setup.md](tray-and-setup.md#the-download)); it needs no key. The rest of this section is about the signed
-files that installed copies fetch by themselves.
+There are two things to publish: the downloads for people, which need no key, and the signed files that installed copies
+fetch by themselves.
 
-`Release.ps1` builds the programs, writes the signed list of files and prints the command that
+**The downloads:** push the commit of the new version as the branch `release-candidate`. GitHub runs its tests on it,
+[package-windows.yml](../../.github/workflows/package-windows.yml) makes the zip for Windows with `Package.ps1` (see
+[tray-and-setup.md](tray-and-setup.md#the-download)), and [packages.yml](../../.github/workflows/packages.yml) makes the four for
+Linux and macOS. Each one is installed, updated and removed there. (These checks delete things: do not run them on your own PC.)
+When all is green, fetch `windows-x64`, `linux-x64`, `linux-arm64`, `macos-arm64` and `macos-x64` with `gh run download` (a name that ends in `-unchecked` is the file
+from before its check, only for a look), merge the commit into `main` without squashing it (the downloads name it), and attach them
+to the release. For a release that is out already, start `packages.yml` by hand with its tag. If GitHub
+has no free Mac with an Apple chip, `packages.yml` can make that one download on an Intel Mac (`apple_chip_from_intel`), but it
+cannot start the programs there.
+
+**The signed files:** `Release.ps1` builds the programs, writes the signed list of files and prints the command that
 publishes the release. It never publishes anything itself.
 
 1. Once: `powershell -ExecutionPolicy Bypass -File .\Release.ps1 -NewKey`

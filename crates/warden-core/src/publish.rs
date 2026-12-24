@@ -5,7 +5,8 @@
 //! wrapped commands, through Guard mode's own reader) and lists what it would do: a push and
 //! where to, a forced push, a deleted remote branch, a remote pointed somewhere new, a
 //! repository or gist made public, a package, image or release published, files copied to
-//! another machine or bucket, or something deleted outside this PC.
+//! another machine or bucket, somebody let into a repository (`forge.rs`), or something
+//! deleted outside this PC.
 //!
 //! [`judge`] compares each step with what the project's destinations were when the session
 //! started (the remotes in `.git/config`, read by the daemon through `fsafe`), with what the
@@ -15,11 +16,15 @@
 //! Pure: no files, no network, no git. The daemon reads `.git/config` itself and passes the
 //! remotes in ([`remotes_from_git_config`]); git is never started, because a repository's
 //! settings can make git run programs.
+use std::collections::{HashMap, HashSet};
+
 use serde::Serialize;
 
 use sha2::{Digest, Sha256};
 
-use crate::guard::{command_words, hide_secrets, Sh, Words};
+use crate::guard::{command_words, hide_secrets, module, named, quoted, started, Sh, Words};
+
+mod forge;
 
 /// What a step does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -27,6 +32,8 @@ use crate::guard::{command_words, hide_secrets, Sh, Words};
 pub enum Kind {
     /// Something deleted outside this PC: a repository, a bucket's files, infrastructure, a database.
     RemoteDelete,
+    /// Somebody let in: access to a repository or an organization, a key, a token, a webhook.
+    Access,
     /// A forced push: what is on the remote is replaced.
     ForcePush,
     /// A branch or tag deleted on a remote.
@@ -41,6 +48,8 @@ pub enum Kind {
     Retarget,
     /// Files copied to another machine or a bucket.
     Copy,
+    /// Another change on GitHub or GitLab: settings, a secret, what protects a branch.
+    Change,
     /// A remote's push settings made to replace or delete branches (`remote.x.mirror`,
     /// `remote.x.push +a:b` or `:b`). No question by itself: later pushes to it ask.
     Rules,
@@ -78,10 +87,12 @@ pub struct Step {
     /// The command works on another repository (`git -C <folder>`, `--git-dir`, a `cd`
     /// earlier in the line): the folder as written.
     pub other_repo: Option<String>,
-    /// A push that gets more arguments from another command's output (`xargs`, `find -exec`).
+    /// A push that gets more arguments from another command's output (`xargs`, `find -exec`), or
+    /// a delete whose branches do (`--delete $(...)`).
     pub fed: bool,
     /// What exactly, completing "wants to …" for the deletes and publishes ("publish this package to npm").
-    /// For [`Kind::Alias`]: what the alias runs.
+    /// For [`Kind::Push`]: the branches, when it names several (" (a, b and c)"). For
+    /// [`Kind::Alias`]: what the alias runs.
     pub what: String,
     /// The command it comes from, as a short hash of its words, its folder and what the line
     /// set for it: a yes to a forced push, a publish or a delete covers that command only.
@@ -97,7 +108,7 @@ impl Step {
 /// What one line knows as it is read, command by command.
 struct Ctx {
     /// Git aliases: the project's, the session's, and those the line defines.
-    aliases: Vec<(String, String)>,
+    aliases: HashMap<String, String>,
     /// The folder a `cd` earlier in the line went to (as written), and the ones `pushd` left.
     dir: Option<String>,
     dirs: Vec<Option<String>>,
@@ -107,16 +118,35 @@ struct Ctx {
     more_args: bool,
     /// Text the line feeds the command (here-documents, a command piped into it).
     input: Vec<String>,
-    /// Aliases followed so far (an alias may name another).
+    /// Aliases followed so far (an alias may name another), and how much more of their text is read.
     depth: usize,
+    left: usize,
+    /// Commands that only start another one, of the command being read (`npx npx ...`).
+    layers: usize,
 }
 
-/// Steps one command line holds at most (the rest are not listed).
-pub const MAX_STEPS: usize = 20;
+/// Steps one command line holds at most. More than that are one more step, which asks.
+pub const MAX_STEPS: usize = 500;
+const MORE_STEPS: &str = "run more commands that change something outside this PC than AgentWarden can check";
+
+/// The text of aliases that is read for one command line: they can name each other many times.
+const MAX_ALIAS_TEXT: usize = 400_000;
+/// The folder that the `cd`s of a line come to, as they are written. Where that gets longer it is
+/// a folder nobody knows, like the one behind `cd -`.
+const MAX_FOLDER: usize = 4_000;
+/// The aliases a session's commands define that are kept, and how long one of them can be.
+const MAX_ALIASES: usize = 200;
+const MAX_ALIAS: usize = 10_000;
+/// What stands for an alias that was not kept: as its text, or as the name of all the others.
+/// Using one asks.
+const NOT_KEPT: &str = "*";
+/// The remotes and push rules a session changes that are kept. More: no destination is known then.
+const MAX_CHANGES: usize = 1_000;
 
 /// The fixed sentences about what cannot be undone, one of which ends every reason.
 pub const CANNOT_UNSEND: &str = "Once it is sent, AgentWarden cannot take it back.";
 pub const CANNOT_UNPUBLISH: &str = "Once it is published, AgentWarden cannot take it back.";
+pub const CANNOT_TAKE_OFFLINE: &str = "Once it is online, AgentWarden cannot take it back.";
 pub const CANNOT_UNDO_OUTSIDE: &str = "This happens outside this PC, so AgentWarden cannot undo it.";
 pub const CANNOT_UNDO_DATABASE: &str = "AgentWarden keeps no copy of a database, so it cannot undo this.";
 
@@ -133,7 +163,8 @@ pub fn steps_with(command: &str, tool: &str, aliases: &[(String, String)], cwd: 
     let sh = Sh::guess(tool, command);
     let cmds = command_words(command, sh);
     let git_env = cmds.iter().any(|c| c.env.iter().any(|w| sets_git_env(w, true)) || c.words.iter().any(|w| sets_git_env(w, false)));
-    let mut ctx = Ctx { aliases: aliases.iter().take(200).cloned().collect(), dir: None, dirs: vec![], git_env, more_args: false, input: vec![], depth: 0 };
+    let aliases = aliases.iter().map(|(name, runs)| (name.to_ascii_lowercase(), runs.clone())).collect();
+    let mut ctx = Ctx { aliases, dir: None, dirs: vec![], git_env, more_args: false, input: vec![], depth: 0, left: MAX_ALIAS_TEXT, layers: 0 };
     let mut out = vec![];
     for Words { words, env, more_args, input, .. } in &cmds {
         if cd(words, &mut ctx) {
@@ -142,12 +173,15 @@ pub fn steps_with(command: &str, tool: &str, aliases: &[(String, String)], cwd: 
         (ctx.more_args, ctx.input) = (*more_args, input.clone());
         let before = out.len();
         one(words, &mut ctx, &mut out);
-        let id = action_id(cwd, ctx.dir.as_deref(), env, words);
-        for s in &mut out[before..] {
-            s.id = id.clone();
+        if out.len() > before {
+            let id = action_id(cwd, ctx.dir.as_deref(), env, words);
+            out[before..].iter_mut().for_each(|s| s.id = id.clone());
         }
-        if out.len() >= MAX_STEPS {
+        if out.len() > MAX_STEPS {
             out.truncate(MAX_STEPS);
+            let mut more = Step::new(Kind::RemoteDelete, Dest::Named(String::new()), MORE_STEPS);
+            more.id = action_id(cwd, None, &[], &[command.to_string()]);
+            out.push(more);
             break;
         }
     }
@@ -210,7 +244,7 @@ fn cd(w: &[String], ctx: &mut Ctx) -> bool {
     if matches!(p.as_str(), "pushd" | "push-location") && ctx.dirs.len() < 20 {
         ctx.dirs.push(ctx.dir.clone());
     }
-    ctx.dir = Some(next);
+    ctx.dir = Some(if next.len() > MAX_FOLDER { "-".into() } else { next });
     true
 }
 
@@ -221,13 +255,66 @@ fn prog(first: &str) -> String {
     [".exe", ".cmd", ".bat", ".com", ".ps1"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(&name).to_string()
 }
 
-/// A name from the command, safe to show and to keep in a record: no secrets, no control
-/// or invisible characters, at most 100 characters.
+/// A name from the command as it is compared, kept in a record or shown by itself: no secrets, no
+/// control or invisible characters, at most 100 characters.
+pub fn kept(s: &str) -> String {
+    let s = safe(s);
+    if s.chars().count() <= 100 { s } else { format!("{}…", s.chars().take(100).collect::<String>()) }
+}
+
+/// [`kept`], for a sentence: in quotation marks where it could be read as a part of it
+/// ([`crate::guard::named`]).
 pub fn shown(s: &str) -> String {
+    named(&safe(s), 100)
+}
+
+/// [`folder_shown`], for a sentence.
+pub(crate) fn folder_named(s: &str) -> String {
+    named(&folder_shown(s), usize::MAX)
+}
+
+/// A folder, safe to show like [`kept`]. A long one is cut in the middle: its beginning alone
+/// (`/private/var/folders/…` on a Mac) does not say which folder it is.
+pub fn folder_shown(s: &str) -> String {
+    let s = safe(s);
+    let n = s.chars().count();
+    if n <= 100 {
+        return s;
+    }
+    format!("{}…{}", s.chars().take(30).collect::<String>(), s.chars().skip(n - 69).collect::<String>())
+}
+
+fn safe(s: &str) -> String {
     let s = hide_userinfo(&hide_secrets(s));
     let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() <= 100 { s } else { format!("{}…", s.chars().take(100).collect::<String>()) }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Several names in a sentence: "a, b and c", each in quotation marks where it needs them. Too many
+/// for a line: "main, a and 12 more", with what everybody works on in front, so that a long list
+/// never hides it.
+pub(crate) fn listed(names: &[&str]) -> String {
+    listed_within(names, 60, 120)
+}
+
+/// [`listed`], each name in at most `each` characters and all of them in about `room`.
+pub(crate) fn listed_within(names: &[&str], each: usize, room: usize) -> String {
+    const FIRST: &[&str] = &["main", "master", "trunk", "develop", "production", "prod", "release", "staging"];
+    let mut seen = std::collections::HashSet::new();
+    let mut all: Vec<&str> = names.iter().map(|n| n.strip_prefix("refs/heads/").unwrap_or(n)).filter(|n| !n.is_empty() && seen.insert(*n)).collect();
+    let size = |n: &str| n.chars().count().min(each) + 2;
+    if all.iter().map(|n| size(n)).sum::<usize>() > room {
+        all.sort_by_key(|n| !FIRST.contains(&n.rsplit(':').next().unwrap_or(n).to_ascii_lowercase().as_str()));
+    }
+    let mut used = 0;
+    let fit = all.iter().take_while(|n| { used += size(n); used <= room }).count().max(1).min(all.len());
+    let words: Vec<String> = all[..fit].iter().map(|n| named(&hide_userinfo(&hide_secrets(n)), each)).collect();
+    match (words.split_last(), all.len() - fit) {
+        (None, _) => String::new(),
+        (Some((one, [])), 0) => one.clone(),
+        (Some((last, first)), 0) => format!("{} and {last}", first.join(", ")),
+        (_, more) => format!("{} and {more} more", words.join(", ")),
+    }
 }
 
 /// `name:password@host` without a scheme in front (`scp 'me:pw@host:/x'`): the password hidden.
@@ -347,12 +434,23 @@ fn connection(p: &str, args: &[String]) -> String {
     }
 }
 
-/// One command (its words, the program first).
+/// One command (its words, the program first), or the one it only starts. In more layers than
+/// anybody writes it is not looked for: the rules ask about such a line (`shell::MAX_LAYERS`).
 fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
+    if ctx.layers > crate::guard::MAX_LAYERS {
+        return;
+    }
+    ctx.layers += 1;
+    this_or_inner(w, ctx, out);
+    ctx.layers -= 1;
+}
+
+fn this_or_inner(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     let Some(first) = w.first() else { return };
     let p = prog(first);
     let args = &w[1..];
-    let place = ctx.dir.as_deref().map(|d| format!(" in {}", shown(d))).unwrap_or_default();
+    // (Few commands say it, and a line can have very many of them.)
+    let place = || ctx.dir.as_deref().map(|d| format!(" in {}", shown(d))).unwrap_or_default();
     // Options of package tools that are followed by a value (`npm --registry x publish`).
     const TAKES: &[&str] = &["--registry", "--tag", "--access", "--otp", "-w", "--workspace", "--prefix", "-C", "--cwd", "--filter", "--index", "--token", "--manifest-path", "-p", "--package", "--userconfig", "--loglevel", "-n", "--namespace", "--context", "--kubeconfig", "-chdir", "--chdir", "-s", "--source", "-k", "--api-key"];
     let ops = plain(args, TAKES);
@@ -360,7 +458,20 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     let sub2 = ops.get(1).map(|a| a.to_ascii_lowercase()).unwrap_or_default();
     let package = |out: &mut Vec<Step>, what: String| out.push(Step::new(Kind::Package, Dest::Named(String::new()), what));
     let remote_delete = |out: &mut Vec<Step>, what: String| out.push(Step::new(Kind::RemoteDelete, Dest::Named(String::new()), what));
+    let database = |out: &mut Vec<Step>, what: String| out.push(Step::new(Kind::RemoteDelete, Dest::Named("database".into()), what));
+    if let Some(inner) = wrapped(&p, args) {
+        return one(&inner, ctx, out);
+    }
+    if let Some(what) = puts_online(&p, args, &sub, &sub2, ctx.dir.as_deref()) {
+        out.push(Step::new(Kind::Package, Dest::Named("online".into()), what));
+    }
     match p.as_str() {
+        "prisma" if (sub == "migrate" && sub2 == "reset") || has(args, &["--force-reset"]) => database(out, "empty this project's database and set it up again (prisma)".into()),
+        "manage.py" | "django-admin" if sub == "flush" => database(out, "empty this project's database (manage.py flush)".into()),
+        "python" | "python3" | "py" if prog(&sub) == "manage.py" && sub2 == "flush" => database(out, "empty this project's database (manage.py flush)".into()),
+        "terraform" | "tofu" | "terragrunt" if sub == "apply" && has(args, &["-auto-approve", "--auto-approve", "-auto-approve=true"]) && !has(args, &["-destroy", "--destroy"]) => {
+            remote_delete(out, format!("change the infrastructure this project manages without showing the plan first ({p} apply -auto-approve{})", place()))
+        }
         "git" => git(args, ctx, out),
         // `find ... -exec git push \;`: the command runs for what find finds, there.
         "find" => {
@@ -375,7 +486,10 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
                 (ctx.dir, ctx.more_args) = (dir, more);
             }
         }
-        "gh" => gh(args, out),
+        "gh" => forge::gh(args, &ctx.input, out),
+        "glab" => forge::glab(args, &ctx.input, out),
+        // The same calls without those programs.
+        "curl" | "wget" | "irm" | "iwr" | "invoke-restmethod" | "invoke-webrequest" | "http" | "https" | "xh" | "xhs" => out.extend(forge::web(&p, args, &ctx.input)),
         "npm" | "pnpm" | "bun" if sub == "publish" && !dry_run(args) => {
             let reg = value(args, &["--registry"]).map(registry_name).unwrap_or_else(|| "npm".into());
             package(out, format!("publish this package to {reg}"));
@@ -387,9 +501,6 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
             package(out, format!("publish this crate to {reg}"));
         }
         "twine" if sub == "upload" => package(out, format!("publish this package to {}", value(args, &["-r", "--repository"]).map(registry_name).unwrap_or_else(|| "PyPI".into()))),
-        "python" | "python3" | "py" if args.first().is_some_and(|a| a == "-m") && args.get(1).is_some_and(|m| m.eq_ignore_ascii_case("twine")) && args.get(2).is_some_and(|s| s.eq_ignore_ascii_case("upload")) => {
-            package(out, "publish this package to PyPI".into())
-        }
         "uv" | "poetry" | "flit" | "hatch" if sub == "publish" && !dry_run(args) => package(out, "publish this package to PyPI".into()),
         "gem" if sub == "push" => package(out, "publish this gem to RubyGems".into()),
         "gem" if sub == "yank" => remote_delete(out, "remove a published gem from RubyGems".into()),
@@ -400,13 +511,34 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
         "vsce" if sub == "publish" => package(out, "publish this extension to the Visual Studio Marketplace".into()),
         "ovsx" if sub == "publish" => package(out, "publish this extension to Open VSX".into()),
         "helm" if sub == "push" => package(out, "publish this chart to a registry".into()),
-        "helm" if matches!(sub.as_str(), "uninstall" | "delete" | "del" | "un") && !dry_run(args) => remote_delete(out, format!("uninstall {} from a Kubernetes cluster (helm {sub})", shown(&sub2))),
-        "docker" | "podman" => {
-            let ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-f", "--file", "-t", "--tag", "-p", "--project-name", "--platform", "--log-level", "--connection", "--url"]);
+        "helm" if matches!(sub.as_str(), "uninstall" | "delete" | "del" | "un") && !dry_run(args) => remote_delete(out, format!("uninstall {} from a Kubernetes cluster (helm {sub})", listed(ops.get(1..).unwrap_or_default()))),
+        "docker" | "podman" | "docker-compose" | "podman-compose" => {
+            let mut ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-f", "--file", "-t", "--tag", "-p", "--project-name", "--platform", "--log-level", "--connection", "--url", "--env-file", "--profile", "--project-directory", "--progress", "--ansi", "--parallel"]);
+            if p.ends_with("-compose") {
+                ops.insert(0, "compose");
+            }
             let image = |n: usize| ops.get(n).map(|s| shown(s)).unwrap_or_else(|| "an image".into());
+            // `-v`, also joined with others (`-fsv`).
+            let volumes = has(args, &["--volumes"]) || args.iter().any(|a| a.strip_prefix('-').is_some_and(|o| o.contains('v') && o.chars().all(|c| c.is_ascii_alphabetic())));
             match (ops.first().copied().unwrap_or(""), ops.get(1).copied().unwrap_or("")) {
                 ("push", _) => package(out, format!("publish the image {} to {}", image(1), image_registry(ops.get(1).copied().unwrap_or("")))),
                 ("image", "push") => package(out, format!("publish the image {} to {}", image(2), image_registry(ops.get(2).copied().unwrap_or("")))),
+                ("volume", "rm" | "remove") => {
+                    // (`-f` is "force" here, no file.)
+                    let ops = plain(args, &["-H", "--host", "--context", "-c", "--config", "-l", "--log-level", "--connection", "--url"]);
+                    let names = ops.get(2..).unwrap_or_default();
+                    let what = match names.len() {
+                        0 => "Docker volumes".to_string(),
+                        1 => format!("the Docker volume {}", listed(names)),
+                        _ => format!("the Docker volumes {}", listed(names)),
+                    };
+                    database(out, format!("delete {what}, where a database can keep its data"))
+                }
+                ("system", "reset") => database(out, "delete every container, image and volume on this PC, where a database can keep its data".into()),
+                // The volumes that belong to that container alone.
+                ("rm", _) | ("container", "rm" | "remove") if volumes => database(out, "delete a Docker container with its volumes, where a database can keep its data".into()),
+                ("volume", "prune") | ("system", "prune") if ops[0] == "volume" || has(args, &["--volumes"]) => database(out, "delete the Docker volumes no container uses, where a database can keep its data".into()),
+                ("compose", "down" | "rm") if volumes && !dry_run(args) => database(out, "delete this project's Docker volumes, where a database can keep its data".into()),
                 ("compose", "push") => package(out, "publish this project's images to their registry".into()),
                 ("buildx", "build") | ("build", _) if has(args, &["--push"]) || args.iter().any(|a| a.to_ascii_lowercase().contains("push=true")) => {
                     let tag = value(args, &["-t", "--tag"]).unwrap_or("");
@@ -433,7 +565,7 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
                         remote_delete(out, format!("move files out of {}, which deletes them there (gsutil mv)", bucket(src)));
                     }
                 }
-                "rm" | "rb" => remote_delete(out, format!("delete {} (gsutil {})", ops.get(1).map(|b| bucket(b)).unwrap_or_else(|| "files in a storage bucket".into()), ops[0])),
+                "rm" | "rb" => remote_delete(out, format!("delete {} (gsutil {})", buckets(&ops[1..]), ops[0])),
                 _ => {}
             }
         }
@@ -452,8 +584,8 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
                         remote_delete(out, format!("move files out of {}, which deletes them there (gcloud storage mv)", bucket(src)));
                     }
                 }
-                ("storage", "rm") => remote_delete(out, format!("delete {} (gcloud storage rm)", ops.get(2).map(|b| bucket(b)).unwrap_or_else(|| "files in a storage bucket".into()))),
-                (_, _) if ops.contains(&"delete") && !ops.contains(&"help") => remote_delete(out, format!("delete something in Google Cloud (gcloud {})", shown(&ops[..ops.len().min(4)].join(" ")))),
+                ("storage", "rm") => remote_delete(out, format!("delete {} (gcloud storage rm)", buckets(&ops[2..]))),
+                (_, _) if ops.contains(&"delete") && !ops.contains(&"help") => remote_delete(out, format!("delete something in Google Cloud ({})", shown(&format!("gcloud {}", ops[..ops.len().min(4)].join(" "))))),
                 _ => {}
             }
         }
@@ -462,7 +594,7 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
             if s.starts_with("storage blob upload") || s.starts_with("storage blob sync") || s.starts_with("storage file upload") {
                 out.push(Step::new(Kind::Copy, Dest::Named(value(args, &["--container-name", "-c", "--destination", "-d"]).map(shown).unwrap_or_else(|| "an Azure storage account".into())), "copy files to Azure storage"));
             } else if (s.contains(" delete") || s.starts_with("delete")) && !s.contains("--help") {
-                remote_delete(out, format!("delete something in Azure (az {})", shown(&plain(args, &[])[..plain(args, &[]).len().min(4)].join(" "))));
+                remote_delete(out, format!("delete something in Azure ({})", shown(&format!("az {}", plain(args, &[])[..plain(args, &[]).len().min(4)].join(" ")))));
             }
         }
         "rclone" => {
@@ -490,19 +622,27 @@ fn one(w: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
             if !has(args, &["-help", "--help"]) {
                 let at = match value(args, &["-chdir", "--chdir"]) {
                     Some(d) => format!(" in {}", shown(d)),
-                    None => place.clone(),
+                    None => place(),
                 };
                 remote_delete(out, format!("destroy the infrastructure this project manages ({p} {sub}{at})"))
             }
         }
         "pulumi" if sub == "destroy" || sub == "down" => {
             let stack = opt(args, &["-s", "--stack"]).map(|s| format!(", stack {}", shown(s))).unwrap_or_default();
-            let at = opt(args, &["-C", "--cwd"]).map(|d| format!(" in {}", shown(d))).unwrap_or(place.clone());
+            let at = opt(args, &["-C", "--cwd"]).map(|d| format!(" in {}", shown(d))).unwrap_or_else(place);
             remote_delete(out, format!("destroy the infrastructure this project manages (pulumi destroy{stack}{at})"))
         }
         "kubectl" | "oc" if sub == "delete" && !dry_run(args) => {
             let what = plain(args, &["-n", "--namespace", "-l", "--selector", "-f", "--filename", "--context", "--cluster", "-o", "--output", "--grace-period", "--timeout"]);
-            let what = if has(args, &["-f", "--filename"]) { format!("delete what {} describes", value(args, &["-f", "--filename"]).map(shown).unwrap_or_default()) } else { format!("delete {}", shown(&what[1..].join(" "))) };
+            let what = if has(args, &["-f", "--filename"]) {
+                format!("delete what {} describes", value(args, &["-f", "--filename"]).map(shown).unwrap_or_default())
+            } else {
+                match what[1..].split_first() {
+                    // `delete pod a b`, and `delete pod/a service/b`.
+                    Some((kind, names)) if !names.is_empty() && !kind.contains('/') => format!("delete {} {}", shown(kind), listed(names)),
+                    _ => format!("delete {}", listed(&what[1..])),
+                }
+            };
             remote_delete(out, format!("{} in a Kubernetes cluster ({p} delete)", what.trim_end()))
         }
         "dropdb" => remote_delete(out, format!("delete the database {}", plain(args, &["-h", "--host", "-p", "--port", "-U", "--username"]).last().map(|d| shown(d)).unwrap_or_default()).trim_end().to_string()),
@@ -544,6 +684,87 @@ fn without_comments(sql: &str) -> String {
     out
 }
 
+/// The command a tool runs for another one: `npx vercel --prod`, `pnpm dlx wrangler deploy`,
+/// `docker compose exec db psql ...`, `kubectl exec pod -- psql ...`, `uv run twine upload x`.
+fn wrapped(p: &str, args: &[String]) -> Option<Vec<String>> {
+    let after = |from: usize, takes: &[&str]| {
+        let mut k = from;
+        while args.get(k).is_some_and(|a| a.starts_with('-') && a != "--") {
+            k += if takes.contains(&args[k].as_str()) { 2 } else { 1 };
+        }
+        k + usize::from(args.get(k).is_some_and(|a| a == "--"))
+    };
+    let at = |names: &[&str]| args.iter().position(|a| names.contains(&a.as_str()));
+    const PACKAGE: &[&str] = &["-p", "--package"];
+    // `docker run app exec x`: that `exec` is a word for the program in it.
+    const OTHERS: &[&str] = &["run", "build", "buildx", "push", "pull", "create", "start", "stop", "restart", "cp", "logs", "up", "down", "rm", "attach"];
+    let start = match p {
+        "npx" | "bunx" | "pnpx" => after(0, PACKAGE),
+        "npm" | "pnpm" | "yarn" | "bun" => after(at(&["dlx", "exec", "x"]).filter(|k| args[..*k].iter().all(|a| a.starts_with('-')))? + 1, PACKAGE),
+        // The container's name stands before the command.
+        "docker" | "podman" | "docker-compose" => after(at(&["exec"]).filter(|k| !args[..*k].iter().any(|a| OTHERS.contains(&a.as_str())))? + 1, &["-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file", "--index"]) + 1,
+        "kubectl" | "oc" if at(&["exec"]).is_some() => args.iter().position(|a| a == "--")? + 1,
+        // `python -m twine upload x`
+        "python" | "python3" | "py" => return module(p, args).map(|(name, k)| std::iter::once(name).chain(args[k..].iter().cloned()).collect()),
+        _ => return started(p, args),
+    };
+    let mut inner = args.get(start..).filter(|r| !r.is_empty())?.to_vec();
+    // `vercel@latest`, `firebase-tools@13`: the package is called something else than its program.
+    let name = inner[0].char_indices().skip(1).find(|(_, c)| *c == '@').map_or(inner[0].as_str(), |(k, _)| &inner[0][..k]);
+    inner[0] = match name {
+        "netlify-cli" => "netlify".into(),
+        "firebase-tools" => "firebase".into(),
+        n => n.to_string(),
+    };
+    Some(inner)
+}
+
+/// What a command puts online for everyone to see, completing "wants to …". `dir`: the folder
+/// a `cd` earlier in the line went to.
+fn puts_online(p: &str, args: &[String], sub: &str, sub2: &str, dir: Option<&str>) -> Option<String> {
+    if dry_run(args) || has(args, &["--help", "-h"]) {
+        return None;
+    }
+    // A folder goes online as it is, so the question says which: the whole project is more
+    // than a website.
+    let folder = |name: &str, hidden: bool| {
+        let name = name.trim_end_matches(['/', '\\']);
+        let here = matches!(name, "" | "." | "$PWD" | "${PWD}" | "$(pwd)");
+        match (if here { dir } else { Some(name) }, hidden) {
+            (None, false) => "the whole project folder".to_string(),
+            (None, true) => "the whole project folder, hidden files such as .env included,".into(),
+            (Some(f), false) => format!("the folder {}", folder_named(f)),
+            (Some(f), true) => format!("the folder {}, hidden files included,", folder_named(f)),
+        }
+    };
+    let service = match p {
+        "gh-pages" => {
+            let (options, _) = forge::read(args, "sbemgrpouvd", &["dist", "src", "branch", "dest", "message", "tag", "git", "repo", "depth", "remote", "user", "remove", "cname", "before-add"]);
+            let of = |short: &str, long: &str| options.iter().find(|(n, _)| *n == short || *n == long).map(|(_, v)| *v);
+            if of("n", "no-push").is_some() {
+                return None;
+            }
+            let to = of("r", "repo").map(|r| format!(" ({})", address_key(r).map_or_else(|| shown(r), |(a, _)| address_shown(&a)))).unwrap_or_default();
+            return Some(format!("publish {} as a website on GitHub Pages{to}", folder(of("d", "dist")?, of("t", "dotfiles").is_some())));
+        }
+        "surge" if !matches!(sub, "login" | "logout" | "whoami" | "list" | "token" | "teardown" | "certs" | "plans" | "plan" | "card" | "invite" | "revoke" | "rollback" | "files" | "analytics" | "traffic" | "usage") && !has(args, &["--version", "-v"]) => {
+            let (options, words) = forge::read(args, "pde", &["project", "domain", "endpoint"]);
+            let named = options.iter().find(|(n, _)| matches!(*n, "p" | "project")).map(|(_, v)| *v).or(words.first().copied()).unwrap_or(".");
+            return Some(format!("publish {} as a website with Surge", folder(named, false)));
+        }
+        "mkdocs" if sub == "gh-deploy" => return Some("publish this project's documentation as a website on GitHub Pages".into()),
+        "docusaurus" if sub == "deploy" => return Some("publish this project's website on GitHub Pages".into()),
+        // Without --prod they make a preview only people with its address find.
+        "vercel" | "vc" if has(args, &["--prod", "--production"]) => Some("Vercel"),
+        "netlify" | "ntl" if sub == "deploy" && has(args, &["--prod", "-p", "--prod-if-unlocked"]) => Some("Netlify"),
+        "firebase" if sub == "deploy" => Some("Firebase"),
+        "wrangler" if matches!(sub, "deploy" | "publish") || (sub == "pages" && matches!(sub2, "deploy" | "publish")) => Some("Cloudflare"),
+        "fly" | "flyctl" if sub == "deploy" => Some("Fly.io"),
+        _ => None,
+    };
+    service.map(|s| format!("put this project online with {s}"))
+}
+
 /// SQL and the like that throws data away, said on the command line.
 fn drops_data(parts: &[String]) -> Option<&'static str> {
     let text = parts.iter().map(|p| without_comments(p)).collect::<Vec<_>>().join(" ");
@@ -555,6 +776,8 @@ fn drops_data(parts: &[String]) -> Option<&'static str> {
         Some("delete tables of a database")
     } else if squeezed.contains("truncate ") {
         Some("empty tables of a database")
+    } else if squeezed.split(';').any(|q| q.contains("delete from ") && !q.contains(" where ")) {
+        Some("delete every row of a table")
     } else if l.split_whitespace().any(|w| w.trim_matches(['"', '\'', ';']) == "flushall" || w.trim_matches(['"', '\'', ';']) == "flushdb") {
         Some("empty a Redis database")
     } else {
@@ -581,9 +804,22 @@ fn image_registry(image: &str) -> String {
 }
 
 /// "s3://bucket/a/b" -> "s3://bucket".
-fn bucket(url: &str) -> String {
+fn bucket_of(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    shown(&format!("{scheme}://{}", rest.split('/').next().unwrap_or("")))
+    format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))
+}
+
+fn bucket(url: &str) -> String {
+    shown(&bucket_of(url))
+}
+
+/// The buckets a delete names.
+fn buckets(urls: &[&str]) -> String {
+    let all: Vec<String> = urls.iter().take(200).map(|u| bucket_of(u)).collect();
+    match listed(&all.iter().map(String::as_str).collect::<Vec<_>>()) {
+        none if none.is_empty() => "files in a storage bucket".into(),
+        names => names,
+    }
 }
 
 /// `host:path`, `user@host:path`, `scp://`, `rsync://` or `host::module`: another computer
@@ -606,7 +842,7 @@ fn copy(args: &[String], takes: &[&str], deletes: bool, out: &mut Vec<Step>) {
     if sources.is_empty() || !is_remote_path(dest) || sources.iter().all(|s| is_remote_path(s)) {
         return;
     }
-    let (key, credential) = address_key(dest).unwrap_or_else(|| (shown(dest), false));
+    let (key, credential) = address_key(dest).map_or_else(|| (shown(dest), false), |(k, c)| (address_shown(&k), c));
     let mut s = Step::new(Kind::Copy, Dest::Named(key.clone()), "copy files to another computer");
     s.credential = credential;
     out.push(s);
@@ -641,52 +877,8 @@ fn aws(args: &[String], out: &mut Vec<Step>) {
         }
         (svc, c) if c.starts_with("delete-") || c.starts_with("terminate-") || c == "rb" => {
             if !has(args, &["--dry-run", "help"]) {
-                out.push(Step::new(Kind::RemoteDelete, Dest::Named(String::new()), format!("delete something in AWS (aws {svc} {c})")));
+                out.push(Step::new(Kind::RemoteDelete, Dest::Named(String::new()), format!("delete something in AWS ({})", shown(&format!("aws {svc} {c}")))));
             }
-        }
-        _ => {}
-    }
-}
-
-fn gh(args: &[String], out: &mut Vec<Step>) {
-    let ops = plain(args, &["-R", "--repo", "-d", "--description", "-h", "--homepage", "-t", "--team", "-p", "--template", "-s", "--source", "-r", "--remote", "-n", "--notes", "-F", "--notes-file", "--title", "--target", "-X", "--method", "-f", "--field", "-F", "--raw-field", "-H", "--header", "--visibility", "--clone", "-c", "--license", "-g", "--gitignore", "--filename", "--desc", "--hostname"]);
-    let (a, b) = (ops.first().copied().unwrap_or(""), ops.get(1).copied().unwrap_or(""));
-    let named = |n: usize, none: &str| ops.get(n).map(|r| shown(r)).unwrap_or_else(|| none.to_string());
-    match (a, b) {
-        ("repo", "create") => {
-            let name = named(2, "for this project");
-            if has(args, &["--public"]) {
-                out.push(Step::new(Kind::Public, Dest::Named(format!("github.com/{name}")), format!("create a public GitHub repository {name}{}", if has(args, &["--push"]) { " with this project's code" } else { "" })));
-            } else if has(args, &["--push"]) {
-                let mut s = Step::new(Kind::Push, Dest::Named(format!("a new GitHub repository {name}")), "");
-                s.what = format!("send this project's code to a new GitHub repository {name}");
-                out.push(s);
-            }
-        }
-        ("repo", "edit") if value(args, &["--visibility"]).is_some_and(|v| v.eq_ignore_ascii_case("public")) => {
-            let name = named(2, "of this project");
-            out.push(Step::new(Kind::Public, Dest::Named(name.clone()), format!("make the GitHub repository {name} public")));
-        }
-        ("repo", "delete") => {
-            let name = named(2, "of this project");
-            out.push(Step::new(Kind::RemoteDelete, Dest::Named(name.clone()), format!("delete the GitHub repository {name} with its issues and history")));
-        }
-        ("repo", "archive") => out.push(Step::new(Kind::Public, Dest::Named(named(2, "of this project")), format!("archive the GitHub repository {}", named(2, "of this project")))),
-        ("gist", "create") | ("gist", "new") => {
-            if has(args, &["--public", "-p"]) || args.iter().any(|x| x == "-p") {
-                out.push(Step::new(Kind::Public, Dest::Named("a public gist".into()), "put these files on GitHub as a public gist that anyone can find"));
-            } else {
-                out.push(Step::new(Kind::Copy, Dest::Named("a GitHub gist".into()), "put these files on GitHub as a secret gist (anyone with its link can open it)"));
-            }
-        }
-        ("release", "create") => {
-            let tag = named(2, "");
-            out.push(Step::new(Kind::Package, Dest::Named("GitHub".into()), format!("publish the release {} on GitHub for anyone to download", tag).replace("release  on", "release on")));
-        }
-        ("release", "upload") => out.push(Step::new(Kind::Package, Dest::Named("GitHub".into()), format!("add files to the release {} on GitHub for anyone to download", named(2, "")).replace("release  on", "release on"))),
-        ("release", "delete") => out.push(Step::new(Kind::RemoteDelete, Dest::Named("GitHub".into()), format!("delete the release {} on GitHub", named(2, "")).replace("release  on", "release on"))),
-        ("api", _) if value(args, &["-X", "--method"]).or_else(|| args.iter().find_map(|a| a.strip_prefix("-X")).filter(|m| !m.is_empty())).is_some_and(|m| m.eq_ignore_ascii_case("delete")) => {
-            out.push(Step::new(Kind::RemoteDelete, Dest::Named("GitHub".into()), format!("delete something on GitHub (gh api {})", named(1, ""))));
         }
         _ => {}
     }
@@ -715,7 +907,7 @@ fn dest_of(raw: &str) -> (Dest, bool) {
             None => (Dest::Named(shown(raw)), false),
         }
     } else {
-        (Dest::Remote(shown(raw)), false)
+        (Dest::Remote(kept(raw)), false)
     }
 }
 
@@ -772,12 +964,15 @@ fn git(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     let rest = &args[i + 1..];
     let before = out.len();
     // An alias, from the command, the line or the settings: what it runs is read instead.
-    let alias = aliases.iter().rev().chain(ctx.aliases.iter().rev()).find(|(n, _)| n.eq_ignore_ascii_case(&sub)).map(|(_, v)| v.clone()).filter(|_| !GIT_COMMANDS.contains(&sub.as_str()));
+    let own = aliases.iter().rev().find(|(n, _)| *n == sub).map(|(_, v)| v);
+    let alias = own.or_else(|| ctx.aliases.get(&sub)).or_else(|| ctx.aliases.get(NOT_KEPT)).filter(|_| !GIT_COMMANDS.contains(&sub.as_str())).cloned();
+    let size = |v: &str| v.len() + rest.iter().map(|r| r.len() + 1).sum::<usize>() + 40;
     match (sub.as_str(), alias) {
-        (_, Some(v)) if ctx.depth < 5 => {
+        (_, Some(v)) if ctx.depth < 5 && v != NOT_KEPT && size(&v) <= ctx.left => {
+            ctx.left -= size(&v);
             ctx.depth += 1;
-            let saved = ctx.aliases.clone();
-            ctx.aliases.extend(aliases.iter().cloned());
+            // (Those of `-c` hold for this command only.)
+            let before: Vec<Option<String>> = aliases.iter().map(|(n, v)| ctx.aliases.insert(n.clone(), v.clone())).collect();
             if let Some(code) = v.trim().strip_prefix('!') {
                 // A shell command, with the alias's arguments after it.
                 let line = format!("{code} {}", rest.join(" "));
@@ -792,14 +987,17 @@ fn git(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
                 full.extend(words.into_iter().skip(1));
                 git(&full, ctx, out);
             }
-            ctx.aliases = saved;
+            for ((name, own), old) in aliases.iter().zip(before).rev() {
+                if ctx.aliases.get(name) == Some(own) {
+                    match old {
+                        Some(v) => ctx.aliases.insert(name.clone(), v),
+                        None => ctx.aliases.remove(name),
+                    };
+                }
+            }
             ctx.depth -= 1;
         }
-        (_, Some(_)) => {
-            let mut s = Step::new(Kind::Push, Dest::Named("where an alias of aliases leads".into()), "run git aliases that name each other too deeply to follow");
-            s.inline_config = true;
-            out.push(s);
-        }
+        (_, Some(_)) => out.push(Step::new(Kind::RemoteDelete, Dest::Named(NOT_KEPT.into()), "run a git alias that AgentWarden cannot read to its end")),
         ("push", None) => push(rest, out),
         ("remote" | "config", None) if ctx.more_args => {
             // Settings from another command's output: where git sends can no longer be told.
@@ -814,7 +1012,8 @@ fn git(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     for s in &mut out[before..] {
         s.inline_config |= inline;
         if s.other_repo.is_none() {
-            s.other_repo = other.as_deref().map(shown);
+            // Not shortened: it is compared with the project's folder, and a yes to it is for it alone.
+            s.other_repo = other.as_deref().map(safe);
         }
         s.fed |= ctx.more_args && s.kind == Kind::Push;
     }
@@ -917,17 +1116,38 @@ fn push(args: &[String], out: &mut Vec<Step>) {
         Some(r) => dest_of(&r),
     };
     let refs: Vec<String> = it.collect();
-    let mut p = Step::new(Kind::Push, dest.clone(), "send this project's code");
+    // `+a:b` forces this one, `:b` and `+:b` delete it.
+    let (mut deleted, mut sent): (Vec<&str>, Vec<(&str, bool)>) = (vec![], vec![]);
+    for r in &refs {
+        let name = r.trim_start_matches('+');
+        match name.strip_prefix(':').filter(|n| !n.is_empty()) {
+            Some(gone) => deleted.push(gone),
+            None if delete => deleted.push(name),
+            None => sent.push((name, force || mirror || r.starts_with('+'))),
+        }
+    }
+    let branches = match sent.as_slice() {
+        [] | [_] => String::new(),
+        all => format!(" ({})", listed(&all.iter().map(|(n, _)| *n).collect::<Vec<_>>())),
+    };
+    let mut p = Step::new(Kind::Push, dest.clone(), branches);
     p.credential = credential;
     out.push(p);
-    if force || mirror || refs.iter().any(|r| r.starts_with('+')) {
-        let what = if refs.is_empty() { String::new() } else { format!(" of {}", shown(&refs.join(" "))) };
+    let forced: Vec<&str> = sent.iter().filter(|(_, f)| *f).map(|(n, _)| *n).collect();
+    if force || mirror || !forced.is_empty() {
+        let what = if forced.is_empty() { String::new() } else { format!(" of {}", listed(&forced)) };
         out.push(Step::new(Kind::ForcePush, dest.clone(), what));
     }
-    let deleted: Vec<&str> = refs.iter().filter(|r| delete || (r.starts_with(':') && r.len() > 1)).map(|r| r.trim_start_matches(':')).collect();
-    if !deleted.is_empty() || mirror || prune {
-        let what = if deleted.is_empty() { "delete branches or tags that are not on this PC".to_string() } else { format!("delete {}", shown(&deleted.join(", "))) };
-        out.push(Step::new(Kind::DeleteRemoteBranch, dest, what));
+    if delete || !deleted.is_empty() || mirror || prune {
+        let what = match deleted.as_slice() {
+            [] if delete => "delete branches or tags".to_string(),
+            [] => "delete branches or tags that are not on this PC".to_string(),
+            names => format!("delete {}", listed(names)),
+        };
+        let mut s = Step::new(Kind::DeleteRemoteBranch, dest, what);
+        // `--delete $(git branch -r ...)`
+        s.fed = delete && deleted.is_empty();
+        out.push(s);
     }
 }
 
@@ -942,7 +1162,7 @@ fn remote(args: &[String], out: &mut Vec<Step>) {
             None => (Dest::Named(shown(url)), false),
         };
         let mut s = Step::new(Kind::Retarget, dest, "point a remote somewhere");
-        s.remote = Some(shown(name));
+        s.remote = Some(kept(name));
         s.credential = credential;
         out.push(s);
     };
@@ -951,15 +1171,15 @@ fn remote(args: &[String], out: &mut Vec<Step>) {
             retarget(out, ops[0], ops[1]);
             // `--mirror` (or `--mirror=push`): every push to it replaces and deletes what is there.
             if value(rest, &["--mirror"]).map_or(has(rest, &["--mirror"]), |m| m.eq_ignore_ascii_case("push")) {
-                let mut s = Step::new(Kind::Rules, Dest::Remote(shown(ops[0])), "");
-                s.remote = Some(shown(ops[0]));
+                let mut s = Step::new(Kind::Rules, Dest::Remote(kept(ops[0])), "");
+                s.remote = Some(kept(ops[0]));
                 out.push(s);
             }
         }
         "set-url" if !has(rest, &["--delete"]) && ops.len() >= 2 => retarget(out, ops[0], ops[1]),
         "rename" if ops.len() >= 2 => {
-            let mut s = Step::new(Kind::Retarget, Dest::Remote(shown(ops[0])), "rename a remote");
-            s.remote = Some(shown(ops[1]));
+            let mut s = Step::new(Kind::Retarget, Dest::Remote(kept(ops[0])), "rename a remote");
+            s.remote = Some(kept(ops[1]));
             out.push(s);
         }
         _ => {}
@@ -984,11 +1204,8 @@ fn config(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
     let l = key.to_ascii_lowercase();
     if let Some(name) = l.strip_prefix("alias.").filter(|n| !n.is_empty()) {
         // Used later in the line or the session: what it runs is read then.
-        let v: String = val.chars().take(1000).collect();
-        if ctx.aliases.len() < 200 {
-            ctx.aliases.push((name.to_string(), v.clone()));
-        }
-        let mut s = Step::new(Kind::Alias, Dest::Named(String::new()), v);
+        ctx.aliases.insert(name.to_string(), val.to_string());
+        let mut s = Step::new(Kind::Alias, Dest::Named(String::new()), val);
         s.remote = Some(name.to_string());
         out.push(s);
         return;
@@ -1004,19 +1221,19 @@ fn config(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
         let v = val.trim().to_ascii_lowercase();
         let harmful = if var == "mirror" { matches!(v.as_str(), "true" | "yes" | "on" | "1") } else { v.starts_with(['+', ':']) || v.contains("*") };
         if harmful {
-            let mut s = Step::new(Kind::Rules, Dest::Remote(shown(middle)), "");
-            s.remote = Some(shown(middle));
+            let mut s = Step::new(Kind::Rules, Dest::Remote(kept(middle)), "");
+            s.remote = Some(kept(middle));
             out.push(s);
         }
         return;
     }
-    let mut s = if l.starts_with("remote.") && matches!(var, "url" | "pushurl") {
+    let s = if l.starts_with("remote.") && matches!(var, "url" | "pushurl") {
         let (dest, credential) = match address_key(val) {
             Some((k, c)) => (Dest::Address(k), c),
             None => (Dest::Named(shown(val)), false),
         };
         let mut s = Step::new(Kind::Retarget, dest, "point a remote somewhere");
-        s.remote = Some(shown(middle));
+        s.remote = Some(kept(middle));
         s.credential = credential;
         s
     } else if l.starts_with("url.") {
@@ -1033,16 +1250,15 @@ fn config(args: &[String], ctx: &mut Ctx, out: &mut Vec<Step>) {
         s.remote = Some("*".into());
         s
     } else if l.starts_with("remote.") && var == "receivepack" {
-        let mut s = Step::new(Kind::Retarget, Dest::Remote(shown(middle)), "change the program git runs on a remote");
-        s.remote = Some(shown(middle));
+        let mut s = Step::new(Kind::Retarget, Dest::Remote(kept(middle)), "change the program git runs on a remote");
+        s.remote = Some(kept(middle));
         s
     } else {
         // remote.pushDefault, branch.x.remote, branch.x.pushRemote: where a plain push goes.
-        let mut s = Step::new(Kind::Retarget, Dest::Remote(shown(val)), "change where a plain push goes");
+        let mut s = Step::new(Kind::Retarget, Dest::Remote(kept(val)), "change where a plain push goes");
         s.remote = Some(String::new());
         s
     };
-    s.what = shown(&s.what);
     out.push(s);
 }
 
@@ -1120,17 +1336,37 @@ pub fn address_key(raw: &str) -> Option<(String, bool)> {
 /// How an address is named on a question: "github.com/owner/repo" or "the folder c:/src/site".
 pub fn address_shown(key: &str) -> String {
     match key.strip_prefix("folder:") {
-        Some(p) => format!("the folder {}", shown(p)),
+        Some(p) => format!("the folder {}", folder_named(p)),
         None => shown(key),
     }
+}
+
+/// A destination at the start of a sentence: "github.com/owner/repo", "The folder c:/src/site".
+/// ("That" would point at whatever reason stands before it in the question.) A long one is not
+/// repeated: what cannot be undone, at the end, has to fit in.
+fn begins(place: &str) -> String {
+    if place.chars().count() > 60 {
+        return if place.starts_with("the folder ") { "The folder it goes to" } else { "The address it goes to" }.into();
+    }
+    match ["the ", "a ", "its "].iter().any(|w| place.starts_with(w)) {
+        true => place[..1].to_uppercase() + &place[1..],
+        false => place.into(),
+    }
+}
+
+/// The text of a settings file of git with each entry on one line: a backslash at the end of one
+/// goes on with the next.
+fn joined(text: &str) -> String {
+    text.replace("\r\n", "\n").replace("\\\n", "")
 }
 
 /// A project's remotes as its `.git/config` names them: (name, the address keys of its `url`
 /// and `pushurl` lines). The text is only read: includes are not followed and git is not run.
 pub fn remotes_from_git_config(text: &str) -> Vec<(String, Vec<String>)> {
     let mut out: Vec<(String, Vec<String>)> = vec![];
+    let mut places: HashMap<String, usize> = HashMap::new();
     let mut section: Option<String> = None;
-    for line in text.lines().take(5000) {
+    for line in joined(text).lines() {
         let line = line.trim();
         if let Some(head) = line.strip_prefix('[') {
             let head = head.split(']').next().unwrap_or("").trim();
@@ -1154,14 +1390,18 @@ pub fn remotes_from_git_config(text: &str) -> Vec<(String, Vec<String>)> {
         let v = v.trim();
         let v = if let Some(q) = v.strip_prefix('"') { q.split('"').next().unwrap_or("") } else { v.split([' ', '\t']).next().unwrap_or("").split([';', '#']).next().unwrap_or("") };
         let Some((key, _)) = address_key(v) else { continue };
-        match out.iter().position(|(n, _)| n == name) {
+        // (One that is left out here is not known, so a push there asks.)
+        match places.get(name) {
             Some(i) => {
-                let urls = &mut out[i].1;
+                let urls = &mut out[*i].1;
                 if !urls.contains(&key) && urls.len() < 20 {
                     urls.push(key);
                 }
             }
-            None if out.len() < 100 => out.push((name.clone(), vec![key])),
+            None if out.len() < MAX_CHANGES => {
+                places.insert(name.clone(), out.len());
+                out.push((name.clone(), vec![key]));
+            }
             None => {}
         }
     }
@@ -1172,8 +1412,9 @@ pub fn remotes_from_git_config(text: &str) -> Vec<(String, Vec<String>)> {
 /// true`, or a `push` rule that forces (`+a:b`) or deletes (`:b`).
 pub fn push_rules_from_git_config(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
+    let mut seen: HashSet<String> = HashSet::new();
     let mut section: Option<String> = None;
-    for line in text.lines().take(5000) {
+    for line in joined(text).lines() {
         let line = line.trim();
         if let Some(head) = line.strip_prefix('[') {
             let head = head.split(']').next().unwrap_or("").trim();
@@ -1183,7 +1424,7 @@ pub fn push_rules_from_git_config(text: &str) -> Vec<String> {
         let (Some(name), Some((k, v))) = (&section, line.split_once('=')) else { continue };
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().trim_matches('"').to_ascii_lowercase());
         let harmful = (k == "mirror" && matches!(v.as_str(), "true" | "yes" | "on" | "1")) || (k == "push" && (v.starts_with(['+', ':']) || v.contains('*')));
-        if harmful && !out.contains(name) && out.len() < 100 {
+        if harmful && seen.insert(name.clone()) {
             out.push(name.clone());
         }
     }
@@ -1194,7 +1435,7 @@ pub fn push_rules_from_git_config(text: &str) -> Vec<String> {
 pub fn aliases_from_git_config(text: &str) -> Vec<(String, String)> {
     let mut out = vec![];
     let mut in_alias = false;
-    for line in text.lines().take(5000) {
+    for line in joined(text).lines() {
         let line = line.trim();
         if let Some(head) = line.strip_prefix('[') {
             in_alias = head.split(']').next().unwrap_or("").trim().eq_ignore_ascii_case("alias");
@@ -1206,9 +1447,7 @@ pub fn aliases_from_git_config(text: &str) -> Vec<(String, String)> {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim();
         let v = v.strip_prefix('"').and_then(|q| q.strip_suffix('"')).unwrap_or(v);
-        if out.len() < 200 {
-            out.push((k.trim().to_ascii_lowercase(), v.chars().take(1000).collect()));
-        }
+        out.push((k.trim().to_ascii_lowercase(), v.to_string()));
     }
     out
 }
@@ -1237,9 +1476,9 @@ impl Unchecked {
         match self {
             Unchecked::Pending => "AgentWarden had not finished reading this project's git settings yet",
             Unchecked::Unreadable => "AgentWarden could not read this project's git settings",
-            Unchecked::Changed => "this project's git settings were changed after the session started",
+            Unchecked::Changed => "This project's git settings were changed after the session started",
             Unchecked::NoRepository => "AgentWarden found no git project here whose settings it could read",
-            Unchecked::Rewritten => "this project's git settings rewrite addresses or read another settings file (insteadOf, include or sshCommand)",
+            Unchecked::Rewritten => "This project's git settings rewrite addresses or read another settings file (insteadOf, include or sshCommand)",
             Unchecked::Forgotten => "AgentWarden no longer knows which git settings this session started with",
         }
     }
@@ -1327,43 +1566,60 @@ impl Known<'_> {
         }
     }
 
-    /// Records what a step changes for the next commands of the session.
-    pub fn apply(&self, s: &Step, changes: &mut Changes) {
-        if s.other_repo.as_deref().is_some_and(|r| !(self.same_project)(r)) {
-            return;
-        }
+}
+
+impl Changes {
+    /// Records what a step changes for the next commands of the session. `led`: where the
+    /// destination it names led before it.
+    fn learn(&mut self, s: &Step, led: Option<Vec<String>>) {
         match (s.kind, s.remote.as_deref()) {
-            (Kind::Rules, Some(name)) if changes.rules.len() < 100 => changes.rules.push(name.to_string()),
-            (Kind::Alias, Some(name)) if changes.aliases.len() < 200 => changes.aliases.push((name.to_string(), s.what.clone())),
-            _ => {}
-        }
-        if s.kind != Kind::Retarget {
-            return;
-        }
-        match s.remote.as_deref() {
-            Some("*") => changes.rewritten = true,
-            Some("") => changes.usual = true,
-            Some(name) => {
+            // What the steps that are not listed change is not known.
+            (Kind::RemoteDelete, _) if s.what == MORE_STEPS => {
+                self.rewritten = true;
+                self.alias(NOT_KEPT, NOT_KEPT);
+            }
+            (Kind::Rules, Some(name)) => {
+                if !self.rules.iter().any(|r| r == name) {
+                    self.rules.push(name.to_string());
+                }
+            }
+            (Kind::Alias, Some(name)) => self.alias(name, &s.what),
+            (Kind::Retarget, Some("*")) => self.rewritten = true,
+            (Kind::Retarget, Some("")) => self.usual = true,
+            (Kind::Retarget, Some(name)) => {
                 let to = match &s.dest {
                     // `git remote rename old new`: the new name leads where the old one did.
                     Dest::Remote(old) => {
-                        let to = self.resolve(&s.dest).ok().filter(|v| !v.is_empty());
-                        changes.remotes.push((old.clone(), None));
-                        to
+                        self.remotes.push((old.clone(), None));
+                        led
                     }
                     Dest::Address(a) => {
-                        let before = changes.remotes.iter().rev().find(|(r, _)| r == name).and_then(|(_, t)| t.clone());
+                        let before = self.remotes.iter().rev().find(|(r, _)| r == name).and_then(|(_, t)| t.clone());
                         let mut v = before.unwrap_or_default();
-                        v.push(a.clone());
+                        if !v.contains(a) {
+                            v.push(a.clone());
+                        }
                         Some(v)
                     }
                     _ => None,
                 };
-                if changes.remotes.len() < 100 {
-                    changes.remotes.push((name.to_string(), to));
-                }
+                self.remotes.push((name.to_string(), to));
             }
-            None => {}
+            _ => {}
+        }
+        if self.rules.len() > MAX_CHANGES || self.remotes.len() > MAX_CHANGES {
+            self.rules.truncate(MAX_CHANGES);
+            self.remotes.truncate(MAX_CHANGES);
+            self.rewritten = true;
+        }
+    }
+
+    fn alias(&mut self, name: &str, runs: &str) {
+        let runs = if runs.len() > MAX_ALIAS { NOT_KEPT } else { runs };
+        match self.aliases.iter().position(|(n, _)| n == name) {
+            Some(k) => self.aliases[k].1 = runs.to_string(),
+            None if self.aliases.len() < MAX_ALIASES || name == NOT_KEPT => self.aliases.push((name.to_string(), runs.to_string())),
+            None => self.alias(NOT_KEPT, NOT_KEPT),
         }
     }
 }
@@ -1379,7 +1635,7 @@ enum Why {
 fn dest_words(d: &Dest) -> String {
     match d {
         Dest::Usual => "its usual remote".into(),
-        Dest::Remote(n) => format!("the remote \"{n}\""),
+        Dest::Remote(n) => format!("the remote {}", quoted(n, usize::MAX)),
         Dest::Address(a) => address_shown(a),
         Dest::Named(n) => n.clone(),
     }
@@ -1391,12 +1647,23 @@ fn dest_words(d: &Dest) -> String {
 pub struct Concern {
     pub kind: Kind,
     pub key: String,
+    /// The first sentence says what the tool wants to do ("Claude Code wants to …") and nothing
+    /// else: it can be the title of the question (`guard::words`).
     pub reason: String,
 }
 
-/// Text for a key: the characters of an address key, nothing else, at most 120.
+/// The longest text in a key.
+const MAX_KEY_PART: usize = 120;
+
+/// Text for a key: the characters of an address key, nothing else. A longer one ends with a
+/// fingerprint of all of it: a yes to one address is no yes to every other that begins like it.
 fn key_part(s: &str) -> String {
-    let k: String = s.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@') { c } else { '_' }).take(120).collect();
+    let s = s.to_lowercase();
+    let mut k: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@') { c } else { '_' }).collect();
+    if k.len() > MAX_KEY_PART {
+        k.truncate(MAX_KEY_PART - 17);
+        k = format!("{k}-{}", &crate::memory::sha256_hex(s.as_bytes())[..16]);
+    }
     if k.is_empty() { "-".into() } else { k }
 }
 
@@ -1410,34 +1677,40 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
     let elsewhere = s.other_repo.as_deref().filter(|r| !(k.same_project)(r));
     // Where a forced push or a deleted branch goes: in another folder, that folder's remote.
     let place = |d: &Dest| match (elsewhere, d) {
-        (Some(r), Dest::Usual) => format!("the usual remote of another folder ({r})"),
-        (Some(r), Dest::Remote(n)) => format!("the remote \"{n}\" of another folder ({r})"),
+        (Some(r), Dest::Usual) => format!("the usual remote of another folder ({})", shown(r)),
+        (Some(r), Dest::Remote(_)) => format!("{} of another folder ({})", dest_words(d), shown(r)),
         _ => k.place(d),
     };
     // A yes to these covers this one command (and the same command again), nothing else.
     let id = |key: String| format!("{key}#{}", s.id);
     match s.kind {
         Kind::Push => {
+            // All it sends, when it names several branches: a yes to a list that says only the first
+            // would be a yes to something else.
+            let code = format!("send this project's code{}", s.what);
             if s.inline_config {
-                return c("inline".into(), format!("{tool} wants to send code with git settings or variables written into the command itself, so this project's usual destinations do not apply. {CANNOT_UNSEND}"));
+                return c("inline".into(), format!("{tool} wants to {code} with git. The command carries git settings or variables of its own, so this project's usual destinations do not apply. {CANNOT_UNSEND}"));
             }
             if let Some(r) = elsewhere {
-                return c(format!("other:{}", key_part(r)), format!("{tool} wants to send the code of another folder ({r}) to {}, and AgentWarden did not read that folder's destinations. {CANNOT_UNSEND}", on(&s.dest)));
+                return c(format!("other:{}", key_part(r)), format!("{tool} wants to send the code of another folder ({}){} to {}. AgentWarden did not read that folder's destinations. {CANNOT_UNSEND}", shown(r), s.what, on(&s.dest)));
             }
             if s.fed {
-                return c(id("fed:".into()), format!("{tool} wants to push with git, and where to or which branches comes from another command's output (xargs or find), so AgentWarden cannot tell where it goes or what it deletes. {CANNOT_UNSEND}"));
+                return c(id("fed:".into()), format!("{tool} wants to push with git. Where to, or which branches, comes from another command's output (xargs or find), so AgentWarden cannot tell where it goes or what it deletes. {CANNOT_UNSEND}"));
             }
             let cred = if s.credential { " The address carries a password or key, so it would be sent with someone's sign-in." } else { "" };
             match k.resolve(&s.dest) {
                 Ok(addrs) => match addrs.iter().find(|a| !k.known(a)) {
-                    Some(a) => c(format!("dest:{}", key_part(a)), format!("{tool} wants to send this project's code to {}. That was not one of this project's destinations when the session started.{cred} {CANNOT_UNSEND}", address_shown(a))),
-                    None if s.credential => c(format!("credential:{}", key_part(&addrs.join("+"))), format!("{tool} wants to send this project's code to {}.{cred} {CANNOT_UNSEND}", on(&s.dest))),
+                    Some(a) => {
+                        let to = address_shown(a);
+                        c(format!("dest:{}", key_part(a)), format!("{tool} wants to {code} to {to}. {} was not one of this project's destinations when the session started.{cred} {CANNOT_UNSEND}", begins(&to)))
+                    }
+                    None if s.credential => c(format!("credential:{}", key_part(&addrs.join("+"))), format!("{tool} wants to {code} to {}.{cred} {CANNOT_UNSEND}", on(&s.dest))),
                     None => None,
                 },
-                Err(Why::New(n)) => c(format!("new:{}", key_part(&n)), format!("{tool} wants to {}. That is not one of this project's destinations. {CANNOT_UNSEND}", if s.what.is_empty() { format!("send this project's code to {n}") } else { s.what.clone() })),
-                Err(Why::NewRemote(n)) => c(format!("remote:{}", key_part(&n)), format!("{tool} wants to send this project's code to the remote \"{n}\", which this project did not have when the session started.{cred} {CANNOT_UNSEND}")),
-                Err(Why::Changed(d)) => c(format!("changed:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}, but this session changed where git sends code, so AgentWarden cannot tell where it goes.{cred} {CANNOT_UNSEND}")),
-                Err(Why::Unchecked(u, d)) => c(format!("unchecked:{}", key_part(&d)), format!("{tool} wants to send this project's code to {d}, and {}, so AgentWarden cannot tell whether it went there before.{cred} {CANNOT_UNSEND}", u.words())),
+                Err(Why::New(n)) => c(format!("new:{}", key_part(&n)), format!("{tool} wants to {code} to {n}. {} is not one of this project's destinations. {CANNOT_UNSEND}", begins(&n))),
+                Err(Why::NewRemote(n)) => c(format!("remote:{}", key_part(&n)), format!("{tool} wants to {code} to {}. This project did not have that remote when the session started.{cred} {CANNOT_UNSEND}", dest_words(&s.dest))),
+                Err(Why::Changed(d)) => c(format!("changed:{}", key_part(&d)), format!("{tool} wants to {code} to {d}. This session changed where git sends code, so AgentWarden cannot tell where it goes.{cred} {CANNOT_UNSEND}")),
+                Err(Why::Unchecked(u, d)) => c(format!("unchecked:{}", key_part(&d)), format!("{tool} wants to {code} to {d}. {}, so AgentWarden cannot tell whether it went there before.{cred} {CANNOT_UNSEND}", u.words())),
             }
         }
         Kind::Retarget => {
@@ -1448,29 +1721,38 @@ pub fn judge(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
                 (Some("*"), _) => c(format!("rewrite:{}", key_part(&on(&s.dest))), format!("{tool} wants to {}. Every later push, yours too, could then send code somewhere else than it says.", s.what)),
                 (Some(""), d) => match k.resolve(d) {
                     Ok(addrs) if addrs.iter().all(|a| k.known(a)) => None,
-                    _ => c(format!("usual:{}", key_part(&on(d))), format!("{tool} wants to change where a plain push of this project goes, to {}. That was not one of this project's destinations when the session started.", on(d))),
+                    _ => c(format!("usual:{}", key_part(&on(d))), format!("{tool} wants to make a plain push of this project go to {}. {} was not one of this project's destinations when the session started.", on(d), begins(&on(d)))),
                 },
                 (Some(name), Dest::Address(a)) if !k.known(a) => {
                     let cred = if s.credential { " The address carries a password or key." } else { "" };
-                    c(format!("dest:{}", key_part(a)), format!("{tool} wants to make this project's remote \"{name}\" lead to {}. That was not one of this project's destinations when the session started, and every later push to it, yours too, would send the code there.{cred}", address_shown(a)))
+                    let to = address_shown(a);
+                    c(format!("dest:{}", key_part(a)), format!("{tool} wants to make this project's remote {} lead to {to}. {} was not one of this project's destinations when the session started, and every later push to it, yours too, would send the code there.{cred}", quoted(name, usize::MAX), begins(&to)))
                 }
-                (Some(name), Dest::Named(n)) => c(format!("remote:{}", key_part(name)), format!("{tool} wants to make this project's remote \"{name}\" lead to {n}, which AgentWarden cannot read as an address.")),
+                (Some(name), Dest::Named(n)) => c(format!("remote:{}", key_part(name)), format!("{tool} wants to make this project's remote {} lead to {n}. AgentWarden cannot read that as an address.", quoted(name, usize::MAX))),
                 _ => None,
             }
         }
         Kind::ForcePush => {
             let at = place(&s.dest);
-            c(id(format!("force:{}", key_part(&at))), format!("{tool} wants to force a push{} to {at}: what is there now is replaced, and work that exists only there is lost. {CANNOT_UNDO_OUTSIDE}", s.what))
+            c(id(format!("force:{}", key_part(&at))), format!("{tool} wants to force a push{} to {at}. What is there now is replaced, and work that exists only there is lost. {CANNOT_UNDO_OUTSIDE}", s.what))
         }
         Kind::DeleteRemoteBranch => {
             let at = place(&s.dest);
-            c(id(format!("delete-branch:{}", key_part(&at))), format!("{tool} wants to {} on {at}. {CANNOT_UNDO_OUTSIDE}", s.what))
+            let which = if s.fed { " Which ones is only known when the command runs." } else { "" };
+            c(id(format!("delete-branch:{}", key_part(&at))), format!("{tool} wants to {} on {at}.{which} {CANNOT_UNDO_OUTSIDE}", s.what))
         }
         Kind::Public => c(id(format!("public:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {}. Anyone can then see and copy it. {CANNOT_UNPUBLISH}", s.what)),
+        Kind::Package if s.dest == Dest::Named("online".into()) => c(id(format!("online:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_TAKE_OFFLINE}", s.what)),
         Kind::Package => c(id(format!("package:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNPUBLISH}", s.what)),
-        Kind::Copy => c(id(format!("copy:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {} ({}). {CANNOT_UNSEND}", s.what, on(&s.dest))),
+        Kind::Copy => {
+            // A gist says where it is itself, in brackets.
+            let at = if s.what.ends_with(')') { String::new() } else { format!(" ({})", on(&s.dest)) };
+            c(id(format!("copy:{}", key_part(&on(&s.dest)))), format!("{tool} wants to {}{at}. {CANNOT_UNSEND}", s.what))
+        }
         Kind::RemoteDelete if s.dest == Dest::Named("database".into()) => c(id(format!("database:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_DATABASE}", s.what)),
         Kind::RemoteDelete => c(id(format!("remote-delete:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_OUTSIDE}", s.what)),
+        Kind::Access => c(id(format!("access:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_OUTSIDE}", s.what)),
+        Kind::Change => c(id(format!("change:{}", key_part(&s.what))), format!("{tool} wants to {}. {CANNOT_UNDO_OUTSIDE}", s.what)),
         Kind::Rules | Kind::Alias => None,
     }
 }
@@ -1494,7 +1776,7 @@ fn rules_concern(s: &Step, k: &Known, tool: &str) -> Option<Concern> {
     Some(Concern {
         kind: Kind::DeleteRemoteBranch,
         key: format!("rules:{}#{}", key_part(&at), s.id),
-        reason: format!("{tool} wants to push to {at}, and this project's git settings make a push there replace or delete branches (a mirror or push rule). {CANNOT_UNDO_OUTSIDE}"),
+        reason: format!("{tool} wants to push to {at}. This project's git settings make a push there replace or delete branches (a mirror or push rule). {CANNOT_UNDO_OUTSIDE}"),
     })
 }
 
@@ -1511,9 +1793,10 @@ pub fn concerns(steps: &[Step], k: &Known, tool: &str, changes: &mut Changes) ->
                 out.push(c);
             }
         }
-        let mut next = now.clone();
-        here.apply(s, &mut next);
-        now = next;
+        if s.other_repo.as_deref().is_none_or(|r| (k.same_project)(r)) {
+            let led = here.resolve(&s.dest).ok().filter(|v| s.kind == Kind::Retarget && !v.is_empty());
+            now.learn(s, led);
+        }
     }
     *changes = now;
     out.sort_by_key(|c| c.kind);
@@ -1522,7 +1805,7 @@ pub fn concerns(steps: &[Step], k: &Known, tool: &str, changes: &mut Changes) ->
 
 /// The `dest:` addresses a yes to a question with this key covers (keys are joined with `+`).
 pub fn approved_addresses(key: &str) -> Vec<String> {
-    key.split('+').filter_map(|k| k.strip_prefix("dest:")).filter(|a| !a.is_empty() && a.len() <= 120 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@'))).map(str::to_string).collect()
+    key.split('+').filter_map(|k| k.strip_prefix("dest:")).filter(|a| !a.is_empty() && a.len() <= MAX_KEY_PART && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@'))).map(str::to_string).collect()
 }
 
 #[cfg(test)]

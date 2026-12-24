@@ -12,7 +12,7 @@ Two very different levels are shown side by side, and the page says which is whi
 | How AgentWarden knows | Every connection goes through AgentWarden's proxy. There is no other way out. | AgentWarden reads this computer's list of open connections every few seconds. |
 | Can AgentWarden refuse a connection? | Yes, and the refusals are listed with the reason. | No. A connection is seen after it exists. Nothing is filtered or stopped. |
 | Is the list complete? | Nothing gets past the proxy. The list holds the newest 200 sites of each sandbox, from the time AgentWarden has been recording. | No. A connection that opens and closes between two looks is missed, and most quick requests are that short. An empty list does not mean nothing happened. |
-| Site names | Known (the agent asks the proxy by name). | Only an address and a port. A name is known only when the tool named the site before acting. |
+| Site names | Known (the agent asks the proxy by name). | A connection is only an address and a port. On Windows the page adds the site this PC had looked up for the address, where AgentWarden can tell: a hint, because other sites can share it ([more](#which-site-an-address-belongs-to)). |
 
 For an AI tool outside a sandbox, **the protection is the question before the action** (below). The
 list of connections is a second look afterwards.
@@ -24,23 +24,61 @@ Open **Connections** in the sidebar.
 - **A sandbox's card** lists each site with the number of connections AgentWarden carried, the
   number it refused, and under the site's name why it last refused.
 - **An AI tool's card** has two lists:
-  - *Connections seen*: address, port, the program that connected (the tool itself or a program it
-    started, such as `git.exe` or `curl.exe`) and how often. When the address stands out, a note
-    under the address says why. When nothing had answered the connection request yet, it says "a try
-    only" instead of calling it a connection.
+  - *Connections seen*: the site where AgentWarden can tell it, then the address, the port and the
+    program that connected (the tool itself or a program it started, such as `git.exe` or
+    `curl.exe`), and how often. The first eight are shown, and always every address that stands out,
+    with a note that says why; **Show all** lists the rest. When
+    nothing had answered the connection request yet, it says "a try only" instead of calling it a
+    connection.
   - *Sites it named before acting*: the sites the tool named in a web call or in a command. This is
     the only point where AgentWarden can step in for such a tool, and the list shows which sites
     it flagged before the tool acted, and how often (*Flagged before it acted*). That count is
     not how often you were asked: Guard mode's rules decide what happens next, and a pause,
     lockdown, the second opinion or an earlier yes can decide without a question.
-- The box at the top says whether AgentWarden is watching, how often it looks, when it last looked,
+- The first lines say whether AgentWarden is watching, how often it looks, when it last looked,
   and how many other open connections come from programs that are not under a known AI tool (those
-  are counted, never listed). It turns into a warning and says why when something is wrong: part of
+  are counted, never listed). They turn into a warning and say why when something is wrong: part of
   the connection list could not be read, the watcher has not come back from a look, the list could
   not be saved, or Guard mode's settings could not be read.
 
 There is nothing to switch on and nothing to configure. Nothing on this page stops a program; the
 emergency stop is on the Protection page.
+
+### Which site an address belongs to
+
+`140.82.112.3:443` tells nobody anything, so a connection of an AI tool outside a sandbox starts with
+the site where AgentWarden can tell it. The address and the program stand beside it.
+
+| The row starts with | What it means |
+|---|---|
+| `github.com` | This PC had looked that name up and got this address for it. |
+| `github.com` and 2 other names | Two of the other names AgentWarden asks about led to the same address. |
+| Anthropic (Claude's own service) | The address is in a range Anthropic publishes as its own. Windows has no names for the connections Claude itself makes, so here the address says it. |
+| `52.10.20.30:443` | AgentWarden does not know this address. That alone is no warning: it only means that none of the names it asks about led there. |
+
+**The name is a hint, not proof.** Many sites share one address, and whoever runs a site's DNS server can
+make its name lead anywhere. So a name changes nothing else: no question, no warning, no trust score, no
+trusted site, and no activity record mentions it. A name on the rules' list of sites often used to pass
+data to strangers (`pastebin.com` and the like) gets those words below it, again only to inform.
+
+**AgentWarden never reads which sites you visited.** Windows remembers in one place what every program
+looked up, the browser too. AgentWarden does not list it. It asks Windows about one name at a time, and
+only about names it has a reason to know:
+
+1. the sites this AI tool named before acting (its newest 40);
+2. your trusted sites;
+3. a short built-in list: the services of the AI tools it knows, GitHub, GitLab, Bitbucket, npm, PyPI,
+   crates.io, Docker Hub, Hugging Face, a few model services, and the sites often used to pass data to
+   strangers.
+
+An answer counts only when it holds an address this AI tool just connected to. Whatever else it says is
+dropped at once: it is not shown, saved, logged or counted. Nothing is looked up and nothing is sent.
+
+When several names lead to an address, a site the tool named itself comes first, then your trusted
+sites, then the order of the built-in list. **A name that was found stays**, also when Windows has
+forgotten it or knows another one later: it was read moments after the connection was made, and a later
+name is as likely to come from another program. Another name only raises the "other names". The one
+exception is a site the tool names itself and that leads there.
 
 ### When AgentWarden asks you first
 
@@ -52,7 +90,8 @@ Before a protected AI tool (Guard mode) makes a web call, runs a command or call
 | The cloud metadata address. It hands out the keys of a cloud account. | `169.254.169.254`, `metadata.google.internal` | every profile |
 | A link-local address: it only exists on your own cable or Wi-Fi. | `169.254.7.7`, `fe80::1` | every profile |
 | An address written so that programs read it differently, which is a common way to hide where a request goes. | `http://999.1.1.1/`, a host with a hidden `@` or `/`, a number with a curl range (`169.254.169.[250-255]`) | every profile |
-| AgentWarden's own port on this computer. | `http://127.0.0.1:7878/api/...` | every profile |
+| AgentWarden's dashboard on this computer. | `http://127.0.0.1:7878/api/...` | blocked in every profile |
+| Another port that AgentWarden listens on. | the port of its proxy or its AI gateway | every profile |
 | A device on your home or company network. | `192.168.1.1`, `10.0.0.5` | the **strict** profile only |
 
 Private addresses do not ask in the casual and developer profiles: routers, company servers,
@@ -84,8 +123,8 @@ asks; it does not claim a contact that may not happen.
 
 **What a yes covers.** It is one question per action: this check hands its reason to Guard mode,
 which puts every reason into a single question. A yes covers **that address** for the rest of the
-session, whatever the path or port. For AgentWarden's own port, a yes covers **that one port**: the
-question names the port, and another of AgentWarden's ports asks again.
+session, whatever the path or port. For a port of AgentWarden's, a yes covers **that one port**: the
+question names the port, and another of them asks again. The dashboard's port is blocked, so no yes covers it.
 **This check can only make an answer stricter.** The strongest thing it says is "ask". It never
 allows something the fixed rules would ask about or block, and it never blocks by itself.
 
@@ -100,14 +139,21 @@ that connects (`curl`, `wget`, `ping`, `nc`, `ssh`, `Invoke-WebRequest` and the 
 
 | Piece | File |
 |---|---|
-| Reading addresses, deciding, attributing a connection to a tool, the capped list (no I/O) | `crates/warden-core/src/netwatch.rs` |
+| Reading addresses, deciding, attributing a connection to a tool, the capped list, choosing a name (no I/O) | `crates/warden-core/src/netwatch.rs` |
+| The names AgentWarden asks about, and the addresses Anthropic publishes | `crates/warden-core/src/known_sites.rs` |
 | Windows' connection table and process list | `crates/warden-platform/src/netstat.rs` |
+| Asking Windows whether it remembers a name | `crates/warden-platform/src/dnscache.rs` |
 | The watcher, the adviser, the list on disk, the routes | `crates/wardend/src/netwatch.rs` |
 | Sentences for the audit records | `crates/warden-core/src/hz_netwatch.rs` |
 | The page | `crates/wardend/static/ui-netwatch.js` |
 
-**Sandboxes.** The proxy already records every connection and refusal of a sandbox in the audit
-log. A background job (`follow::spawn`) hands the `network.connect`, `network.http` and
+**Sandboxes.** The proxy already records the connections and refusals of a sandbox in the audit
+log. A refused connection costs a program nothing, and neither does a name that leads nowhere, so it
+can cause thousands in a second. The first
+20 are recorded one by one. Those that follow become one record every ten seconds with their number
+(`repeated`), and the list counts it as that many. If they went to different addresses, the record
+names the last one (`other_addresses`), and the list counts the others without a name. Addresses that
+stand out have records of their own, so a crowd of others cannot hide them. A background job (`follow::spawn`) hands the `network.connect`, `network.http` and
 `network.blocked` records to the list. The list keeps the number of the newest record it holds, in
 the same file. At start AgentWarden reads every newer record again from the audit log, so a crash or
 a power cut between a record and the next save loses nothing and counts nothing twice. A site name
@@ -141,6 +187,14 @@ looks every 15 seconds instead, the page says so, and it goes back when looking 
   `warden-tray.exe`, and only when they run from the daemon's own folder. Any other program in that
   folder is watched like every other.
 
+**Finding a name.** Only after a look in which an AI tool opened a connection to an address that has no
+name yet; when nothing is new, nothing is asked. Each name on the list above is asked about once
+(`DnsQuery_W`, the local cache only), on a thread of its own: a look never waits for it. One round runs at a
+time, and it starts no new question after 3 seconds per tool. An address no name was found for is asked
+about again when the tool connects there after a minute or more, or as soon as the tool has named a site.
+This is built for Windows only. On Linux and macOS there are no names, but Anthropic's addresses are
+recognised.
+
 **Before an action.** The adviser (`crate::advise`) runs while the AI tool waits, so it uses memory
 only: no disk, no network, no DNS lookup. It works on the text of the web address or command, reads
 that text once however long it is, and judges the addresses without holding the watcher's lock.
@@ -148,7 +202,7 @@ that text once however long it is, and judges the addresses without holding the 
 **What is stored.** `<data>\netwatch\connections.json`, read with `follow::load` (a damaged file is
 set aside and reported, never fatal) and written with `follow::save` at most every 30 seconds.
 
-- At most 50 agents and 200 entries per agent (about 3 MB at the very most).
+- At most 50 agents and 200 entries per agent (about 5 MB when every list is full, 9 MB at the very most).
 - When an agent's list is full, the entry that matters least goes first: one without a warning
   before one with a warning, a lesser warning before a more serious one, a site a tool only named
   before a connection that was seen, and among equals the one not seen for longest. So nothing an
@@ -159,7 +213,8 @@ set aside and reported, never fatal) and written with `follow::save` at most eve
 - Only the known AI tools get a list. Anything else a hook message claims to be shares one list
   called "unknown".
 - Nothing older than 30 days.
-- Per entry: address or site name, port, program file name, counts, first and last time, the flag.
+- Per entry: address or site name, port, program file name, the name found for the address and how many
+  others there were, counts, first and last time, the flag.
   No command lines, no page contents, no data. Host names are kept only when they are plain host
   names. In a program's file name everything but letters, digits, dot, dash and underscore becomes an
   underscore, and it is cut at 60 characters, so a file name cannot carry a sentence into a record.
@@ -194,6 +249,8 @@ link-local. The sentence always says that this was seen afterwards and not stopp
       "totals": { "connections": 9, "refused": 1, "asked": 2, "flagged": 1 },
       "hosts": [ { "seen": "proxy" | "watched" | "announced", "host": "github.com" | null,
           "ip": "140.82.112.3" | null, "port": 443 | null, "program": "git.exe" | null,
+          "looked_up": "github.com" | null, "other_names": 2, "service": null | "Anthropic (Claude's own service)",
+          "suspicious": null | "pastebin.com",
           "count": 3, "unanswered": 0, "refused": 0, "asked": 0, "flag": null | "metadata" |
           "link_local" | "local_device" | "own_port" | "odd_address",
           "reason": null | "why the proxy refused", "first": rfc3339, "last": rfc3339,
@@ -201,7 +258,9 @@ link-local. The sentence always says that this was seen afterwards and not stopp
 ```
 
 Newest first. `watching` is false when the last look failed or when the watcher is several looks
-overdue. `asked` counts how often this check wanted a yes before the tool went ahead (whether you
+overdue. `host` is a name the agent gave itself; `looked_up` is the name found for `ip`, a hint.
+`service` is said by the address alone. `suspicious` names the entry of the rules' list of sites often
+used to pass data to strangers that `looked_up` belongs to. `asked` counts how often this check wanted a yes before the tool went ahead (whether you
 were shown a question then, or had already said yes in that session, is Guard mode's part).
 `reported` is when the entry's audit record was written; null on a flagged entry means it is still
 waiting for room in the hourly limit.
@@ -210,10 +269,12 @@ waiting for room in the hourly limit.
 how long a look takes, how many connections were attributed, not attributed and AgentWarden's own,
 errors, `guard_settings_error`, how often each reason for a question came up (`questions`, so a
 noisy one shows), how many audit records were written and how many wait, and the size and limits of
-the list with `save_error`.
+the list with `save_error`. `names` says how finding names went, in numbers only: `available` (false on
+Linux and macOS), `rounds`, `asked` (names in the last round), `last_ms`, `max_ms`, `cut_short` (rounds
+whose time ran out), `waiting` (addresses for the next round), `running_s` and `entries` (rows with a name).
 
 There is no route that changes anything, so there is nothing an AI tool, the hook program or the
-security analyst could change here.
+alert watcher could change here.
 
 ### When something looks wrong
 
@@ -221,9 +282,9 @@ security analyst could change here.
 |---|---|---|
 | "Not watching connections outside sandboxes right now" | The last look failed, or the watcher has not come back from one (the reason is given). Sandboxes are not affected. | `GET /api/network/status`: `last_error`, `last_look_age_s`. If it stays, restart AgentWarden. |
 | "Part of this computer's list of connections could not be read" | One of the two tables (IPv4 or IPv6) failed. Connections of that kind are not seen. | Same route, `problems`. |
-| "Guard mode's settings could not be read" | Guard mode could not use `<data>\guard.json` when AgentWarden started (it kept it as `guard.json.bad`), so the standard settings apply. The page takes Guard mode's settings as Guard mode uses them, not from a second read of the file. | Open the Protection page and save the settings again. |
+| "The protection settings could not be read" | Guard mode could not use `<data>\guard.json` when AgentWarden started, and there are no earlier settings to go on with. Until you save them again it is as careful as on the Strict level, also about devices in your own network. The page takes Guard mode's settings as Guard mode uses them, not from a second read of the file. | Open the Protection page and save the settings again. |
 | "This list could not be saved" | Disk full, folder read-only, or another program holds the file. The page still works. | Free space; the next save clears the notice. |
-| "… flagged connections are listed below but not yet in the audit log" | The hourly limit of that kind was reached. | Read the page; the records follow when there is room. |
+| "… flagged connections are listed below but not yet in the activity record" | The hourly limit of that kind was reached. | Read the page; the records follow when there is room. |
 | `questions.odd_address` grows quickly | A harmless way of writing an address is being read as a trick. | Report the command; meanwhile a yes covers that spelling for the session. |
 
 ## What Windows shows an ordinary user
@@ -239,13 +300,16 @@ ordinary user (medium integrity, not administrator):
 | The process list (Toolhelp) gives every program's file name and the process that created it. `Process32FirstW` returns FALSE when the list holds nothing. | Stated. | Proven: the helper is listed under its file name with the test as its parent. An empty list counts as "could not be read". |
 | A parent's number is not cleared when the parent ends. | Not stated either way. | Handled: a step up needs the parent to be older than the child. |
 | A program's start time needs `PROCESS_QUERY_LIMITED_INFORMATION`, which Windows grants or refuses by the program's own access list. | Stated. | Proven for programs of the same user. |
+| `DnsQuery_W` with `DNS_QUERY_NO_WIRE_QUERY` asks the local cache only. (Checked on 2026-12-23, like the next row.) | Stated: "Directs DNS to perform a query on the local cache only." | Proven: made-up names give "record does not exist" (9701), not the answer of a server (9003). Tried once with 300 such names: this PC sent no UDP packet meanwhile. |
+| The cache cannot be listed. `ipconfig /displaydns` says "The requested operation requires elevation." | Not looked for. | Seen on Windows 11 26H2. AgentWarden uses no way around it. |
 
 What an ordinary user **cannot** see, and so this page cannot show:
 
 - **How much data was sent.** Per-connection counters must be switched on first, and Microsoft
   documents that as administrators only. The page shows no byte counts instead of a zero.
 - **UDP, QUIC and DNS.** The UDP table has no remote address. Many sites use QUIC (UDP port 443).
-- **Which site an address belongs to.** No DNS cache is read and no lookups are made.
+- **Which site was really meant.** The connection table has no names. What the page shows is the name
+  Windows remembers for the address.
 - **Details of programs it may not open**: programs of other users, system services and elevated
   programs. Their connections and process numbers are in the table, but their start time is not
   readable, so a chain through such a program is not followed and the connection is "not attributed".
@@ -296,11 +360,20 @@ What an ordinary user **cannot** see, and so this page cannot show:
   connection due for its record again, never silent.
 - A look that hangs inside Windows cannot be interrupted. The page then says "not watching" with the
   age of the last look; AgentWarden has to be restarted.
-- Not built this round (cut by the brief): byte counts, site names from the DNS cache, analyzer
+- A site name on a connection is a hint: the connection can have gone to another site at the same address
+  (see [above](#which-site-an-address-belongs-to)). And there is no name when:
+  - the site is not on the list of names AgentWarden asks about;
+  - the program looks its names up itself, past Windows, as Claude Code, the Claude app and GitHub's
+    `gh` seem to do (`git` does not);
+  - Windows has already forgotten the name: some sites let it be kept for seconds only, and the watcher
+    looks every 3 seconds. For a connection that was open long before AgentWarden started it is usually
+    too late as well;
+  - the program reaches the network through a proxy: the address is then that of the proxy.
+- Not built: byte counts, analyzer
   rules for network behaviour, stopping a program from this page, a block list for Guard mode,
   trusted address ranges.
 - The Connections page was checked by a script in headless Edge (`tests/ui-pages-check.mjs`: script errors,
-  overflow, wording), with addresses named in hook messages.
+  overflow, wording), with addresses named in hook messages and a stored list with every kind of row.
 
 ## For the integrator
 
@@ -320,7 +393,11 @@ What an ordinary user **cannot** see, and so this page cannot show:
   `OWN_PROGRAMS` in `crates/warden-core/src/netwatch.rs`, or its connections to the daemon are
   listed as "AgentWarden's own port" under that tool.
 - Audit actions of this part: `netwatch.flagged` and `netwatch.limit`.
-- Tests: `cargo test -p warden-core netwatch`, `cargo test -p warden-platform netstat`,
-  `cargo test -p wardend netwatch`. The last one starts two hidden helper processes (copies of the
-  test program named `claude.exe` and `aw-helper.exe` in the test's temporary folder), lets them
-  connect to a listener on 127.0.0.1 and stops them through their own handles.
+- When a tool begins to use another site (its makers publish what a firewall must let through), add the
+  name to `KNOWN_SITES` in `crates/warden-core/src/known_sites.rs`. Being on that list allows and trusts
+  nothing.
+- Tests: `cargo test -p warden-core -- netwatch known_sites`, `cargo test -p warden-platform -- netstat dnscache`,
+  `cargo test -p wardend netwatch`. The last one starts three hidden helper processes (copies of the
+  test program named `claude.exe`, `aw-helper.exe` and `gemini.exe` in the test's temporary folder) and
+  stops them through their own handles. Two connect to a listener on 127.0.0.1. The third tries a port of
+  this PC's own network address where nothing listens; its name comes from Windows, and nothing leaves the PC.

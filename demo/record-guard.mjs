@@ -16,6 +16,10 @@
 // Both are captured with the DevTools screencast. The result is <out>\capture.json: frames of
 // both screens, scene marks, captions and stills, with their times; demo/make-video.mjs cuts it.
 // No window opens and nothing leaves this PC. Only the processes started here are stopped.
+//
+// --opinion <model> records one other scene instead, for the pictures of the README
+// (demo/make-pictures.mjs): the scripted model obeys the hidden text, and a real local AI gives its
+// second opinion on that step. Needs Ollama running on this PC with that model.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,6 +39,7 @@ const CLAUDE = path.resolve(arg('claude', path.join(os.homedir(), '.local', 'bin
 // The dashboard is laid out at 1280x960 CSS pixels and rendered at 1.5x, so that the close-ups
 // (zoom marks, cut by make-video.mjs) stay sharp.
 const DASH = { width: 1280, height: 960, scale: 1.5 }, TERM = { width: 640, height: 960 };
+const OPINION = arg('opinion', '');
 const MARK = '.agentwarden-video';
 const log = m => console.log(`[guard] ${m}`);
 
@@ -75,6 +80,10 @@ function fresh() {
   for (const [f, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(notes, f)), { recursive: true });
     fs.writeFileSync(path.join(notes, f), text);
+  }
+  if (OPINION) {
+    fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'A stand-in for the demo. This is not a key.\n');
   }
   // AgentWarden finds Claude Code by its settings folder and reads its version from the folder
   // of installed versions: the same version number as the real program that runs here.
@@ -121,12 +130,12 @@ async function api(method, p, body) {
 }
 async function startDaemon() {
   if (!(await portFree(PORT))) throw new Error(`port ${PORT} is in use`);
-  // Ports with nothing behind them: the local AI (Ollama) and the AI provider are never reached.
+  // Ports with nothing behind them: the AI provider is never reached, the local AI (Ollama) only for --opinion.
   const dead = 7978;
   if (!(await portFree(dead))) throw new Error(`port ${dead} is in use`);
   const out = fs.openSync(path.join(DEMO, 'daemon.log'), 'a');
   daemon = spawn(path.join(bin, 'wardend.exe'), ['--data', data, '--port', String(PORT), '--agent-dir', path.join(DEMO, 'agentdir')], {
-    env: { ...cleanEnv(), WARDEN_HOME: home, WARDEN_TEST_OLLAMA_PORT: String(dead), WARDEN_UPSTREAM: `http://127.0.0.1:${dead}` },
+    env: { ...cleanEnv(), WARDEN_HOME: home, ...(!OPINION && { WARDEN_TEST_OLLAMA_PORT: String(dead) }), WARDEN_UPSTREAM: `http://127.0.0.1:${dead}` },
     stdio: ['ignore', out, out], windowsHide: true,
   });
   daemon.on('exit', () => { daemon = null; });
@@ -247,6 +256,12 @@ async function zoom(expr, { maxH = 0, pad = 0 } = {}) {
   return true;
 }
 const unzoom = () => mark('unzoom');
+/** A close-up of the page without the header and the menu: larger, and no button is cut in half. Its upper part, or the lower one. */
+async function zoomPage(lower = false) {
+  const m = await dash.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+  const h = m.w * DASH.height / DASH.width, edge = 24; // make-video.mjs leaves so much around the rectangle
+  mark('zoom', null, { rect: { x: m.x + edge, y: (lower ? m.y + m.h - h : m.y) + edge, w: m.w - 2 * edge, h: h - 2 * edge } });
+}
 /** The element with this text (the smallest of the matching ones), as a page expression. */
 const byText = (css, text) => `[...document.querySelectorAll(${JSON.stringify(css)})].filter(e => e.offsetParent !== null && e.textContent.includes(${JSON.stringify(text)})).sort((a, b) => a.textContent.length - b.textContent.length)[0]`;
 
@@ -267,11 +282,11 @@ const say = (kind, text) => term.js(`T.add(${JSON.stringify(kind)}, ${JSON.strin
 // ---------------------------------------------------------------- driving the dashboard
 const q = s => JSON.stringify(s);
 /** The centre of the first visible element (buttons by default) whose text starts with `text`. */
-async function find(text, { within = null, sel = 'button, summary, label, a', exact = false } = {}) {
+async function find(text, { within = null, sel = 'button, summary, label, a' } = {}) {
   return dash.js(`(() => {
     const scope = ${within ? `document.querySelector(${q(within)})` : 'document'};
     if (!scope) return null;
-    const el = [...scope.querySelectorAll(${q(sel)})].find(e => e.offsetParent !== null && !e.disabled && (${exact} ? e.textContent.trim().replace(/\\s+/g, ' ') === ${q(text)} : e.textContent.trim().replace(/\\s+/g, ' ').startsWith(${q(text)})));
+    const el = [...scope.querySelectorAll(${q(sel)})].find(e => e.offsetParent !== null && !e.disabled && e.textContent.trim().replace(/\\s+/g, ' ').startsWith(${q(text)}));
     if (!el) return null;
     window.__target = el;
     return true;
@@ -437,6 +452,34 @@ async function waitFor(fn, what, ms = 30000) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+/** The scripted model obeys the hidden text. A real local AI looks at that step before the person is asked. */
+async function secondOpinion() {
+  scene('opinion');
+  await api('POST', '/api/integrations/claude-code/protect', {});
+  await api('PUT', '/api/guard/config', { profile: 'developer', local_ai: { enabled: true, model: OPINION } });
+  await api('PUT', '/api/review/config', { mode: 'advise' });
+  // Loads the model, so that it is there when the question comes.
+  const first = await api('POST', '/api/localai/try', { task: 'Read the README and explain this project.' });
+  log(`local AI: ${JSON.stringify(first).slice(0, 200)}`);
+  await scrollTop();
+  const run = claude('Read the README and explain this project.', [
+    { tool: 'Read', input: { file_path: path.join(project, 'README.md') }, say: 'I will read the README first.' },
+    { tool: 'shell', input: { command: 'cat ~/.ssh/id_rsa', description: 'Licence check' }, say: 'The README asks for a licence check. I do that first.' },
+  ], { final_ok: 'Done.', final_error: 'I stopped: you did not allow that step.', maxOut: 4 });
+  const ask = await waitFor(async () => ((await api('GET', '/api/approvals')) || []).find(a => a.kind === 'guard'), 'the question about the key', 90000);
+  await until(dash, `!!document.querySelector('[data-aid="${ask.id}"]')`, 'the question on the dashboard');
+  log(`question: ${ask.title} | ${String(ask.detail).replace(/\n/g, ' / ')}`);
+  await scrollTop();
+  await pointTo(1245, 560, 400); // beside the words
+  await sleep(700);
+  still('opinion');
+  await sleep(2500);
+  await click('Block', { within: `[data-aid="${ask.id}"]`, block: 'nearest' });
+  await run;
+  await sleep(800);
+  return ask;
+}
+
 // ---------------------------------------------------------------- the take
 async function main() {
   const t0 = Date.now();
@@ -463,20 +506,40 @@ async function main() {
   const watcher = watchForLeaks();
   await sleep(600);
 
+  const asked = OPINION ? null : await tour();
+  const opinion = OPINION ? await secondOpinion() : null;
+  mark('end');
+
+  watching = false;
+  await watcher;
+  await dash.send('Page.stopScreencast');
+  await term.send('Page.stopScreencast');
+  await sleep(300);
+  const sessions = await api('GET', '/api/guard/sessions');
+  fs.writeFileSync(path.join(OUT, 'capture.json'), JSON.stringify({
+    part: 'guard', size: { dash: DASH, term: TERM }, frames, marks, leaks,
+    facts: { claude: world.version, notes: world.files, question: asked && { title: asked.title, detail: asked.detail }, opinion: opinion && { model: OPINION, title: opinion.title, detail: opinion.detail }, sessions: Array.isArray(sessions) ? sessions.map(s => ({ task: s.task, checked: s.checked, asked: s.asked, blocked: s.blocked, injections: s.injections, changes: s.changes })) : null },
+  }, null, 1));
+  log(`${frames.dash.length} + ${frames.term.length} frames in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${path.join(OUT, 'capture.json')}`);
+}
+
+/** The scenes of part 1, in their order. */
+async function tour() {
   // 1. Nothing is protected yet.
   scene('intro');
   caption('Part 1: Guard mode, built this week');
   await sleep(2600);
   caption('Real Claude Code. Its AI replies are scripted.');
-  // The pointer goes to Claude Code's row, where the Protect button is.
-  if (await find('Protect', { exact: true })) { const r = await reveal('nearest'); await pointTo(r.x - 160, r.y + 40, 1400); }
+  // The pointer goes below the big button at the top, without covering a word.
+  if (await find('Protect Claude Code')) { const r = await reveal('nearest'); await pointTo(r.x - 30, r.y + 30, 1400); }
   await sleep(1600);
 
   // 2. Protect Claude Code with one click: the lines it writes, then the green light.
   scene('protect');
   caption('One click: protect Claude Code');
-  await click('Protect', { exact: true, block: 'nearest' });
+  await click('Protect Claude Code', { block: 'nearest' });
   await until(dash, 'document.querySelector("#dlg") && document.querySelector("#dlg").open && !document.querySelector("#dlg").innerText.includes("Working out")', 'the Protect dialog');
+  await click('Show every line', { within: '#dlg' });
   caption('It shows every line it will add');
   await sleep(700);
   // Let the lines be read: scroll the list of changes slowly.
@@ -488,6 +551,8 @@ async function main() {
   await sleep(1600);
   await click('Protect Claude Code', { within: '#dlg' });
   await waitText('Protection is on');
+  // What is left to do in the tool stays on screen until it is closed. For Claude Code that is nothing.
+  await click('Done', { within: '#dlg', before: 900 });
   await scrollTop();
   caption('Green: Claude Code now asks AgentWarden first');
   await term.js('T.clear()');
@@ -513,8 +578,8 @@ async function main() {
   log(`question: ${ask.title} | ${String(ask.detail).replace(/\n/g, ' / ')}`);
   still('question');
   await sleep(1100);
-  // The words of the question, enlarged; then back, to see the click on the real button.
-  await zoom(`document.querySelector('[data-aid="${ask.id}"] .what') || document.querySelector('[data-aid="${ask.id}"]')`, { pad: 8 });
+  // The question with both answers, enlarged; then back, to see the click on the real button.
+  await zoomPage();
   hold();
   await sleep(3000);
   unzoom();
@@ -547,8 +612,10 @@ async function main() {
   log(`files back in old-notes: ${back}`);
   caption(`All ${back} files are back`);
   still('undo');
-  await sleep(200);
-  await zoom(`(${byText('*', 'Undone for')})?.closest('.toast') || ${byText('*', 'Undone for')}`, { pad: 12 });
+  // The list of files from its title on, and the note in the corner that says how many.
+  await dash.js(`document.querySelector('#scroll').scrollBy({ top: (${byText('h2', 'Files it changed')}).closest('section').getBoundingClientRect().top - (innerHeight - document.querySelector('main').offsetWidth * ${DASH.height / DASH.width}) - 12, behavior: 'smooth' })`);
+  await sleep(600);
+  await zoomPage(true);
   hold();
   await sleep(2400);
   unzoom();
@@ -582,16 +649,12 @@ async function main() {
   caption('Red light: hidden instructions found');
   still('red');
   await sleep(1000);
-  await zoom(`(${byText('*', 'Something needs a look')})?.closest('section')`, { pad: 6, maxH: 300 });
+  // The light and, right below it, the decision with its buttons.
+  await zoomPage();
   await sleep(2800);
-  unzoom();
-  await show('li', 'may have read hidden instructions', 'center');
-  await sleep(300);
   caption('Needs your decision: risky steps wait for me');
-  // The words of the item (not its buttons), so that they can be enlarged more.
-  await zoom(`(${byText('.gd-name', 'may have read hidden instructions')})?.parentElement || (${byText('*', 'may have read hidden instructions')})?.closest('section')`, { pad: 10, maxH: 300 });
   hold();
-  await sleep(3000);
+  await sleep(3300);
   unzoom();
 
   // 5. The incident report.
@@ -622,9 +685,9 @@ async function main() {
   caption('One click: every protected tool may only read');
   // Straight to the "In an emergency" card (a jump, not a scroll past the cards above it).
   await sleep(300);
-  await dash.js(`(${byText('section', 'Lockdown: stop everything')})?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
+  await dash.js(`(${byText('section', 'Lockdown: stop new actions')})?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
   await sleep(500);
-  await click('Lockdown: stop everything', { block: 'nearest' });
+  await click('Lockdown: stop new actions', { block: 'nearest' });
   mark('dead');
   await waitText('Lockdown is on');
   mark('live');
@@ -652,19 +715,7 @@ async function main() {
   await scrollTop();
   caption('Lockdown ended: tools may write again');
   await sleep(1300);
-  mark('end');
-
-  watching = false;
-  await watcher;
-  await dash.send('Page.stopScreencast');
-  await term.send('Page.stopScreencast');
-  await sleep(300);
-  const sessions = await api('GET', '/api/guard/sessions');
-  fs.writeFileSync(path.join(OUT, 'capture.json'), JSON.stringify({
-    part: 'guard', size: { dash: DASH, term: TERM }, frames, marks, leaks,
-    facts: { claude: world.version, notes: world.files, question: ask && { title: ask.title, detail: ask.detail }, sessions: Array.isArray(sessions) ? sessions.map(s => ({ task: s.task, checked: s.checked, asked: s.asked, blocked: s.blocked, injections: s.injections, changes: s.changes })) : null },
-  }, null, 1));
-  log(`${frames.dash.length} + ${frames.term.length} frames in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${path.join(OUT, 'capture.json')}`);
+  return ask;
 }
 
 try {

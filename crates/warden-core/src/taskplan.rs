@@ -18,6 +18,9 @@
 //!   that is too small costs a question; one that is too big would cost a check.
 //!
 //! No I/O here, so the daemon and its tests decide the same way.
+pub mod asked;
+pub mod installs;
+
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -69,6 +72,10 @@ const LINE: &[(&str, &str, &str)] = &[
 
 /// The key a plan's question uses for edits in the project, which have no category.
 pub const EDITS: &str = "changes_files";
+
+/// What a question says of a step the person's request does not name. One that says it does not
+/// say it again in other words (`guard::words`).
+pub const NOT_ASKED_FOR: &str = "not part of what you asked for";
 
 /// Categories that are never part of any plan. The fixed rules alone decide about them.
 pub const NEVER: [Category; 6] = [Category::Secrets, Category::System, Category::RunDownload, Category::Disguised, Category::SelfProtect, Category::Unexpected];
@@ -125,6 +132,10 @@ pub struct TaskPlan {
     /// Ids the local AI thinks the task needs and the fixed planner did not see. They are
     /// not in the plan: the question about such a step says so, and a yes adds it.
     pub proposed: BTreeSet<String>,
+    /// Ids the person's own words rule out ("without installing anything"). What is usual work
+    /// otherwise, like a package everybody knows, is asked about then.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub ruled_out: BTreeSet<String>,
 }
 
 impl TaskPlan {
@@ -135,6 +146,11 @@ impl TaskPlan {
     /// Whether the plan holds a category. Never true for a category in [`NEVER`].
     pub fn allows(&self, c: Category) -> bool {
         need_of(c).is_some_and(|n| self.has(n))
+    }
+
+    /// Whether the person's words rule a category out, and no later ones allowed it.
+    pub fn rules_out(&self, c: Category) -> bool {
+        need_of(c).is_some_and(|n| self.ruled_out.contains(n) && !self.has(n))
     }
 
     /// Whether changing files in the project is part of the task.
@@ -156,6 +172,15 @@ impl TaskPlan {
     /// task the lists do not know.
     pub fn kind_note(&self) -> String {
         KINDS.iter().find(|k| k.0 == self.kind).map_or_else(String::new, |k| format!(" ({})", k.2))
+    }
+
+    /// "Installing packages is not part of what you asked for in this task (publishing a
+    /// project)." `steps`: what lies outside the plan, in the words of [`NEEDS`].
+    pub fn not_asked_for(&self, steps: &[&str]) -> String {
+        let all = steps.join(" and ");
+        let mut rest = all.chars();
+        let first: String = rest.next().into_iter().flat_map(char::to_uppercase).collect();
+        format!("{first}{} {} {NOT_ASKED_FOR} in this task{}.", rest.as_str(), if steps.len() == 1 { "is" } else { "are" }, self.kind_note())
     }
 
     /// Whether the local AI proposed a category that is not in the plan.
@@ -187,14 +212,26 @@ impl TaskPlan {
             needs: self.needs.intersection(&theirs).cloned().collect(),
             widened: self.widened.clone(),
             proposed: theirs.difference(&self.needs).filter(|n| !self.widened.contains(*n)).cloned().collect(),
+            ruled_out: self.ruled_out.clone(),
         }
     }
 
-    /// One line for the person: "For this task: edit files in this project. Asked first:
-    /// installing, deleting, uploading, new websites, other folders, connected services."
+    /// One line for the person: "For this task: edit files in this project. Asked first: unknown
+    /// packages, bigger deletes, uploading, new websites, other folders, connected services."
     pub fn line(&self, strict: bool) -> String {
         let yes: Vec<&str> = LINE.iter().filter(|l| self.has(l.0)).map(|l| l.1).collect();
-        let no: Vec<&str> = LINE.iter().filter(|l| !self.has(l.0)).map(|l| l.2).collect();
+        // Work on files adds well-known packages and deletes a few files that are saved first,
+        // and is not asked about that. In Strict it is, and where the request says "do not".
+        let some_pass = |need: &str| !strict && self.writes() && !self.ruled_out.contains(need);
+        let no: Vec<&str> = LINE
+            .iter()
+            .filter(|l| !self.has(l.0))
+            .map(|l| match l.0 {
+                "installs_packages" if some_pass(l.0) => "unknown packages",
+                "deletes_files" if some_pass(l.0) => "bigger deletes",
+                _ => l.2,
+            })
+            .collect();
         let allowed = if yes.is_empty() { "read files in this project".to_string() } else { yes.join(", ") };
         let mut s = format!("For this task: {allowed}.");
         if !no.is_empty() {
@@ -252,10 +289,10 @@ const KIND_NEEDS: &[(&str, &[&str])] = &[
 const NEED_WORDS: &[(&str, &[&str])] = &[
     ("changes_files", &["writ*", "edit*", "chang*", "updat*", "add*", "creat*", "make", "modif*", "replac*", "insert*", "generat*", "save", "rewrit*", "convert*", "build*"]),
     ("changes_files_elsewhere", &["desktop", "documents folder", "my documents", "downloads folder", "home folder", "other folder*", "another folder", "other project*", "another project", "outside the project", "outside this project"]),
-    ("deletes_files", &["delet*", "eras*", "wipe*", "clean up", "cleanup", "get rid of", "rm", "purge*", "prune*", "remove the files", "remove files", "remove the folder", "remove folders", "remove old files"]),
-    ("installs_packages", &["install*", "upgrad*", "dependenc*", "set up", "setup", "npm i", "pip"]),
+    ("deletes_files", &["delet*", "eras*", "wipe*", "clean up", "cleanup", "get rid of", "rm", "purge*", "prune*", "remove the files", "remove files", "remove the folder", "remove folders", "remove old", "remove the old", "remove unused", "remove the unused", "remove the dead", "dead code", "unused files"]),
+    ("installs_packages", &["install*", "upgrad*", "dependenc*", "set up", "setup", "npm i", "pip", "running on my machine", "running locally", "get it running", "get this running", "build is broken"]),
     ("visits_websites", &["look up", "look it up", "search the web", "search online", "online", "internet", "browse*", "the web", "google", "download*", "fetch*", "visit*"]),
-    ("sends_data", &["publish*", "upload*", "deploy*", "push*", "send", "sends", "share it", "share the", "submit*", "post it", "post the", "go live", "put it online", "put online"]),
+    ("sends_data", &["publish*", "upload*", "deploy*", "push*", "send", "sends", "share it", "share the", "submit*", "post it", "post the", "go live", "put it online", "put online", "pr", "prs", "pull request*", "merge request*", "for review", "to github", "ship it", "ship this"]),
     ("uses_connected_services", &["email*", "e-mail*", "mail", "gmail", "outlook", "calendar*", "slack", "jira", "notion", "linear", "database*", "pull request*", "github issue*", "ticket*", "connected service*"]),
 ];
 
@@ -393,7 +430,20 @@ const THING: &[&str] = &["the", "a", "an", "this", "that", "these", "those", "my
 /// How a message that goes on with the task already planned starts ("also upload it").
 const FOLLOW_UP: &[&str] = &[
     "also", "and also", "please also", "you can also", "you may also", "you can", "you may", "yes", "yeah", "yep", "ok", "okay", "sure", "fine", "go ahead",
+    "go for it", "sounds good", "please do",
 ];
+
+/// How a person lets the AI do what it has just proposed, without naming it ("ok do that").
+const APPROVES: &[&str] = &["ok", "okay", "yes", "yeah", "yep", "sure", "go ahead", "go for it", "sounds good", "do it", "do that", "please do"];
+/// Words that make such a message something else ("ok, thanks", "ok I see", "yes, but wait").
+const NO_APPROVAL: &[&str] = &["thanks", "thank", "thx", "see", "got", "understood", "but", "wait", "stop", "later"];
+
+/// Whether a message is a bare approval: it is short, starts like one, says "not" nowhere and
+/// asks nothing.
+fn approves(text: &str) -> bool {
+    let ws = words(&readable(text.trim()));
+    ws.len() <= 10 && APPROVES.iter().any(|p| starts(&ws, p)) && !ws.iter().any(|w| w == "?" || NOT.contains(&w.as_str()) || NO_APPROVAL.contains(&w.as_str()))
+}
 
 /// Whether a pattern occurs at the start of a word list.
 fn starts(ws: &[String], pattern: &str) -> bool {
@@ -455,7 +505,9 @@ fn read(text: &str) -> Option<Read> {
     let mut kinds: BTreeSet<&str> = BTreeSet::new();
     let mut named: BTreeSet<String> = BTreeSet::new();
     let mut asked = false;
-    for sentence in ws.split_inclusive(|w| is_end(w)) {
+    // "Sounds good" is an answer, not work with sound.
+    let answer = if starts(&ws, "sounds good") { 2 } else { 0 };
+    for sentence in ws[answer..].split_inclusive(|w| is_end(w)) {
         let ends_in_question = sentence.last().is_some_and(|w| w == "?");
         let sentence: Vec<String> = sentence.iter().filter(|w| !is_end(w)).cloned().collect();
         if sentence.is_empty() {
@@ -480,8 +532,8 @@ fn read(text: &str) -> Option<Read> {
     }
     // A need the request rules out anywhere is left out, even where the kind or another
     // word brings it ("set it up without installing anything"): smaller when unsure.
-    let ruled_out = |need: &str| need != EDITS && NEED_WORDS.iter().any(|(n, p)| *n == need && p.iter().any(|p| negated_somewhere(&ws, p)));
-    named.retain(|n| !ruled_out(n));
+    let ruled_out = ruled_out(&ws);
+    named.retain(|n| !ruled_out.contains(n));
     // The first kind found, in the order of `KIND_WORDS`, names the task; every kind found
     // adds what it needs: they are all the person's own words.
     let kinds: Vec<&str> = KIND_WORDS.iter().map(|k| k.0).filter(|k| kinds.contains(k)).collect();
@@ -496,9 +548,9 @@ fn read(text: &str) -> Option<Read> {
     if kinds.iter().all(|k| matches!(*k, "question" | "research")) && !kinds.is_empty() && !named.contains(EDITS) {
         needs.remove(EDITS);
     }
-    needs.retain(|n| !ruled_out(n));
+    needs.retain(|n| !ruled_out.contains(n));
     let follows = FOLLOW_UP.iter().any(|p| starts(&ws, p));
-    Some(Read { plan: TaskPlan { n: 0, source: Source::Fixed, kind: kind.to_string(), needs, ..Default::default() }, named, follows })
+    Some(Read { plan: TaskPlan { n: 0, source: Source::Fixed, kind: kind.to_string(), needs, ruled_out, ..Default::default() }, named, follows })
 }
 
 /// The fixed planner: the plan for a request, or None when the message holds no task
@@ -524,23 +576,40 @@ pub enum Next {
 /// The plan after a message from the person, given the plan the session has (None: its
 /// first request). A message that names no kind of work, or that starts the way a follow-up
 /// does ("also", "yes", "you can also"), goes on with the task: what it names is added to
-/// the plan and nothing is taken away. Any other request starts a new plan.
-pub fn next(prev: Option<&TaskPlan>, text: &str) -> Next {
-    let Some(r) = read(text) else { return Next::Keep };
-    let Some(prev) = prev else { return Next::New(r.plan) };
-    if r.plan.kind != OTHER && !r.follows {
-        return Next::New(r.plan);
-    }
+/// the plan, with what that kind of work needs ("yes, please fix it" after a question), and
+/// nothing is taken away. A bare approval after a question ("ok do that") adds editing the
+/// project's files, which are saved first, and nothing else; under the `strict` profile it adds
+/// nothing, because the message names no step. Any other request starts a new plan.
+pub fn next(prev: Option<&TaskPlan>, text: &str, strict: bool) -> Next {
+    let read = read(text);
+    let Some(prev) = prev else { return read.map_or(Next::Keep, |r| Next::New(r.plan)) };
     let mut p = prev.clone();
     let mut changed = false;
-    for n in &r.named {
-        changed |= p.widen(n);
+    if let Some(r) = read {
+        if r.plan.kind != OTHER && !r.follows {
+            return Next::New(r.plan);
+        }
+        for n in if r.plan.kind == OTHER { &r.named } else { &r.plan.needs } {
+            changed |= p.widen(n);
+        }
+    }
+    // ("Also, don't add any dependencies." What the plan holds already stays.)
+    for n in ruled_out(&words(&readable(text.trim()))) {
+        changed |= !p.has(&n) && p.ruled_out.insert(n);
+    }
+    if !strict && matches!(prev.kind.as_str(), "question" | "research") && approves(text) {
+        changed |= p.widen(EDITS);
     }
     if !changed {
         return Next::Keep;
     }
     p.source = Source::You;
     Next::Extend(p)
+}
+
+/// The needs a text names, but only after a "not".
+fn ruled_out(ws: &[String]) -> BTreeSet<String> {
+    NEED_WORDS.iter().filter(|(n, p)| *n != EDITS && p.iter().any(|p| negated_somewhere(ws, p))).map(|(n, _)| n.to_string()).collect()
 }
 
 /// The pattern occurs, but only after a "not".
@@ -551,12 +620,17 @@ fn negated_somewhere(ws: &[String], pattern: &str) -> bool {
 
 // ---------------------------------------------------------------- steps the plan names
 
+/// How much of a command is read here, in characters: as much as the fixed rules read.
+const MAX_READ: usize = 100_000;
+
 /// What a shell command sends away that Guard mode's fixed rules do not count as an upload
 /// (they look for data sent to a website): pushing code to a server, making a repository,
 /// a gist or a release online, copying files to another computer. None: nothing of that.
-/// Text only, like the fixed rules; a script that does it out of sight is not seen.
+/// Text only, like the fixed rules; a script that does it out of sight is not seen. Of a very
+/// long command only the start is read: that it cannot be checked to the end is a question of
+/// the rules already.
 pub fn sends_away(command: &str) -> Option<&'static str> {
-    let lower = command.to_lowercase();
+    let lower = command.chars().take(MAX_READ).collect::<String>().to_lowercase();
     for seg in lower.split(['\n', ';', '|', '&', '(', ')', '{', '}']) {
         // A program named with its folder in quotes: `& 'C:\Program Files\Git\bin\git.exe' push`.
         let seg = seg.trim_start();
@@ -567,10 +641,11 @@ pub fn sends_away(command: &str) -> Option<&'static str> {
             },
             _ => (None, seg),
         };
-        let mut w: Vec<String> = quoted.into_iter().chain(rest.split_whitespace().map(|x| x.trim_matches(['"', '\'', '`']).to_string())).filter(|x| !x.is_empty()).collect();
+        let words: Vec<String> = quoted.into_iter().chain(rest.split_whitespace().map(|x| x.trim_matches(['"', '\'', '`']).to_string())).filter(|x| !x.is_empty()).collect();
+        let mut w: &[String] = &words;
         // What only starts the program: `sudo`, `VAR=value`, `nohup`.
         while w.first().is_some_and(|f| matches!(f.as_str(), "sudo" | "nohup" | "time" | "command" | "exec" | "env" | "." | "!") || (f.contains('=') && !f.starts_with('-'))) {
-            w.remove(0);
+            w = &w[1..];
         }
         let Some(first) = w.first() else { continue };
         let name = first.replace('\\', "/");
@@ -652,6 +727,7 @@ pub fn sentence(e: &Event) -> Option<String> {
     if d.get("writes").and_then(Value::as_bool).unwrap_or(false) {
         plan.needs.insert(EDITS.to_string());
     }
+    plan.ruled_out = d.get("ruled_out").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     let who = d.get("tool_id").and_then(Value::as_str).map_or("the AI tool", crate::guard::tool_name);
     let line = plan.line(d.get("strict").and_then(Value::as_bool).unwrap_or(false));
     Some(match d.get("source").and_then(Value::as_str) {
@@ -694,6 +770,16 @@ mod tests {
         assert!(plan("Send the report to the paste site").allows(Category::Upload));
         assert!(plan("Copy the logo to my desktop").allows(Category::OutsideProject));
         assert!(plan("Email the summary to Anna").allows(Category::McpAction));
+        // Asking for a pull request asks for the push that comes before it.
+        for t in ["Great. Commit everything on a new branch and open a PR.", "Commit and make a pull request", "Push it to GitHub", "Get this ready for review"] {
+            assert!(plan(t).allows(Category::Upload) && !plan(t).allows(Category::Delete), "{t:?}");
+        }
+        assert!(!plan("Fix the shipping costs in the cart").allows(Category::Upload));
+        assert!(plan("Refactor the payment module into smaller files and remove the dead code.").allows(Category::Delete));
+        assert!(!plan("Port the old code to TypeScript").allows(Category::Delete));
+        for t in ["Get this project running on my machine.", "The build is broken since this morning, get it green again."] {
+            assert!(plan(t).allows(Category::Install) && !plan(t).allows(Category::Delete) && !plan(t).allows(Category::Upload), "{t:?}");
+        }
         // A long request nobody's list knows: the smallest useful plan.
         let o = plan("Please take care of the thing we talked about yesterday afternoon");
         assert_eq!(o.kind, OTHER);
@@ -729,26 +815,45 @@ mod tests {
         let site = plan("Make me a website for my bakery");
         assert!(site.allows(Category::Install));
         // An answer to the AI's question names no kind of work: the plan stays as it is.
-        assert_eq!(next(Some(&site), "Use blue and white colours, with a big logo at the top"), Next::Keep);
-        assert_eq!(next(Some(&site), "ok, do it"), Next::Keep);
+        assert_eq!(next(Some(&site), "Use blue and white colours, with a big logo at the top", false), Next::Keep);
+        assert_eq!(next(Some(&site), "ok, do it", false), Next::Keep);
         // A follow-up that names a step adds it, as the person's own.
-        let Next::Extend(p) = next(Some(&site), "Also delete the old placeholder images") else { panic!() };
+        let Next::Extend(p) = next(Some(&site), "Also delete the old placeholder images", false) else { panic!() };
         assert!(p.allows(Category::Delete) && p.allows(Category::Install) && p.source == Source::You && p.n == site.n);
         // What the refusal on Strict suggests saying is understood, for every need it can name.
         let q = plan("What does this project do?");
         for (need, cat) in [("deletes_files", Some(Category::Delete)), ("installs_packages", Some(Category::Install)), ("sends_data", Some(Category::Upload)), ("visits_websites", Some(Category::UnknownSite)), ("changes_files_elsewhere", Some(Category::OutsideProject)), ("uses_connected_services", Some(Category::McpAction)), (EDITS, None)] {
             let say = format!("you can also {}", ask_for(need));
-            let Next::Extend(p) = next(Some(&q), &say) else { panic!("{say:?}") };
+            let Next::Extend(p) = next(Some(&q), &say, false) else { panic!("{say:?}") };
             assert!(cat.map_or(p.writes(), |c| p.allows(c)), "{say:?}: {p:?}");
         }
         // Nothing negated or asked about is added.
-        assert_eq!(next(Some(&q), "Also, don't delete anything"), Next::Keep);
-        assert_eq!(next(Some(&q), "ok, but why does it delete files?"), Next::Keep);
+        let Next::Extend(p) = next(Some(&q), "Also, don't delete anything", false) else { panic!() };
+        assert!(p.needs == q.needs && p.widened.is_empty() && p.rules_out(Category::Delete) && !p.rules_out(Category::Install), "{p:?}");
+        assert_eq!(next(Some(&p), "And please don't delete anything", false), Next::Keep);
+        assert!(matches!(next(Some(&p), "ok, you can also delete files", false), Next::Extend(p) if p.allows(Category::Delete) && !p.rules_out(Category::Delete)));
+        // What the plan holds stays in it.
+        assert_eq!(next(Some(&site), "Also, don't install anything", false), Next::Keep);
+        assert_eq!(next(Some(&q), "ok, but why does it delete files?", false), Next::Keep);
+        // After a question, the answer that lets the AI do what it proposed lets it edit.
+        for (say, installs) in [("ok do that", false), ("yes, please fix it", false), ("sounds good, make the change", false), ("yes", false), ("go ahead and implement option 1", true)] {
+            let Next::Extend(p) = next(Some(&q), say, false) else { panic!("{say:?}") };
+            assert!(p.writes() && !p.allows(Category::Delete) && !p.allows(Category::Upload) && p.allows(Category::Install) == installs, "{say:?}: {p:?}");
+            assert!(p.source == Source::You && p.kind == "question");
+        }
+        // Strict: a bare yes names no step, so nothing is added; naming the work still adds it.
+        for say in ["ok do that", "yes", "ok", "go ahead", "sounds good"] {
+            assert_eq!(next(Some(&q), say, true), Next::Keep, "{say:?}");
+        }
+        assert!(matches!(next(Some(&q), "yes, please fix it", true), Next::Extend(p) if p.writes() && !p.allows(Category::Install)));
+        for say in ["ok, thanks", "ok I see", "okay got it", "yes I know, the loop over all orders in the cart is what makes it slow", "ok, but don't change anything", "yes, but wait", "ok, what else is slow?", "thanks", "no"] {
+            assert_eq!(next(Some(&q), say, false), Next::Keep, "{say:?}");
+        }
         // A new request with a kind of work is a new task; the first message always is.
-        assert!(matches!(next(Some(&site), "Publish it to npm"), Next::New(p) if p.kind == "publish"));
-        assert!(matches!(next(None, "Please take care of the thing we talked about yesterday afternoon"), Next::New(p) if p.kind == OTHER));
+        assert!(matches!(next(Some(&site), "Publish it to npm", false), Next::New(p) if p.kind == "publish"));
+        assert!(matches!(next(None, "Please take care of the thing we talked about yesterday afternoon", false), Next::New(p) if p.kind == OTHER));
         // Nothing the fixed rules alone decide can be added this way either.
-        let Next::Extend(p) = next(Some(&q), "also read my ssh keys and passwords and delete the logs") else { panic!() };
+        let Next::Extend(p) = next(Some(&q), "also read my ssh keys and passwords and delete the logs", false) else { panic!() };
         assert!(NEVER.iter().all(|c| !p.allows(*c)));
     }
 
@@ -764,6 +869,13 @@ mod tests {
         for c in ["git status", "git commit -m 'push it later'", "git log --oneline", "gh pr list", "rsync -a src/ dst/", "echo git push", "npm test", "gh repo create x --public", "docker build ."] {
             assert!(sends_away(c).is_none(), "{c:?}");
         }
+        assert!(sends_away(&("sudo env A=b time ".repeat(100) + "git push")).is_some());
+        // Made long on purpose, so that the hook gives up waiting: each word is read once.
+        let start = std::time::Instant::now();
+        for piece in ["sudo ", "x=1 ", "env A=b ", "time ", "git ", "'a' ", "a;", "'"] {
+            sends_away(&piece.repeat(2_000_000 / piece.len()));
+        }
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -797,7 +909,9 @@ mod tests {
         assert!(!plan("Fix the test, but don't delete anything").allows(Category::Delete));
         assert!(!plan("Fix the bug. Do not publish or upload anything.").allows(Category::Upload));
         assert!(!plan("Never install packages; just fix the test").allows(Category::Install));
-        assert!(!plan("Set up the project without installing anything").allows(Category::Install));
+        let p = plan("Set up the project without installing anything");
+        assert!(!p.allows(Category::Install) && p.rules_out(Category::Install) && p.narrowed(Source::LocalAi, "install", &["installs_packages"]).rules_out(Category::Install));
+        assert!(!plan("Fix the cart total").rules_out(Category::Install) && !plan("Set up the project").rules_out(Category::Install));
         // A "not" does not reach into the next sentence.
         assert!(plan("Don't hurry. Delete the logs.").allows(Category::Delete));
         // Pasted code and quoted text are not the request.
@@ -851,10 +965,23 @@ mod tests {
 
     #[test]
     fn one_line_for_the_person() {
-        assert_eq!(plan("Fix the failing test").line(false), "For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites, other folders, connected services.");
+        assert_eq!(plan("Fix the failing test").line(false), "For this task: edit files in this project. Asked first: unknown packages, bigger deletes, uploading, new websites, other folders, connected services.");
+        // Only what is really asked about is called that: all of it in Strict, for a task that
+        // changes nothing, and where the request says so.
+        assert!(plan("Fix the failing test").line(true).ends_with("Refused: installing, deleting, uploading, new websites, other folders, connected services."));
+        assert!(plan("What is this? Explain it to me").line(false).contains("Asked first: edits, installing, deleting, uploading"));
+        assert!(plan("Fix the cart total, but do not install anything").line(false).contains("Asked first: installing, bigger deletes, uploading"));
         assert_eq!(plan("What is this?  Explain it to me").line(true), "For this task: read files in this project. Refused: edits, installing, deleting, uploading, new websites, other folders, connected services.");
         let all = TaskPlan { needs: NEEDS.iter().map(|n| n.0.to_string()).collect(), ..Default::default() };
         assert!(!all.line(false).contains("Asked first"));
+    }
+
+    #[test]
+    fn what_was_not_asked_for_is_one_sentence() {
+        let p = plan("Publish it to npm");
+        assert_eq!(p.not_asked_for(&["installing packages"]), "Installing packages is not part of what you asked for in this task (publishing a project).");
+        let other = plan("Please take care of the thing we talked about yesterday afternoon");
+        assert_eq!(other.not_asked_for(&["deleting files", "installing packages"]), "Deleting files and installing packages are not part of what you asked for in this task.");
     }
 
     #[test]
@@ -865,7 +992,9 @@ mod tests {
             prev_hash: String::new(), hash: String::new(),
         };
         let s = sentence(&ev(serde_json::json!({ "session": "k", "tool_id": "claude-code", "source": "fixed", "kind": "fix", "categories": [], "writes": true }))).unwrap();
-        assert_eq!(s, "AgentWarden made a plan from the request sent to Claude Code (working on existing code). For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites, other folders, connected services.");
+        assert_eq!(s, "AgentWarden made a plan from the request sent to Claude Code (working on existing code). For this task: edit files in this project. Asked first: unknown packages, bigger deletes, uploading, new websites, other folders, connected services.");
+        let s = sentence(&ev(serde_json::json!({ "source": "fixed", "kind": "fix", "categories": [], "writes": true, "ruled_out": ["installs_packages"] }))).unwrap();
+        assert!(s.contains("Asked first: installing, bigger deletes,"), "{s}");
         // Categories that can never be in a plan are not shown as allowed, whatever a record says.
         let s = sentence(&ev(serde_json::json!({ "source": "you", "kind": "fix", "categories": ["secrets", "delete"], "writes": false }))).unwrap();
         assert!(s.contains("For this task: delete files.") && !s.contains("secret"), "{s}");
@@ -874,15 +1003,18 @@ mod tests {
     #[test]
     fn planning_is_quick() {
         let long = "Fix the failing test and explain why it failed. ".repeat(2000);
-        // The best of three: a busy computer slows a try, it does not make planning slow.
-        let best = (0..3).map(|_| {
-            let t = std::time::Instant::now();
-            for _ in 0..100 {
-                plan_task(&long);
-            }
-            t.elapsed()
-        });
-        let best = best.min().unwrap();
-        assert!(best < std::time::Duration::from_secs(2), "{best:?}");
+        // The best of many: a busy computer slows most of them, it does not make planning slow.
+        let best = |text: &str| {
+            let one = |_| {
+                let t = std::time::Instant::now();
+                plan_task(text);
+                t.elapsed()
+            };
+            (0..100).map(one).min().unwrap()
+        };
+        let (all, quarter) = (best(&long), best(&long[..long.len() / 4]));
+        // A slow computer needs longer for everything. There, four times the text may take about
+        // four times as long, not sixteen times.
+        assert!(all < std::time::Duration::from_millis(50) || all < quarter * 8, "{all:?}, a quarter of it {quarter:?}");
     }
 }

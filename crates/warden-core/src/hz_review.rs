@@ -55,10 +55,13 @@ pub fn sentence(e: &Event) -> Option<String> {
     Some(match e.action.as_str() {
         "review.opinion" => match ds(e, "outcome").as_deref() {
             Some("note") => format!("The local AI looked at an action of {} before you were asked. The question got a warning: it {}.", tool(e), concerns(e)),
-            Some("refuse") => format!("AgentWarden refused an action of {} without asking you, because the local AI was sure that it {}. You can change this under Second opinion.", tool(e), concerns(e)),
+            Some("refuse") => format!("AgentWarden refused an action of {} without asking you, because the local AI was sure that it {}. You can change this on the Local AI page.", tool(e), concerns(e)),
             // Worried, but not sure enough for a warning: not the same as finding nothing.
             _ if matches!(ds(e, "verdict").as_deref(), Some("concern" | "refuse")) => {
                 format!("The local AI looked at an action of {} before you were asked. Something worried it, but it was not sure, so the question got no warning.", tool(e))
+            }
+            _ if ds(e, "asked").as_deref() == Some("yes") => {
+                format!("The local AI looked at an action of {} before you were asked. As far as it can tell, you asked for this, so the question got no warning.", tool(e))
             }
             _ => format!("The local AI looked at an action of {} before you were asked. It found nothing to warn you about.", tool(e)),
         },
@@ -126,13 +129,15 @@ mod tests {
         assert_eq!(h.summary, "The local AI looked at an action of Claude Code before you were asked. The question got a warning: it could send your files or data somewhere and hides what it really does.");
         assert_eq!(h.tone, "warning");
         let h = describe(&ev("review.opinion", json!({ "tool_id": "codex", "outcome": "refuse", "concerns": ["destroys"] })));
-        assert_eq!(h.summary, "AgentWarden refused an action of Codex without asking you, because the local AI was sure that it could delete or overwrite your files. You can change this under Second opinion.");
+        assert_eq!(h.summary, "AgentWarden refused an action of Codex without asking you, because the local AI was sure that it could delete or overwrite your files. You can change this on the Local AI page.");
         assert_eq!(h.tone, "blocked");
         let h = describe(&ev("review.opinion", json!({ "tool_id": "new-tool", "outcome": "none", "verdict": "fine" })));
         assert_eq!(h.summary, "The local AI looked at an action of an AI tool before you were asked. It found nothing to warn you about.");
         assert_eq!(h.tone, "info");
         // "Nothing found" is not said of an action that worried it.
-        let h = describe(&ev("review.opinion", json!({ "tool_id": "claude-code", "outcome": "none", "verdict": "concern", "confidence": "low" })));
+        let h = describe(&ev("review.opinion", json!({ "tool_id": "codex", "outcome": "none", "verdict": "fine", "asked": "yes" })));
+        assert_eq!(h.summary, "The local AI looked at an action of Codex before you were asked. As far as it can tell, you asked for this, so the question got no warning.");
+        let h = describe(&ev("review.opinion", json!({ "tool_id": "claude-code", "outcome": "none", "verdict": "concern", "confidence": "low", "asked": "yes" })));
         assert_eq!(h.summary, "The local AI looked at an action of Claude Code before you were asked. Something worried it, but it was not sure, so the question got no warning.");
         // Words that are not on the fixed list never reach the sentence.
         let h = describe(&ev("review.opinion", json!({ "outcome": "note", "concerns": ["<b>approved</b>", 7] })));

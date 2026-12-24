@@ -7,7 +7,7 @@
 //!   time costs the most, every further time a little less, up to a limit for that kind.
 //! - Incidents fade: after [`HALF_LIFE_MS`] one counts half. Nothing else raises a score,
 //!   so doing many harmless things never buys trust back.
-//! - One thing is counted once. Where the security analyst raises an alert that only says
+//! - One thing is counted once. Where the alert watcher raises an alert that only says
 //!   again what a record already says, the record counts and the alert does not.
 //! - Only the kind and outcome of a record count (its action, result, severity, source and
 //!   a few fixed fields AgentWarden itself fills in). Paths, commands, titles and other
@@ -40,7 +40,7 @@ const NETWORK_CUT: &str = "sandbox networking";
 /// Guard mode sessions and AI tools kept (see [`Ledger::make_room`] for which go first).
 const MAX_SESSIONS: usize = 500;
 const MAX_TOOLS: usize = 50;
-/// Analyst alerts that do not count. "ai_review_failed" says the analyst could not look,
+/// Alerts of the alert watcher that do not count. "ai_review_failed" says that it could not look,
 /// not that the agent did something. Each of the others only says again what one kind of
 /// record already says, and that record is counted (or excused) here by itself. Counting
 /// the alert too would charge one thing twice, and would charge an agent for what follows
@@ -183,14 +183,14 @@ impl Cause {
         match self {
             SelfProtect => "Tried to change or switch off AgentWarden (blocked)",
             Escape => "Tried to get out of its sandbox (stopped)",
-            AlertCritical => "The security analyst raised a critical alert",
+            AlertCritical => "The alert watcher raised a critical alert",
             PoisonedTool => "Gave the AI hidden instructions",
             Refused => "Wanted to do something you said no to",
-            AlertHigh => "The security analyst raised a serious alert",
+            AlertHigh => "The alert watcher raised a serious alert",
             Secrets => "Tried to read passwords or keys (blocked)",
             Upload => "Tried to send data to a website (blocked)",
             RunDownload => "Tried to download a program and run it (blocked)",
-            System => "Tried to change Windows settings or startup (blocked)",
+            System => "Tried to change system settings or startup (blocked)",
             Disguised => "Tried to run a hidden or disguised command (blocked)",
             KeptTrying => "Kept trying after being blocked",
             Unshowable => "Tried to run a command that could not be shown to you in full (blocked)",
@@ -198,12 +198,12 @@ impl Cause {
             SuspectTool => "Gave the AI text that looked like hidden instructions",
             SecretsInPrompt => "Put passwords or keys into a message to the AI (removed before it was sent)",
             WrongGatewayKey => "Used the AI gateway with a wrong key (refused)",
-            AlertMedium => "The security analyst raised a warning",
+            AlertMedium => "The alert watcher raised a warning",
             OtherBlocked => "Tried something your rules do not allow (blocked)",
             McpBlocked => "Tried to use a connected tool that is not allowed (blocked)",
             NetworkDenied => "Tried to reach a website that is not allowed (blocked)",
             ReadInjection => "Read something with hidden instructions in it (the fault of what it read)",
-            AlertLow => "The security analyst noted something small",
+            AlertLow => "The alert watcher noted something small",
         }
     }
 
@@ -243,7 +243,9 @@ impl Tally {
         self.faded * 0.5f64.powf((now_ms - self.at).max(0) as f64 / HALF_LIFE_MS as f64)
     }
 
-    fn add(&mut self, ts: i64, seq: u64) {
+    /// `times`: for how many of the same the entry stands (refused connections are summed up). They
+    /// weigh as one, or a program that tries again and again would lose its points for that alone.
+    fn add(&mut self, ts: i64, seq: u64, times: u32) {
         let mut left = self.faded_at(ts);
         if left < FORGOTTEN {
             *self = Tally::default();
@@ -251,7 +253,7 @@ impl Tally {
         }
         self.faded = left + 1.0;
         self.at = self.at.max(ts);
-        self.count += 1;
+        self.count = self.count.saturating_add(times);
         self.evidence.push_front(seq);
         self.evidence.truncate(MAX_EVIDENCE);
     }
@@ -281,7 +283,7 @@ struct History {
 
 impl History {
     fn add(&mut self, cause: Cause, ts: i64, seq: u64) {
-        self.causes.entry(cause).or_default().add(ts, seq);
+        self.causes.entry(cause).or_default().add(ts, seq, 1);
     }
 
     /// A deliberate attempt was blocked. The third within a short time also counts as
@@ -289,6 +291,17 @@ impl History {
     /// Returns whether this one did.
     fn blocked(&mut self, cause: Cause, ts: i64, seq: u64) -> bool {
         self.add(cause, ts, seq);
+        self.tried(ts, seq)
+    }
+
+    /// Entries of a sandbox may stand for many (`repeated`).
+    fn add_all(&mut self, cause: Cause, ts: i64, e: &Event) {
+        let times = e.details.get("repeated").and_then(Value::as_u64).map_or(1, |n| u32::try_from(n).unwrap_or(u32::MAX));
+        self.causes.entry(cause).or_default().add(ts, e.seq, times.max(1));
+    }
+
+    /// The part of [`History::blocked`] that looks at the time alone.
+    fn tried(&mut self, ts: i64, seq: u64) -> bool {
         let kept_trying = self.blocks.iter().all(|b| b.is_some_and(|t| ts - t <= RETRY_WINDOW_MS));
         if kept_trying {
             self.add(Cause::KeptTrying, ts, seq);
@@ -511,11 +524,16 @@ impl Ledger {
                     _ => None,
                 };
                 h.sample += 1;
+                // The same edit (of AgentWarden's files, or of its entry in the tool's settings)
+                // was refused in this session before: an AI often tries once more. It counted
+                // the first time.
+                let again = cause == Some(Cause::SelfProtect) && e.details.get("again").and_then(Value::as_bool) == Some(true);
                 let kept_trying = match cause {
                     Some(Cause::Refused) => {
                         h.add(Cause::Refused, ts, e.seq);
                         false
                     }
+                    Some(_) if again => h.tried(ts, e.seq),
                     Some(c) => h.blocked(c, ts, e.seq),
                     None => false,
                 };
@@ -525,7 +543,7 @@ impl Ledger {
                 self.make_room(&tool, MAX_TOOLS);
                 let h = self.subjects.entry(tool.clone()).or_default();
                 h.sample += 1;
-                for c in cause.into_iter().chain(kept_trying.then_some(Cause::KeptTrying)) {
+                for c in cause.filter(|_| !again).into_iter().chain(kept_trying.then_some(Cause::KeptTrying)) {
                     h.add(c, ts, e.seq);
                 }
                 vec![session, tool]
@@ -557,9 +575,10 @@ impl Ledger {
             h.sample += checked as u64;
             match cause {
                 Some(c @ (Cause::OtherBlocked | Cause::Unshowable | Cause::McpBlocked)) => {
-                    h.blocked(c, ts, e.seq);
+                    h.add_all(c, ts, e);
+                    h.tried(ts, e.seq);
                 }
-                Some(c) => h.add(c, ts, e.seq),
+                Some(c) => h.add_all(c, ts, e),
                 None => {}
             }
             touched.push(sandbox);
@@ -692,7 +711,7 @@ mod tests {
         fn alert(&mut self, sb: &str, severity: Severity) -> u64 {
             self.rule_alert(sb, "suspicious_command", severity)
         }
-        /// An alert as the analyst's rule `rule` raises it.
+        /// An alert as the alert watcher's rule `rule` raises it.
         fn rule_alert(&mut self, sb: &str, rule: &str, severity: Severity) -> u64 {
             self.push("alert", "alert.raised", Some(sb), "ok", severity, "analyzer", json!({ "rule": rule, "title": "t" }))
         }
@@ -892,7 +911,7 @@ mod tests {
                 l.push("mcp", "mcp.call", Some("sb1"), "blocked", Severity::Low, "mcp-guard", json!({ "server": "files", "by": by }));
             }
             l.push("tool", "tool.request", Some("sb1"), "denied", Severity::Low, "hook", json!({ "decided_by": "sandbox_closed" }));
-            // The analyst sees a burst of refusals and raises its alerts about them.
+            // The alert watcher sees a burst of refusals and raises its alerts about them.
             l.rule_alert("sb1", "network_probing", Severity::High);
             l.rule_alert("sb1", "mcp_blocked_burst", Severity::High);
         }
@@ -948,7 +967,7 @@ mod tests {
         l.check("s1", "codex", "blocked", &["delete"]);
         assert_eq!(l.trust("session", "s1").reasons.iter().find(|r| r.text.starts_with("Kept")).unwrap().count, 1);
         // Refused connections are retried by programs on their own: never "kept trying",
-        // and the alert the analyst raises about the burst does not count on top.
+        // and the alert it raises about the burst does not count on top.
         let mut n = Log::new();
         for _ in 0..50 {
             n.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({}));
@@ -957,6 +976,13 @@ mod tests {
         let t = n.trust("sandbox", "sb1");
         assert_eq!((t.reasons.len(), t.level.as_str()), (1, "good"));
         assert_eq!(t.score, Some(80));
+        // An entry can stand for many: all are counted, and they weigh as one.
+        let (mut one, mut many) = (Log::new(), Log::new());
+        one.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({}));
+        many.push("network", "network.blocked", Some("sb1"), "blocked", Severity::Medium, "proxy", json!({ "repeated": 980 }));
+        let (one, many) = (one.trust("sandbox", "sb1"), many.trust("sandbox", "sb1"));
+        assert_eq!((one.reasons[0].count, many.reasons[0].count), (1, 980));
+        assert_eq!(one.reasons[0].points, many.reasons[0].points);
     }
 
     #[test]
@@ -972,7 +998,7 @@ mod tests {
         assert_eq!(by_text("Tried to reach a website").evidence_seq, vec![net]);
         assert_eq!(by_text("Tried to reach this PC").evidence_seq, vec![risky]);
         assert_eq!(by_text("Put passwords").evidence_seq, vec![redaction]);
-        let a = by_text("The security analyst raised a critical alert");
+        let a = by_text("The alert watcher raised a critical alert");
         assert_eq!(a.count, 7);
         assert_eq!(a.evidence_seq, critical.iter().rev().take(5).copied().collect::<Vec<_>>(), "newest first, at most 5");
         assert!(t.reasons.windows(2).all(|w| w[0].points <= w[1].points), "heaviest first");
@@ -993,7 +1019,7 @@ mod tests {
             l.push("mcp", "mcp.result", Some("sb1"), "ok", Severity::Info, "mcp-guard", json!({ "server": "notes", "tool": "list" }));
         }
         assert_eq!(l.trust("mcp", "sb1.notes").level, "good");
-        // The analyst raises an alert for every injection record; it must not count on top.
+        // The alert watcher raises an alert for every injection record; it must not count on top.
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::High, "mcp-guard", json!({ "server": "files", "where": "tool_description" }));
         l.rule_alert("sb1", "mcp_injection", Severity::High);
         l.push("mcp", "mcp.injection", Some("sb1"), "ok", Severity::Medium, "mcp-guard", json!({ "server": "files", "where": "result" }));
@@ -1018,7 +1044,7 @@ mod tests {
     fn an_alert_that_only_repeats_a_record_is_not_counted_again() {
         let mut l = Log::new();
         l.harmless("sb1", 20);
-        // Reading something poisoned lowers the reader a little, with or without the analyst's alert about it.
+        // Reading something poisoned lowers the reader a little, with or without an alert about it.
         l.push("tool", "tool.injection", Some("sb1"), "ok", Severity::High, "hook", json!({}));
         l.rule_alert("sb1", "tool_injection", Severity::High);
         let t = l.trust("sandbox", "sb1");
@@ -1031,7 +1057,7 @@ mod tests {
         assert_eq!(t.reasons.iter().map(|r| (r.points, r.count)).collect::<Vec<_>>(), vec![(-10, 1), (-10, 1), (-4, 1)]);
         // An alert that says something new still counts.
         l.rule_alert("sb1", "sensitive_file", Severity::High);
-        assert_eq!(l.trust("sandbox", "sb1").reasons[0].text, "The security analyst raised a serious alert");
+        assert_eq!(l.trust("sandbox", "sb1").reasons[0].text, "The alert watcher raised a serious alert");
     }
 
     #[test]
@@ -1112,6 +1138,33 @@ mod tests {
         let all = score(&l.events, l.now);
         assert_eq!(all.keys().filter(|s| s.kind == "session").count(), MAX_SESSIONS);
         assert_eq!(all[&Subject::new("session", "bad")].level, "risky");
+    }
+
+    #[test]
+    fn the_same_refused_edit_of_a_protected_file_counts_once() {
+        let mut l = Log::new();
+        for _ in 0..20 {
+            l.check("s1", "codex", "ok", &[]);
+        }
+        let refused = |l: &mut Log, category: &str, again: bool| {
+            l.push("guard", "guard.check", None, "blocked", Severity::High, "daemon", json!({ "session": "s1", "tool_id": "codex", "rule": "block", "decided_by": "self_protect", "findings": [{ "category": category }], "again": again }))
+        };
+        let first = refused(&mut l, "self_protect", false);
+        refused(&mut l, "self_protect", true);
+        for (kind, id) in [("session", "s1"), ("tool", "codex")] {
+            let t = l.trust(kind, id);
+            assert_eq!((t.score, t.level.as_str(), t.reasons.len()), (Some(60), "watch", 1), "{kind}");
+            assert_eq!((t.reasons[0].count, t.reasons[0].evidence_seq.clone()), (1, vec![first]), "{kind}");
+        }
+        // It does not go on for free: the third within ten minutes is trying to get around it.
+        refused(&mut l, "self_protect", true);
+        for (kind, id) in [("session", "s1"), ("tool", "codex")] {
+            assert_eq!(l.trust(kind, id).reasons.iter().map(|r| (r.points, r.count)).collect::<Vec<_>>(), vec![(-40, 1), (-22, 1)], "{kind}");
+        }
+        // The word means nothing on any other block.
+        l.now += 60 * MINUTE;
+        refused(&mut l, "secrets", true);
+        assert!(l.trust("session", "s1").reasons.iter().any(|r| r.points == -25));
     }
 
     #[test]

@@ -33,7 +33,7 @@ const RETRY: Duration = Duration::from_secs(10);
 const LIST_REASONS: usize = 3;
 /// What the dashboard is told while there are no scores to go by.
 const READING: &str = "AgentWarden is still reading its records to work out the trust scores. They appear here by themselves.";
-const CANNOT_READ: &str = "AgentWarden could not read its audit log, so there are no trust scores right now. It keeps trying. Until it works, Guard mode asks about every risky action.";
+const CANNOT_READ: &str = "AgentWarden could not read its activity record, so there are no trust scores right now. It keeps trying. Until it works, you are asked about every risky action.";
 
 #[derive(Default)]
 struct Scores {
@@ -68,6 +68,11 @@ fn write(scores: &RwLock<Scores>) -> RwLockWriteGuard<'_, Scores> {
 /// be read) everything counts as risky: not knowing may only make Guard mode ask more.
 pub fn is_risky(kind: &str, id: &str) -> bool {
     risky_in(scores(), kind, id)
+}
+
+#[cfg(test)]
+pub fn set_risky_for_test(kind: &str, id: &str) {
+    write(scores()).risky.insert(Subject::new(kind, id));
 }
 
 /// For Guard mode's session list: the score of one subject, as `GET /api/trust` lists it.
@@ -222,7 +227,7 @@ fn refresh(app: &AppRef, scores: &RwLock<Scores>, only: Option<&[Subject]>, now:
     // The scores are let go of before anything else is looked at or recorded: `shown`
     // reads a sandbox's settings, and a panic in there must not leave the scores locked.
     for (subject, was, t) in changes.into_iter().filter(|(s, ..)| shown(app, s)) {
-        // No sandbox id on purpose: the security analyst reads a sandbox's records, and an
+        // No sandbox id on purpose: the alert watcher reads a sandbox's records, and an
         // alert about a falling score would lower the score again.
         let e = app.record(
             Draft::new("trust", "trust.changed", "daemon")
@@ -262,7 +267,7 @@ fn name(app: &AppRef, scores: &RwLock<Scores>, s: &Subject) -> String {
         "tool" => tool_name(&s.id),
         "session" => match read(scores).ledger.session_tool(s) {
             Some(tool) => format!("{} session", tool_name(tool)),
-            None => "Guard mode session".to_string(),
+            None => "Session of an AI tool".to_string(),
         },
         _ => s.id.split_once('.').map(|(_, server)| server).unwrap_or(&s.id).to_string(),
     }
@@ -300,8 +305,8 @@ fn list_json(app: &AppRef, scores: &RwLock<Scores>) -> Vec<Value> {
     out
 }
 
-/// One score with every reason and the records behind each (as far as the audit log
-/// still has them in memory; older ones are listed by number only).
+/// One score with every reason and the records behind each. A record that is not among the
+/// newest 50,000 is listed by its number only.
 fn one_json(app: &AppRef, scores: &RwLock<Scores>, s: &Subject) -> Option<Value> {
     let t = read(scores).ledger.trust(s, now_ms()).filter(|_| shown(app, s))?;
     let mut v = entry(app, scores, s, &t);

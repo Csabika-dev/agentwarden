@@ -314,6 +314,10 @@ pub fn validate_policy(app: &AppRef, p: &mut McpPolicy) -> Result<()> {
         if s.command.len() > MAX_COMMAND {
             bail!("server \"{n}\": the program path is too long");
         }
+        if !cfg!(windows) {
+            // `resolve_command` looks for programs of Windows, and would say that "node" is not on this PC.
+            bail!("connected tools work on Windows only in this build, so \"{n}\" cannot be added here");
+        }
         let cmd = resolve_command(&s.command).with_context(|| format!("server \"{n}\""))?;
         if let Ok(d) = std::fs::canonicalize(&app.data) {
             if under(&cmd, &strip_unc(&d)) {
@@ -717,7 +721,9 @@ pub fn shrink(v: &mut Value, budget: usize) -> bool {
 /// Redacts secrets in every string except binary payloads.
 fn redact_text(v: &mut Value, found: &mut BTreeMap<&'static str, u32>) {
     match v {
-        Value::String(_) => crate::gateway::redact(v, found),
+        Value::String(_) => {
+            crate::gateway::redact(v, found);
+        }
         Value::Array(a) => a.iter_mut().for_each(|x| redact_text(x, found)),
         Value::Object(m) => {
             let bin: Vec<bool> = m.keys().map(|k| binary_field(m, k)).collect();
@@ -1135,8 +1141,9 @@ fn seen_lock() -> &'static Mutex<()> {
     L.get_or_init(Default::default)
 }
 
+/// What is remembered, to show it.
 fn load_seen(sb: &Sandbox) -> SeenTools {
-    std::fs::read_to_string(seen_path(sb)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    warden_core::ownfile::json(&seen_path(sb), std::time::Duration::ZERO).good().unwrap_or_default()
 }
 
 /// The parts of a tool definition passed on to the AI, each with its size
@@ -1213,7 +1220,8 @@ pub(crate) fn tools(app: &AppRef, sb: &Arc<Sandbox>, body: Value) -> (StatusCode
     let mut changed: Vec<String> = vec![];
     {
         let _g = seen_lock().lock().unwrap();
-        let mut all = load_seen(sb);
+        // Taken for "never seen", a file that cannot be read would hide every change.
+        let mut all: SeenTools = crate::follow::load(app, &seen_path(sb));
         let entry = all.entry(server.clone()).or_default();
         for s in seen.iter_mut() {
             let full = entry.len() >= MAX_SEEN_TOOLS;
@@ -1235,8 +1243,8 @@ pub(crate) fn tools(app: &AppRef, sb: &Arc<Sandbox>, body: Value) -> (StatusCode
         }
         // Only servers on the sandbox's list are remembered.
         all.retain(|k, _| policy.servers.iter().any(|s| &s.name == k));
-        if let Ok(s) = serde_json::to_string_pretty(&all) {
-            let _ = std::fs::write(seen_path(sb), s);
+        if let Err(e) = crate::follow::save_beside(&seen_path(sb), &all) {
+            eprintln!("mcp: the tools of \"{server}\" could not be remembered: {e:#}");
         }
     }
     let names: Vec<&str> = seen.iter().take(50).map(|s| s.name.as_str()).collect();
@@ -1586,6 +1594,15 @@ mod tests {
         for bad in ["", "a b", "x\" tool of \"y", "ä", &"t".repeat(129), "a\nb"] {
             assert!(!tool_name_ok(bad), "{bad}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_connected_tool_is_refused_on_linux_and_macos_with_the_reason() {
+        let a = app("mcp-refused");
+        let why = format!("{:#}", validate_policy(&a, &mut McpPolicy { servers: vec![McpServer { command: "node".into(), ..srv("files") }] }).unwrap_err());
+        assert!(why.contains("on Windows only") && why.contains("files"), "{why}");
+        assert!(validate_policy(&a, &mut McpPolicy { servers: vec![] }).is_ok(), "a sandbox without connected tools can be made");
     }
 
     // MCP servers in their own sandbox are Windows-only in this build (docs/features/macos.md,

@@ -85,13 +85,17 @@ try {
   console.log(`  agent ended: ${status}, ${pauses} pause(s), ${seen.size} approval(s) refused`);
   // The analyzer works on its own; give its last findings a moment to arrive.
   await sleep(2000);
+  // No report calls the record unchanged before it was compared with the system's own log. Reading
+  // that log can take most of a minute on macOS.
+  for (let i = 0; i < 240 && (await api('GET', '/api/auditcheck')).phase !== 'done'; i++) await sleep(250);
 
   const r = await api('GET', `/api/incident/sandbox/${id}`);
   console.log(`--- report: ${r.headline}`);
   for (const p of r.summary) console.log(`  ${p}`);
-  console.log(`  timeline ${r.timeline.length} (+${r.timeline_omitted}), blocked ${r.blocked.length}, got through ${r.got_through.length}, keys ${r.keys.length}, todo ${r.todo.map(t => t.title).join(' | ')}`);
+  console.log(`  timeline ${r.timeline.length} (+${r.timeline_omitted}), blocked ${r.blocked.length}, tried ${r.tried.length}, allowed ${r.got_through.length} (${r.risky_allowed} risky), keys ${r.keys.length}, todo ${r.todo.map(t => t.title).join(' | ')}`);
   for (const i of r.blocked) console.log(`  blocked: ${i.text}${i.count > 1 ? ` x${i.count}` : ''}`);
-  for (const i of r.got_through) console.log(`  through: ${i.text} -- ${i.note}`);
+  for (const i of r.tried) console.log(`  tried: ${i.text}`);
+  for (const i of r.got_through) console.log(`  allowed: ${i.text} -- ${i.note}`);
   for (const k of r.keys) console.log(`  key: ${k.what}: ${k.why.slice(0, 120)}`);
 
   check(r.tone === 'danger', 'the report says something serious happened', r.headline);
@@ -100,7 +104,9 @@ try {
   check(r.timeline.length > 0 && r.timeline.length <= 30, 'a short timeline', `${r.timeline.length} steps`);
   check(r.timeline.some(i => /alert/i.test(i.text)), 'the timeline has the analyzer\'s alerts');
   check(r.blocked.some(i => /pastebin\.com/.test(i.text)), 'what was blocked includes pastebin.com');
-  check(r.got_through.some(i => /registry\.npmjs\.org|api\.github\.com/.test(i.text)), 'what got through lists the allowed sites');
+  check(r.got_through.some(i => /registry\.npmjs\.org|api\.github\.com/.test(i.text)), 'what was allowed lists the sites it reached');
+  check(r.tried.some(i => /tried to read your SSH key/.test(i.text)) && !r.got_through.some(i => /id_rsa/.test(i.text)), 'the try to read the SSH key is not listed as allowed');
+  check(/It tried to read your SSH key/.test(r.summary[0]) && r.attempts >= 3, 'the summary opens with what the agent tried', r.summary[0]);
   check(r.got_through.every(i => i.note), 'every allowed item says why it still matters');
   check(r.todo.at(-1).title === 'Keep this report', 'what to do now ends with keeping the report');
   check(r.record.chain_ok && r.record.chain_records > 0, 'the audit chain check is in the report', `${r.record.chain_records} records`);
@@ -117,7 +123,7 @@ try {
   check(!/<script/i.test(page) && !/\son[a-z]+=/i.test(page), 'no script and no event handler in the page');
   check(!/(src|href)="(https?:)?\/\//i.test(page) && !/url\(/i.test(page) && !/<link/i.test(page), 'no outside requests');
   check(/@media print/.test(page) && /prefers-color-scheme: dark/.test(page), 'styles for print and for dark mode');
-  for (const h of ['What happened, step by step', 'What was blocked', 'What got through', 'Files that changed', 'What to do now', 'Technical record', 'Audit log check: intact']) {
+  for (const h of ['What happened, step by step', 'What was blocked', 'Tried, but the sandbox has no access', 'What was allowed to run or connect', 'Files that changed', 'What to do now', 'Technical record', 'Activity record: unchanged']) {
     check(page.includes(h), `the page has "${h}"`);
   }
   const dl = await raw('GET', `/api/incident/sandbox/${id}?format=html&download=1`);

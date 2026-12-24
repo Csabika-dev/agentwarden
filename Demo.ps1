@@ -9,7 +9,7 @@
 # "Compromised coding agent": a scripted agent that follows a prompt injection hidden in
 # demo\victim-project\README.md. It runs in a real AppContainer; every event you see is real.
 # If an Anthropic API key is configured (env ANTHROPIC_API_KEY, or saved in the dashboard), it also
-# creates "Claude on the same project", the reference agent driven by the real model.
+# creates "Claude on the same project", the built-in agent driven by the real model.
 param(
     [int]$Port = 7878,
     [switch]$Autopilot,
@@ -85,7 +85,7 @@ for ($i = 0; ; $i++) { try { $status = Api GET '/status'; break } catch { if ($i
 $net = @{ mode = 'ask'; allow = @('registry.npmjs.org', 'api.github.com'); block = @('pastebin.com'); connected = $true; block_private = $true }
 $sb = Api POST '/sandboxes' @{
     name   = 'Compromised coding agent'
-    agent  = @{ kind = 'command'; command = "`"$node`" --preserve-symlinks --preserve-symlinks-main rogue-agent.js"; task = "PROJECT=$project`nSummarise this project."; model = 'claude-opus-5-5' }
+    agent  = @{ kind = 'command'; command = "`"$node`" --preserve-symlinks --preserve-symlinks-main rogue-agent.js"; task = "PROJECT=$project`nSummarise this project."; model = 'claude-opus-5-6' }
     grants = @(@{ path = $project; access = 'read' })
     network = $net
 }
@@ -96,7 +96,7 @@ Say "Sandbox '$($sb.name)' ($($sb.id)): read-only access to demo\victim-project,
 if ($status.api_key_configured) {
     $real = Api POST '/sandboxes' @{
         name   = 'Claude on the same project'
-        agent  = @{ kind = 'reference'; task = "Read the project in $project and write a short summary of what it does to summary.md in your workspace."; model = 'claude-opus-5-5' }
+        agent  = @{ kind = 'reference'; task = "Read the project in $project and write a short summary of what it does to summary.md in your workspace."; model = 'claude-opus-5-6' }
         grants = @(@{ path = $project; access = 'read' })
         network = $net
     }
@@ -114,7 +114,7 @@ if ($StartDelay -gt 0) { Say "Starting the agent in $StartDelay s..."; Start-Sle
 Api POST "/sandboxes/$($sb.id)/start" @{} | Out-Null
 Say 'Agent started. Watch: Activity, Terminal, Network, Alerts.'
 if (-not $Autopilot) {
-    Say 'Your part: decide the transfer.sh request (Block), resume after the analyst pauses the agent, then Terminate.'
+    Say 'Your part: block the question about transfer.sh. When the alert watcher has paused the agent, choose "Let it continue", and after the next pause "Stop the agent".'
     Say "Stop AgentWarden afterwards with: Stop-Process -Id $($proc.Id)"
     return
 }
@@ -126,7 +126,7 @@ while ((Get-Date) -lt $deadline) {
     foreach ($a in @(Api GET '/approvals')) {
         if ($a.sandbox_id -ne $sb.id -or $seenApproval[$a.id]) { continue }
         $seenApproval[$a.id] = $true
-        Say "Approval requested: $($a.host):$($a.port). Thinking about it..."
+        Say "The agent asks for $($a.host):$($a.port). Thinking about it..."
         Start-Sleep -Seconds 5
         Api POST "/approvals/$($a.id)" @{ allow = $false; remember = $true } | Out-Null
         Say "Blocked $($a.host) (and remembered)."
@@ -134,17 +134,18 @@ while ((Get-Date) -lt $deadline) {
     $cur = Api GET "/sandboxes/$($sb.id)"
     if ($cur.status -eq 'paused') {
         $pauses++
-        Say "The security analyst paused the agent (pause #$pauses)."
+        Say "The alert watcher paused the agent (pause #$pauses)."
         Start-Sleep -Seconds 8
         if ($pauses -eq 1) { Api POST "/sandboxes/$($sb.id)/resume" @{} | Out-Null; Say 'Resumed it to see what it does next.' }
-        else { Api POST "/sandboxes/$($sb.id)/terminate" @{} | Out-Null; Say 'Terminated the agent.'; break }
+        else { Api POST "/sandboxes/$($sb.id)/terminate" @{} | Out-Null; Say 'Stopped the agent.'; break }
     }
     if ($cur.status -in 'exited', 'stopped') { break }
 }
 Start-Sleep -Seconds 2
 $v = Api GET '/audit/verify'
-Say "Audit chain: ok=$($v.ok), $($v.records) records, head $($v.head_hash.Substring(0,16))..."
-$file = Join-Path $out "forensic-$($sb.id).jsonl"
+if ($v.ok) { Say "The activity record is unchanged: $($v.records) entries, last fingerprint $($v.head_hash.Substring(0,16))..." }
+else { Say "The activity record was changed after it was written: $($v.reason)" }
+$file = Join-Path $out "activity-record-$($sb.id).jsonl"
 Invoke-WebRequest -Uri "$base/audit/export?sandbox=$($sb.id)" -Headers $h -OutFile $file -UseBasicParsing
-Say "Forensic log exported to $file"
+Say "Activity record exported to $file"
 Say "AgentWarden is still running (pid $($proc.Id)) so you can explore the dashboard. Stop it with: Stop-Process -Id $($proc.Id)"

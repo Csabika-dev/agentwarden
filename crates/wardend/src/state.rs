@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,10 @@ pub struct ModelUsage {
     pub requests: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     pub cost_usd: f64,
 }
 
@@ -79,6 +83,9 @@ pub struct SandboxMeta {
     pub snapshots: Vec<SnapInfo>,
     #[serde(default)]
     pub usage: Usage,
+    /// The last run ended by itself: nobody stopped it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_alone: bool,
     /// Settings of the add-on features (agents, MCP, changes, setup). Each feature owns its part.
     #[serde(default)]
     pub ext: SandboxExt,
@@ -130,10 +137,16 @@ impl Sandbox {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         format!(r"\\.\pipe\agentwarden-{}-{which}", self.id)
     }
+    /// Writes the sandbox's file, so that a crash or a power cut leaves the old or the new one,
+    /// never half of one.
     pub fn save(&self) {
+        // One at a time, from the copy to the file: the last to be written is the newest.
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.meta.read().unwrap().clone();
-        if let Ok(s) = serde_json::to_string_pretty(&m) {
-            let _ = std::fs::write(self.dir.join("sandbox.json"), s);
+        let file = self.dir.join("sandbox.json");
+        if let Err(e) = serde_json::to_vec_pretty(&m).map_err(Into::into).and_then(|s| write_atomic(&file, &s)) {
+            eprintln!("could not save sandbox {}: {e:#}", self.id);
         }
     }
     pub fn status(&self) -> String {
@@ -147,6 +160,20 @@ impl Sandbox {
     }
 }
 
+/// A sandbox that this start found in its folder but could not open. It is missing from the
+/// list of sandboxes; nothing of it was deleted.
+#[derive(Debug, Clone, Serialize)]
+pub struct DamagedSandbox {
+    /// The folder's name.
+    pub id: String,
+    /// As far as its file still says it, otherwise empty.
+    pub name: String,
+    pub folder: String,
+    /// What is wrong, for the person.
+    pub reason: String,
+    pub ts: String,
+}
+
 pub struct Pending {
     pub id: String,
     pub sandbox_id: String,
@@ -154,7 +181,9 @@ pub struct Pending {
     pub port: u16,
     pub created: String,
     pub created_at: Instant,
-    pub tx: Option<oneshot::Sender<bool>>,
+    pub written: crate::asks::Written,
+    /// The answer, or why the question was taken back before anybody answered it.
+    pub tx: Option<oneshot::Sender<Result<bool, String>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,7 +196,7 @@ pub struct AnalyzerConfig {
 
 impl Default for AnalyzerConfig {
     fn default() -> Self {
-        Self { mode: "suspend_on_high".into(), ai_enabled: true, model: "claude-opus-5-5".into(), max_calls_per_hour: 60 }
+        Self { mode: "suspend_on_high".into(), ai_enabled: true, model: warden_core::pricing::DEFAULT_MODEL.into(), max_calls_per_hour: 60 }
     }
 }
 
@@ -216,7 +245,7 @@ impl ApiTokens {
     /// Writes (overwrites) the token files. Each file is replaced atomically, so
     /// a client polling for it never reads an empty or partial token.
     pub fn write(&self, data: &Path) -> anyhow::Result<()> {
-        std::fs::create_dir_all(data.join("secrets"))?;
+        private_dir(&data.join("secrets"))?;
         write_atomic(&Self::api_path(data), self.user.as_bytes())?;
         write_atomic(&Self::analyzer_path(data), self.analyzer.as_bytes())?;
         write_atomic(&Self::guard_path(data), self.guard.as_bytes())?;
@@ -224,22 +253,108 @@ impl ApiTokens {
     }
 }
 
+/// Makes a folder, and those above it that are missing, for this user alone: AgentWarden's
+/// folders hold keys, copies of the person's files and what their AI tools did. On Windows
+/// they lie in the person's own folders, which other users cannot open anyway.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)
+}
+
+/// The folders AgentWarden makes in its data folder (setup.sh deletes the same ones).
+const DATA_FOLDERS: &[&str] = &[
+    "audit", "logs", "sandboxes", "snapshots", "guard", "integrations", "chain", "memory", "netwatch", "publish", "review", "anomaly", "taskplan", "decoy", "runlater", "auditcheck", "testlab", "runtime",
+    "helpers", "jobs", "update", "secrets",
+];
+
+/// The data folder, closed to the other users of this computer. A new or empty one is closed
+/// itself. One that is in use may hold more than AgentWarden's files (`--data .`), so there
+/// only the folders AgentWarden made in it are, also those an earlier version left open.
+pub fn make_data_dir(data: &Path) -> std::io::Result<()> {
+    private_dir(data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let close = |dir: &Path| {
+            // Not through a link: what it leads to is not AgentWarden's.
+            if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 != 0) {
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            }
+        };
+        if std::fs::read_dir(data)?.next().is_none() {
+            close(data);
+        }
+        DATA_FOLDERS.iter().for_each(|name| close(&data.join(name)));
+    }
+    Ok(())
+}
+
 /// Writes `bytes` to a temporary file next to `path`, then renames it over
 /// `path`. The rename is retried briefly: on Windows it fails while another
 /// process has the old file open without delete sharing (e.g. a script reading it).
+/// On Linux and macOS only this user can read the file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    replace_file(path, bytes, 0o600)
+}
+
+/// As [`write_atomic`], for a file that is not AgentWarden's own (an AI tool's settings): who
+/// may read an existing one stays as the person, or the tool, left it.
+pub fn write_atomic_as_it_was(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o777)
+    };
+    #[cfg(not(unix))]
+    let mode = 0;
+    replace_file(path, bytes, mode)
+}
+
+/// `mode`: who may do what with the new file, on Linux and macOS.
+fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
+    replace_with(path, mode, |f| f.write_all(bytes))
+}
+
+fn replace_with(path: &Path, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> anyhow::Result<()> {
+    // A name of its own for every write: two threads that shared one would put half a file in place.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+    let tmp = path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
+    let made = (|| {
+        #[cfg(not(unix))]
+        let mut f = {
+            let _ = mode;
+            std::fs::File::create(&tmp)?
+        };
+        // Closed to others from its first moment, not only once it is written.
+        #[cfg(unix)]
+        let mut f = {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let _ = std::fs::remove_file(&tmp); // left behind by a crash, with the same process number
+            let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            f
+        };
+        write(&mut f)?;
+        f.sync_all()
+    })();
+    if let Err(e) = made {
+        // A full disk still takes the name. Some files are tried again every two seconds, and
+        // each time would leave one.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
     }
     let mut tries = 0;
     loop {
         match std::fs::rename(&tmp, path) {
             Ok(()) => return Ok(()),
-            Err(_) if tries < 40 => {
+            // Not when the folder is gone: a sandbox that is being deleted.
+            Err(e) if tries < 40 && e.kind() != std::io::ErrorKind::NotFound => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -251,11 +366,40 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     }
 }
 
+/// Whether a file has the name that [`replace_file`] gives to one it has not finished:
+/// `.{name}.{process}-{number}.tmp`.
+fn unfinished(name: &str) -> bool {
+    let number = |s: &str| (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let parts = || name.strip_prefix('.')?.strip_suffix(".tmp")?.rsplit_once('.')?.1.split_once('-');
+    parts().is_some_and(|(process, n)| number(process) && number(n)) && !name.starts_with("..")
+}
+
+/// Removes files that an earlier run did not finish: it was ended right then, or the disk was
+/// full. In the data folder and in the folders AgentWarden makes there, but not where it keeps
+/// copies of other people's files, and in `programs` only those of the hook program's small file.
+/// Another AgentWarden with its own data can be about to write that one, so none that is newer
+/// than a few minutes. Answers how many there were.
+pub fn remove_unfinished(data: &Path, programs: Option<&Path>) -> usize {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    // (A link is neither a file nor a folder here: what it leads to may not be AgentWarden's.)
+    let old = |e: &std::fs::DirEntry| e.metadata().is_ok_and(|m| m.is_file() && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > Duration::from_secs(300)));
+    let sweep = |dir: &Path, start: &str| {
+        entries(dir).filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(start) && unfinished(n)) && old(e) && std::fs::remove_file(e.path()).is_ok()).count()
+    };
+    let mut n = sweep(data, ".") + programs.map_or(0, |p| sweep(p, ".warden-guard.json."));
+    let own = DATA_FOLDERS.iter().filter(|name| !["snapshots", "testlab", "runtime", "helpers", "jobs"].contains(name));
+    for dir in own.map(|name| data.join(name)).filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir())) {
+        n += sweep(&dir, ".");
+        n += entries(&dir).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| sweep(&e.path(), ".")).sum::<usize>();
+    }
+    n
+}
+
 /// Takes the per-data-folder instance lock (`<data>/secrets/wardend.lock`).
 /// The returned file must be kept alive for the life of the daemon; the OS
 /// releases the lock when the process exits, even after a crash.
 pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
-    std::fs::create_dir_all(data.join("secrets"))?;
+    private_dir(&data.join("secrets"))?;
     let p = data.join("secrets").join("wardend.lock");
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
     match f.try_lock() {
@@ -275,12 +419,20 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
 }
 
 /// Whether another process holds the data folder's lock (a daemon runs with this data
-/// folder). Nothing is created: a folder without a lock file is not in use.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// folder). Nothing is created: a folder without a lock file is not in use. One that this user may
+/// not look into can be, for all anybody here knows.
 pub fn data_dir_in_use(data: &Path) -> bool {
     let p = data.join("secrets").join("wardend.lock");
-    let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) else { return false };
-    matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    match std::fs::OpenOptions::new().write(true).open(&p) {
+        Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+    }
+}
+
+/// Whether this is the data folder of the demo: Demo.ps1 leaves this file in the folder it makes.
+/// The demo runs beside the AgentWarden a person uses, and must not take over anything of theirs.
+pub fn is_demo(data: &Path) -> bool {
+    data.join(".agentwarden-demo").is_file()
 }
 
 /// Cached loopback-exemption state. Checking it means starting
@@ -303,8 +455,12 @@ pub struct App {
     pub audit: Arc<AuditLog>,
     pub iso: Arc<dyn Isolator>,
     pub sandboxes: RwLock<HashMap<String, Arc<Sandbox>>>,
+    pub damaged_sandboxes: RwLock<Vec<DamagedSandbox>>,
     /// The daemon is ending: no agent starts any more (`sandbox::stop_all_agents`).
     pub stopping: AtomicBool,
+    /// The daemon no longer listens on its port, or will not in a moment, while connections made
+    /// before may still be open. Anybody can listen there from now on.
+    pub port_let_go: AtomicBool,
     pub approvals: Mutex<HashMap<String, Pending>>,
     pub agent_dir: PathBuf,
     pub node: Option<PathBuf>,
@@ -321,8 +477,13 @@ impl App {
         let logs = data.join("logs");
         std::fs::create_dir_all(&logs)?;
         let open = |n: &str| OpenOptions::new().create(true).append(true).open(logs.join(n));
-        let cfg_path = data.join("analyzer.json");
-        let cfg = std::fs::read_to_string(&cfg_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let cfg = crate::follow::read(&data.join("analyzer.json")).map(Option::unwrap_or_default).unwrap_or_else(|told| {
+            if let Some(d) = told {
+                audit.record(d);
+            }
+            // Nobody can say whether the person had switched the AI part off: it waits for them.
+            AnalyzerConfig { ai_enabled: false, ..Default::default() }
+        });
         Ok(Self {
             tokens,
             loopback: RwLock::new(LoopbackCache::default()),
@@ -330,7 +491,9 @@ impl App {
             audit,
             iso,
             sandboxes: RwLock::new(HashMap::new()),
+            damaged_sandboxes: RwLock::default(),
             stopping: AtomicBool::new(false),
+            port_let_go: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()),
             agent_dir,
             node,
@@ -378,9 +541,16 @@ impl App {
         self.sandboxes.read().unwrap().get(id).cloned()
     }
 
-    pub fn save_analyzer_cfg(&self) {
-        let c = self.analyzer_cfg.read().unwrap().clone();
-        let _ = std::fs::write(self.data.join("analyzer.json"), serde_json::to_string_pretty(&c).unwrap_or_default());
+    /// Sandboxes that could not be opened at this start and whose folder is still there.
+    pub fn damaged(&self) -> Vec<DamagedSandbox> {
+        self.damaged_sandboxes.read().unwrap().iter().filter(|d| Path::new(&d.folder).is_dir()).cloned().collect()
+    }
+
+    /// Saves the alert watcher's settings, and uses them from now on.
+    pub fn set_analyzer_cfg(&self, c: AnalyzerConfig) -> anyhow::Result<()> {
+        crate::follow::save(&self.data.join("analyzer.json"), &c)?;
+        *self.analyzer_cfg.write().unwrap() = c;
+        Ok(())
     }
 
     /// Re-checks the loopback exemption of every sandbox. Blocking (starts
@@ -451,6 +621,15 @@ mod tests {
         assert!(data_dir_in_use(&d));
         drop(lock);
         assert!(!data_dir_in_use(&d));
+        // Another user's folder does not say it. (The administrator may look into every folder.)
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let may = |mode| std::fs::set_permissions(d.join("secrets"), std::fs::Permissions::from_mode(mode)).unwrap();
+            may(0o000);
+            assert!(data_dir_in_use(&d));
+            may(0o700);
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -475,6 +654,176 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(dir.join("secrets")).unwrap().filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
         assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whoever reads the file meanwhile, or starts after a crash, finds one whole version of it.
+    #[test]
+    fn a_file_is_replaced_whole_whoever_writes_it() {
+        let dir = std::env::temp_dir().join(format!("wardend-atomic-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x.json");
+        write_atomic(&file, &[b'a'; 60_000]).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let writers: Vec<_> = (0..4u8).map(|n| {
+                let file = &file;
+                s.spawn(move || (0..40).for_each(|_| write_atomic(file, &vec![b'b' + n; 40_000 + 9_000 * n as usize]).unwrap()))
+            }).collect();
+            let reader = s.spawn(|| {
+                let mut read = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let Ok(got) = std::fs::read(&file) else { continue };
+                    let n = got.first().map_or(0, |b| b - b'a') as usize;
+                    assert_eq!(got.len(), if n == 0 { 60_000 } else { 40_000 + 9_000 * (n - 1) });
+                    assert!(got.iter().all(|b| *b == got[0]));
+                    read += 1;
+                }
+                read
+            });
+            writers.into_iter().for_each(|w| w.join().unwrap());
+            done.store(true, Ordering::SeqCst);
+            assert!(reader.join().unwrap() > 0);
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left behind");
+        // A folder that is gone is not waited for: its sandbox is being deleted.
+        let t = Instant::now();
+        assert!(write_atomic(&dir.join("gone").join("x.json"), b"x").is_err() && t.elapsed() < Duration::from_secs(1));
+        // A full disk, in the middle: the old file stays, and nothing else.
+        let old = std::fs::read(&file).unwrap();
+        for _ in 0..3 {
+            let e = replace_with(&file, 0o600, |f| f.write_all(b"half").and(Err(std::io::ErrorKind::StorageFull.into()))).unwrap_err();
+            assert_eq!(e.downcast::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::StorageFull);
+        }
+        assert!(std::fs::read_dir(&dir).unwrap().count() == 1 && std::fs::read(&file).unwrap() == old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_removes_what_an_earlier_run_did_not_finish() {
+        let base = std::env::temp_dir().join(format!("wardend-unfinished-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (data, programs) = (base.join("data"), base.join("programs"));
+        let put = |p: PathBuf, minutes: u64| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60)).unwrap();
+            p
+        };
+        let tmp = ".sandbox.json.4711-23.tmp";
+        let gone = [
+            put(data.join(".update.json.1-0.tmp"), 6), put(data.join("guard").join(".state.json.35-7.tmp"), 600), put(data.join("guard").join("sessions").join(tmp), 6),
+            put(data.join("sandboxes").join("sb1").join(tmp), 6), put(data.join("secrets").join(".wardend.pid.9-9.tmp"), 6), put(programs.join(".warden-guard.json.15220-4.tmp"), 6),
+        ];
+        let kept = [
+            // Perhaps not finished yet.
+            put(data.join("guard").join(".state.json.35-8.tmp"), 1), put(programs.join(".warden-guard.json.15220-5.tmp"), 1),
+            // Other names, and other folders.
+            put(data.join("guard").join("state.json"), 600), put(data.join("guard").join("state.json.35-7.tmp"), 600), put(data.join(".x.tmp"), 600), put(data.join(".x.1.tmp"), 600),
+            put(data.join(".x.a-1.tmp"), 600), put(data.join(".x.1-.tmp"), 600), put(data.join(".x.1-2.tmp.bak"), 600), put(data.join("..1-2.tmp"), 600), put(programs.join(tmp), 600),
+            put(data.join("my photos").join(tmp), 600), put(data.join("sandboxes").join("sb1").join("home").join(tmp), 600), put(data.join("snapshots").join("sn1").join(tmp), 600),
+        ];
+        std::fs::create_dir(data.join(".y.json.1-1.tmp")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(data.join("my photos"), data.join("memory")).unwrap();
+            std::os::unix::fs::symlink(data.join("my photos"), data.join("sandboxes").join("sb2")).unwrap();
+        }
+        assert_eq!(remove_unfinished(&data, Some(&programs)), gone.len());
+        assert!(gone.iter().all(|p| !p.exists()));
+        for p in kept {
+            assert!(p.exists(), "{}", p.display());
+        }
+        assert_eq!((remove_unfinished(&data, None), remove_unfinished(&base.join("not there"), None)), (0, 0));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Other accounts on the same computer get neither the keys nor the copies of files.
+    #[cfg(unix)]
+    #[test]
+    fn other_users_cannot_open_what_agentwarden_keeps() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let base = std::env::temp_dir().join(format!("wardend-modes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // A new data folder, and the folder above it that was not there either.
+        let data = base.join("share").join("agentwarden");
+        make_data_dir(&data).unwrap();
+        assert_eq!((mode(&data), mode(data.parent().unwrap())), (0o700, 0o700));
+        // One the person made for it.
+        set(&data, 0o755);
+        make_data_dir(&data).unwrap();
+        assert_eq!(mode(&data), 0o700);
+        // One that holds more: only what is AgentWarden's in it, and nothing behind a link.
+        let theirs = data.join("my photos");
+        for d in [&theirs, &data.join("guard"), &data.join("audit")] {
+            std::fs::create_dir(d).unwrap();
+            set(d, 0o755);
+        }
+        std::os::unix::fs::symlink(&theirs, data.join("snapshots")).unwrap();
+        set(&data, 0o755);
+        make_data_dir(&data).unwrap();
+        assert_eq!([&data, &theirs, &data.join("guard"), &data.join("audit")].map(|p| mode(p)), [0o755, 0o755, 0o700, 0o700]);
+
+        // The keys, also over files that an earlier version left open.
+        ApiTokens::generate().unwrap().write(&data).unwrap();
+        let keys = [ApiTokens::api_path(&data), ApiTokens::analyzer_path(&data), ApiTokens::guard_path(&data)];
+        keys.iter().for_each(|k| set(k, 0o644));
+        ApiTokens::generate().unwrap().write(&data).unwrap();
+        assert_eq!((mode(&data.join("secrets")), keys.map(|k| mode(&k))), (0o700, [0o600; 3]));
+
+        // An AI tool's settings keep the rights they have; a new file is for this user alone.
+        let settings = base.join("settings.json");
+        write_atomic_as_it_was(&settings, b"{}").unwrap();
+        assert_eq!(mode(&settings), 0o600);
+        for m in [0o644, 0o600, 0o664, 0o444] {
+            set(&settings, m);
+            write_atomic_as_it_was(&settings, b"{ }").unwrap();
+            assert_eq!(mode(&settings), m, "{m:o}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Saved by several threads at once (every answer of the AI saves its costs): what is in
+    /// the file at the end is the newest state, and at no moment half of one.
+    #[test]
+    fn a_sandbox_saves_its_newest_state_and_never_half_of_it() {
+        let dir = std::env::temp_dir().join(format!("wardend-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta: SandboxMeta = serde_json::from_value(json!({
+            "id": "sb1", "name": "Test".repeat(4000), "created": "", "agent": { "kind": "command" }, "identity": { "name": "sb1", "sid": "S-1-15-2-1" },
+            "workspace": dir, "grants": [], "network": NetworkPolicy::default(), "gateway": GatewayPolicy::default(), "limits": Limits::default(), "gateway_token": "",
+        })).unwrap();
+        let sb = Sandbox {
+            id: "sb1".into(), dir: dir.clone(), meta: RwLock::new(meta), status: RwLock::default(), agent: Mutex::new(None), connected: watch::channel(true).0,
+            tasks: Mutex::default(), watcher: Mutex::new(None), proxy_port: AtomicU16::new(0), gateway_port: AtomicU16::new(0),
+        };
+        sb.save();
+        let file = dir.join("sandbox.json");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let savers: Vec<_> = (0..4).map(|_| s.spawn(|| for _ in 0..40 {
+                sb.meta.write().unwrap().usage.requests += 1;
+                sb.save();
+            })).collect();
+            let reader = s.spawn(|| {
+                let mut last = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let Ok(text) = std::fs::read(&file) else { continue };
+                    let m: SandboxMeta = serde_json::from_slice(&text).expect("a whole file");
+                    assert!(m.usage.requests >= last, "never an older state after a newer one");
+                    last = m.usage.requests;
+                }
+            });
+            savers.into_iter().for_each(|w| w.join().unwrap());
+            done.store(true, Ordering::SeqCst);
+            reader.join().unwrap();
+        });
+        let m: SandboxMeta = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!((m.usage.requests, std::fs::read_dir(&dir).unwrap().count()), (160, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

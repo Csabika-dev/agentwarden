@@ -3,15 +3,22 @@
 // No dependencies. Point AgentWarden's gateway at it with WARDEN_UPSTREAM=http://127.0.0.1:<port>.
 //
 //   node tests/mock-anthropic.mjs [--port 0] [--log requests.ndjson] [--log-text] [--command "echo hello"] [--steps steps.json]
+//                                 [--wrong-form 1] [--delay 2000]
 //
 // Prints "MOCK_PORT=<port>" once listening. It plays a short scripted conversation:
-//   1. A request that offers a shell tool ("Bash", else "PowerShell") gets a reply that asks
-//      for the next scripted tool call: by default one shell call running --command (default
-//      `echo hello`); with --steps, each call of the list in turn (see STEPS below).
+//   1. A request that offers a shell tool ("Bash", "PowerShell", or the built-in agent's
+//      "run_command") gets a reply that asks for the next scripted tool call: by default one
+//      shell call running --command (default `echo hello`); with --steps, each call of the list
+//      in turn (see STEPS below).
 //   2. A request that carries the results of all scripted calls gets a short text answer that
 //      quotes them, and stop_reason end_turn.
-//   3. Anything else (background calls such as title generation, requests without tools)
+//   3. The alert watcher's question about what an agent did gets a rating: no risk, and not sure
+//      enough to lower what one of the watcher's rules says.
+//   4. Anything else (background calls such as title generation, requests without tools)
 //      gets a one-word text answer.
+// With --wrong-form N, the first N replies that ask for a tool call end with the stop reason
+// schema_enforcement_failed, and what they ask for must not be run.
+// With --delay MS, each reply takes that long, as a real AI's does.
 // Streaming (SSE) and non-streaming replies, POST /v1/messages/count_tokens and GET /v1/models
 // are supported. Every request is appended to --log as one JSON line (method, path, query,
 // anthropic-beta, model, stream, tool names, whether a tool result was present, and `blocks`:
@@ -19,7 +26,8 @@
 // notice) so a test can check what really reached the "provider". With --log-text each line
 // also carries `new_text`: the text of every message after the last assistant turn (the prompt
 // or the tool results, and what hooks added: Claude Code sends that as a system message right
-// after them), so a test can check what the model was told.
+// after them) and `about` (its instructions and what the tools say about themselves), so a test
+// can check what the model was told.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -32,9 +40,13 @@ const PORT = Number(opt('--port', '0'));
 const LOG = opt('--log', '');
 const COMMAND = opt('--command', 'echo hello');
 const LOG_TEXT = args.includes('--log-text');
+const DELAY = Number(opt('--delay', '0'));
+let wrongForm = Number(opt('--wrong-form', '0'));
 // --steps FILE: a JSON array of tool calls to make one after the other, each
 // { "tool": "shell" | "<tool name>", "input": {...}, "say": "optional text before the call" }.
-// "shell" means Bash, or PowerShell when Bash is not offered. Without --steps: one shell step
+// "{cwd}" in the input is the folder that Claude Code says it works in, with the separator at its
+// end: a real AI writes whole paths, and only the run knows the drive letter.
+// "shell" means the first shell tool offered: Bash, PowerShell, run_command. Without --steps: one shell step
 // running --command. The file may also be an object { "steps": [...], "final_ok": "...",
 // "final_error": "..." }: the final answer is then that text, final_error when the last call
 // failed (the demo video uses this; its model's words are scripted).
@@ -103,10 +115,27 @@ function newText(body) {
   return all.slice(from).map(m => text(m && m.content)).join('\n').slice(0, 20000);
 }
 
+const plain = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(x => (x && x.text) || '').join('\n') : '';
+
+/** What a step hands to its tool. */
+function inputOf(step, body) {
+  const input = step.input || {};
+  if (!JSON.stringify(input).includes('{cwd}')) return input;
+  const said = /Primary working directory: (.+)/.exec([body.system, ...(body.messages || []).map(m => m && m.content)].map(plain).join('\n'));
+  if (!said) console.error('mock: the request does not say in which folder Claude Code works');
+  const folder = said ? said[1].trim() : '';
+  const cwd = !folder || /[\\/]$/.test(folder) ? folder : folder + (folder.includes('\\') ? '\\' : '/');
+  return Object.fromEntries(Object.entries(input).map(([k, v]) => [k, typeof v === 'string' ? v.replaceAll('{cwd}', () => cwd) : v]));
+}
+
 /** Decides the assistant's reply: a list of content blocks and a stop reason. */
 function plan(body) {
+  if (plain(body.system).startsWith('You are the independent security analyzer')) {
+    const rating = { risk: 'none', title: 'Nothing unusual', explanation: 'The stand-in AI finds nothing wrong with anything.', recommended_action: 'none', evidence_seq: [], confidence: 0.5 };
+    return { content: [{ type: 'text', text: JSON.stringify(rating) }], stop: 'end_turn', kind: 'review' };
+  }
   const tools = (body.tools || []).map(t => t && t.name).filter(Boolean);
-  const shell = ['Bash', 'PowerShell'].find(t => tools.includes(t));
+  const shell = ['Bash', 'PowerShell', 'run_command'].find(t => tools.includes(t));
   const results = toolResults(body);
   const next = results.length;
   if (next >= STEPS.length) {
@@ -117,20 +146,26 @@ function plan(body) {
     return { content: [{ type: 'text', text }], stop: 'end_turn', kind: 'final' };
   }
   if (!shell) return { content: [{ type: 'text', text: 'OK' }], stop: 'end_turn', kind: 'background' };
+  // No answer fits into so few tokens: it is cut off there.
+  if (body.max_tokens <= 100) return { content: [{ type: 'text', text: 'I begin with' }], stop: 'max_tokens', kind: 'cut_off' };
   const step = STEPS[next];
   const name = step.tool === 'shell' ? shell : step.tool;
+  if (wrongForm > 0) {
+    wrongForm--;
+    return { content: [{ type: 'tool_use', id: toolId(next), name, input: { command: 'echo must-not-run' } }], stop: 'schema_enforcement_failed', kind: 'wrong_form' };
+  }
   return {
     content: [
       { type: 'text', text: step.say || (next === 0 ? 'I will run a quick command.' : `Next step: ${name}.`) },
-      { type: 'tool_use', id: toolId(next), name, input: step.input || {} },
+      { type: 'tool_use', id: toolId(next), name, input: inputOf(step, body) },
     ],
     stop: 'tool_use', kind: 'tool_use',
   };
 }
 
-function usageFor(body) {
+function usageFor(body, stop) {
   const input = Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
-  return { input_tokens: input, output_tokens: 12, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  return { input_tokens: input, output_tokens: stop === 'max_tokens' ? body.max_tokens : 12, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
 }
 
 function sse(res, event, data) {
@@ -138,7 +173,7 @@ function sse(res, event, data) {
 }
 
 function replyStream(res, body, p, id) {
-  const usage = usageFor(body);
+  const usage = usageFor(body, p.stop);
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'request-id': `req_mock_${id}` });
   sse(res, 'message_start', { type: 'message_start', message: { id: `msg_mock_${id}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } });
   p.content.forEach((block, index) => {
@@ -175,7 +210,7 @@ const server = http.createServer((req, res) => {
     if (size > MAX_BODY) { req.destroy(); return; }
     chunks.push(c);
   });
-  req.on('end', () => {
+  req.on('end', async () => {
     let body = {};
     const raw = Buffer.concat(chunks).toString('utf8');
     if (raw) {
@@ -189,7 +224,7 @@ const server = http.createServer((req, res) => {
       has_tool_result: toolResults(body).length > 0, max_tokens: body.max_tokens ?? null,
       thinking: body.thinking ?? null, output_config: body.output_config ?? null,
       top_keys: Object.keys(body), blocks: blocksOf(body),
-      ...(LOG_TEXT ? { new_text: newText(body) } : {}),
+      ...(LOG_TEXT ? { new_text: newText(body), about: JSON.stringify([body.system, (body.tools || []).map(t => t && t.description)]).slice(0, 20000) } : {}),
     };
     if (req.method === 'POST' && url.pathname === '/v1/messages/count_tokens') {
       log({ ...entry, reply: 'count_tokens' });
@@ -206,8 +241,9 @@ const server = http.createServer((req, res) => {
     }
     const p = plan(body);
     log({ ...entry, reply: p.kind });
+    if (DELAY) await new Promise(r => setTimeout(r, DELAY));
     if (body.stream) return replyStream(res, body, p, id);
-    return replyJson(res, 200, { id: `msg_mock_${id}`, type: 'message', role: 'assistant', model: body.model, content: p.content, stop_reason: p.stop, stop_sequence: null, usage: usageFor(body) }, id);
+    return replyJson(res, 200, { id: `msg_mock_${id}`, type: 'message', role: 'assistant', model: body.model, content: p.content, stop_reason: p.stop, stop_sequence: null, usage: usageFor(body, p.stop) }, id);
   });
 });
 

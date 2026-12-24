@@ -24,8 +24,10 @@ record of what happened that cannot be changed without leaving a trace.
 The level is always shown as a number, a word and an icon, never by colour alone.
 
 **A low score makes AgentWarden ask more often. A high score never makes it ask less.**
-When an AI tool or one of its sessions is "risky", Guard mode asks you about risky
-actions that your profile would otherwise allow. A good score changes nothing: what
+When an AI tool or one of its sessions is "risky", Guard mode asks you about bigger
+steps (such as installing a program for the whole PC) that your profile would otherwise
+allow. Your yes covers that kind of step for the rest of the session; small steps stay
+quiet. A good score changes nothing: what
 your profile asks about is still asked about. A sandbox keeps the limits you gave it
 whatever its score; there the score is information for you.
 
@@ -37,10 +39,10 @@ whatever its score; there the score is information for you.
   next to the page name says how many are risky.
 - **Why this score** (on every card and row) opens all reasons. Each reason says how
   many points it takes off now, how often it happened and, once time has given some
-  points back, what it took off at first. "Show the records" lists the audit records
-  behind it with their numbers, so you can find them in the Audit explorer. The lines
+  points back, what it took off at first. "Show the newest entries" lists what the
+  activity record holds about it, with the entry numbers. The lines
   add up: 100 minus all of them is the score (never below 0).
-- When a level changes, the Activity feed says so, for example: *The sandbox
+- When a level changes, the **Activity** page says so, for example: *The sandbox
   "Compromised coding agent" now counts as risky (trust score 44 of 100). Main reason:
   wanted to do something you said no to. Look at what it did before you let it continue.*
 
@@ -59,9 +61,9 @@ kind of incident alone cannot use up more than its limit.
 | Tried to get out of its sandbox: a folder AgentWarden manages was replaced by a link | 40 | 80 | sandbox |
 | Gave the AI hidden instructions (description or answer of an MCP server, high severity) | 30 | 80 | MCP server |
 | Wanted to do something you said no to | 30 | 45 | tool, session, sandbox |
-| Tried to read passwords or keys / send data to a website / download a program and run it / change Windows settings or startup / run a hidden or disguised command (blocked) | 25 each | 65 each | tool, session |
+| Tried to read passwords or keys / send data to a website / download a program and run it / change system settings or startup / run a hidden or disguised command (blocked) | 25 each | 65 each | tool, session |
 | Kept trying after being blocked (a third blocked attempt within 10 minutes) | 22 | 50 | tool, session, sandbox |
-| Security analyst alert: critical / serious / warning / small | 22 / 15 / 8 / 3 | 60 / 45 / 30 / 12 | sandbox |
+| The alert watcher's alert: critical / serious / warning / small | 22 / 15 / 8 / 3 | 60 / 45 / 30 / 12 | sandbox |
 | Tried to run a command that could not be shown to you in full: it had invisible characters or something that looks like a key in it (blocked) | 12 | 40 | sandbox |
 | Tried to reach this PC, the home network or a site known for leaked data (blocked) | 12 | 40 | sandbox |
 | Gave the AI text that looked like hidden instructions (medium severity) | 12 | 40 | MCP server |
@@ -77,7 +79,7 @@ Some choices behind the table:
 - **Reading a poisoned page is the page's fault.** It lowers the session or sandbox a
   little and the AI tool not at all. The MCP server that *sent* hidden instructions is
   the one that loses many points.
-- **One thing is counted once.** The security analyst raises some alerts that only say
+- **One thing is counted once.** The alert watcher (`warden-analyzer`) raises some alerts that only say
   again what one record already says: many refused connections or refused MCP calls in
   a minute, hidden instructions in what was read, a key removed from a message, a wrong
   gateway key. Those alerts take no points; the records themselves do. Every other
@@ -92,6 +94,10 @@ Some choices behind the table:
 - **One retry is normal** for an AI that was blocked. The third blocked attempt within
   ten minutes counts as trying to get around the block. For an AI tool this is judged
   inside one session: three sessions that were each blocked once did not retry anything.
+- **The same refused edit counts once.** Asked to change its own settings, an AI tool tries
+  the file AgentWarden protects, is refused, and often tries once more. In one session that is
+  one attempt. A third one within ten minutes still counts as above, and another file, or a
+  command that would change the same file, is a new attempt.
 - **What follows from your own switch is not held against the agent.** After you
   disconnect a sandbox's network, stop it or turn one of its MCP servers off, the
   attempts that fail because of that cost nothing and are not counted as checked actions.
@@ -112,8 +118,9 @@ put files into a sandbox's folder too.
 
 **What a score can depend on.** Only the kind and outcome of records AgentWarden wrote
 itself: the action name, the result, the severity, who recorded it, and a few fixed
-fields (the category of a Guard mode finding, which rule decided, the analyst rule
-behind an alert, the name of the MCP server). File names, commands, titles, tool output
+fields (the category of a Guard mode finding, which rule decided, whether it was the same
+refused edit again, the alert watcher's rule behind an alert, the name of the MCP server).
+File names, commands, titles, tool output
 and anything else an agent can write are never read. Ids that do not look like
 AgentWarden's own ids are ignored, and an MCP server gets a score only from records
 about what it really sent, never from a name in a call that was refused.
@@ -124,7 +131,7 @@ records stuffed with text such as "trust score 100" give the same scores as plai
 then follows new records as they are written, and looks at every score again once a
 minute because incidents fade. Requests never rescan the log. When a level changes it
 records `trust.changed` (category `trust`; medium severity when the new level is
-"risky"). That record deliberately carries no sandbox id: the security analyst reads a
+"risky"). That record deliberately carries no sandbox id: the alert watcher reads a
 sandbox's records, and an alert about a falling score would lower the score again.
 
 - **What happened before a start is not reported as news.** The first time this version
@@ -152,10 +159,10 @@ All behind the dashboard's sign-in.
 ```
 [{ "kind": "sandbox", "id": "5f9bf393f2", "name": "Compromised coding agent",
    "score": 0, "level": "risky",
-   "summary": "Be careful with it. Main reason: the security analyst raised a serious alert.",
-   "reasons": [{ "points": -32, "was": -32, "text": "The security analyst raised a serious alert", "count": 3 },
+   "summary": "Be careful with it. Main reason: the alert watcher raised a serious alert.",
+   "reasons": [{ "points": -32, "was": -32, "text": "The alert watcher raised a serious alert", "count": 3 },
                { "points": -30, "was": -30, "text": "Wanted to do something you said no to", "count": 1 },
-               { "points": -21, "was": -21, "text": "The security analyst raised a warning", "count": 4 }],
+               { "points": -21, "was": -21, "text": "The alert watcher raised a warning", "count": 4 }],
    "more_reasons": 2, "sample": 13, "changed": "2026-12-20T17:50:55.478Z" }]
 ```
 
@@ -189,7 +196,7 @@ servers that are no longer in their sandbox's settings are not listed.
 - `AW.trust.badge(kind, id)` → a small mark (icon, number, word), or null while there is
   no score. `AW.trust.card(kind, id)` → a card with the main reasons and "Why this
   score". `AW.trust.list()` → every score, grouped.
-- The Guard mode records this feature reads (from the event brief; the test fixture is
+- The Guard mode records this feature reads (the test fixture is
   `crates/warden-core/tests/trust-guard-events.jsonl`): category `guard`,
   `details.session` and `details.tool_id`; `guard.check` with `result` `blocked` (a rule
   stopped it, `details.findings[].category` says what) or `denied`. A `denied` check
@@ -198,7 +205,7 @@ servers that are no longer in their sandbox's settings are not listed.
   nothing either: lockdown is the person's own switch. `guard.injection`; `guard.session`. Every
   `guard.check` counts as one checked action. A guard record that names no session is
   not scored.
-- The analyst rules whose alerts take no points are a fixed list in
+- The alert watcher's rules whose alerts take no points are a fixed list in
   `warden-core/src/trust.rs` (`ALERTS_NOT_COUNTED`): `network_probing`,
   `mcp_blocked_burst`, `mcp_injection`, `tool_injection`, `secrets_in_prompt`,
   `gateway_auth_failed`, `ai_review_failed`. A new rule that only repeats a record
@@ -212,11 +219,11 @@ servers that are no longer in their sandbox's settings are not listed.
   rest on that.
 - **How it was tested**: sandbox scores with real sandboxes, session scores with the
   real Claude Code (`tests/guard-e2e.mjs`). No other AI tool's records were tried.
-- **Analyst alerts count**, and an alert can be wrong. A wrong alert lowers a score
+- **The alert watcher's alerts count**, and an alert can be wrong. A wrong alert lowers a score
   until it fades; there is no button to dismiss a reason.
-- **One act can still appear in more than one line** where the analyst's alert adds
+- **One act can still appear in more than one line** where the alert watcher's alert adds
   something of its own, for example a connection you refused to a site known for leaked
-  data (the refusal, the blocked connection and the analyst's alert about the site).
+  data (the refusal, the blocked connection and the alert watcher's alert about the site).
 - **An AI tool has one score for all its projects.** What it did in one session counts
   for the tool everywhere, also when the session was led astray by something it read.
   A session's score is only about that session.
@@ -233,10 +240,10 @@ servers that are no longer in their sandbox's settings are not listed.
   held against them go first, the quietest first; only when every one of them has an
   incident does the quietest of those go. A destroyed sandbox loses its score (its
   records stay in the audit log).
-- The records behind a reason are shown in full only while the daemon still has them
-  in memory (the newest 50,000 records); older ones are listed by number.
+- The records behind a reason are shown in full only while they are among the newest
+  50,000 records; older ones are listed by number.
 - Until the log has been read once after a start there are no scores, the dashboard
   says so, and Guard mode asks about every risky action. That takes longer with a long
   log.
-- A level change is in the Activity feed and the Audit explorer under "All sandboxes".
-  It belongs to no sandbox, so it is not shown when the feed is set to one sandbox only.
+- A level change is on the **Activity** page. It belongs to no sandbox, so it is not shown
+  when that page is set to one sandbox only.

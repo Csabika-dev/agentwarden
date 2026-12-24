@@ -26,12 +26,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use warden_core::event::Draft;
+use warden_core::event::{Draft, Severity};
 use warden_core::guard::{Action, ActionKind, Assessment, Category, Finding, Rule};
+use warden_core::inject::Scan;
 use warden_core::taskplan::{self as core, Source, TaskPlan, EDITS};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::state::AppRef;
+
+mod usual;
 
 /// Sessions whose plan is kept.
 pub const MAX_SESSIONS: usize = 200;
@@ -122,7 +125,7 @@ fn number_of(task: &str) -> u64 {
 }
 
 fn strict(app: &AppRef) -> bool {
-    crate::guard::settings(app).map(|c| c.profile == "strict").unwrap_or(false)
+    crate::guard::settings(app).profile == "strict"
 }
 
 fn ids(cats: &[Category]) -> Vec<Value> {
@@ -138,6 +141,9 @@ fn record(app: &AppRef, e: &Entry) {
     });
     if !p.proposed.is_empty() {
         details["proposed"] = json!(p.proposed);
+    }
+    if !p.ruled_out.is_empty() {
+        details["ruled_out"] = json!(p.ruled_out);
     }
     app.record(Draft::new("guard", "guard.plan", "daemon").details(details));
 }
@@ -157,10 +163,11 @@ pub struct Prompted {
 /// white"), or plans are not on in this daemon.
 pub fn prompt(app: &AppRef, key: &str, tool: &str, text: &str) -> Option<Prompted> {
     let p = of(app)?;
+    let strict = strict(app);
     let (entry, new_task) = {
         let mut st = p.lock().unwrap();
         let prev = st.get(key).cloned();
-        let (plan, task, new_task) = match core::next(prev.as_ref().map(|e| &e.plan), text) {
+        let (plan, task, new_task) = match core::next(prev.as_ref().map(|e| &e.plan), text, strict) {
             core::Next::Keep => return None,
             // The local AI's answer for the task's first request still fits it.
             core::Next::Extend(plan) => (plan, prev.as_ref().map_or_else(|| number_of(text), |e| e.task), false),
@@ -180,7 +187,7 @@ pub fn prompt(app: &AppRef, key: &str, tool: &str, text: &str) -> Option<Prompte
     };
     record(app, &entry);
     save_later(&p);
-    Some(Prompted { line: entry.plan.line(strict(app)), new_task })
+    Some(Prompted { line: entry.plan.line(strict), new_task })
 }
 
 /// The local AI's answer for a request (`localai`): it may narrow the plan and propose needs,
@@ -206,7 +213,9 @@ fn narrowed_by(app: &AppRef, key: &str, task: &str, source: Source, kind: &str, 
     save_later(&p);
 }
 
-/// What a plan question's key covers: "plan:delete+upload" -> ["delete", "upload"].
+/// What a plan question's key covers: "plan:delete+npm:left-pad" -> ["delete", "npm:left-pad"].
+/// A package or one command is named with a ":" and stands for itself alone; everything else is a
+/// kind of step.
 fn parts(key: &str) -> Vec<&str> {
     key.strip_prefix("plan:").map(|k| k.split('+').filter(|x| !x.is_empty()).collect()).unwrap_or_default()
 }
@@ -263,7 +272,7 @@ pub fn take_back(app: &AppRef) {
 
 /// What a check found outside the plan, for its record: `outside_plan` in `guard.check`.
 pub fn outside_plan(advice: &[Advice]) -> Vec<String> {
-    advice.iter().filter(|a| a.source == SOURCE).flat_map(|a| parts(&a.key).into_iter().map(str::to_string)).collect()
+    core::asked::kinds(advice.iter().filter(|a| a.source == SOURCE).flat_map(|a| parts(&a.key)))
 }
 
 /// A session's plan, for the Protection page and the session view (null: none yet).
@@ -277,35 +286,34 @@ pub fn brief(app: &AppRef, key: &str) -> Value {
     })
 }
 
-/// Sandbox mode: the access a task gets to a folder the person granted. A task that only
-/// asks, explains or looks something up gets it read-only; any other task gets what the
-/// person chose. Never more than the person chose.
-#[allow(dead_code)] // to be called by `sandbox::start` for each grant (see docs/features/auto-permissions.md)
-pub fn folder_access(task: &str, chosen: warden_core::platform::Access) -> warden_core::platform::Access {
-    use warden_core::platform::Access;
-    match core::plan_task(task) {
-        Some(p) if chosen == Access::Write && !p.writes() => Access::Read,
-        _ => chosen,
-    }
+/// Whether all installs an action would do are usual work on the project, whatever the task is
+/// (see [`usual`]): no surprise for the local AI either.
+pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Finding]) -> bool {
+    let plan = of(app).and_then(|p| p.lock().ok()?.get(&s.key).map(|e| e.plan.clone()));
+    // (Without one: as in a task that changes files.)
+    let plan = plan.unwrap_or_else(|| TaskPlan { needs: [EDITS.to_string()].into(), ..Default::default() });
+    usual::news(app, s, a, findings, &plan).is_none()
 }
 
 // ---------------------------------------------------------------- the adviser
 
 struct PlanAdviser;
 
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+/// A reason of this adviser without the sentence that only names a push ("Claude Code wants
+/// to …", for the question's title), for when the publish rules name it better.
+pub fn without_name<'a>(reason: &'a str, tool: &str) -> &'a str {
+    let named = reason.strip_prefix(tool).is_some_and(|r| r.starts_with(" wants to "));
+    reason.split_once(". ").filter(|_| named).map_or(reason, |(_, rest)| rest)
 }
 
 /// "deleting files", "sending files or data to a website".
 fn words_of(c: Category) -> &'static str {
     core::NEEDS.iter().find(|n| n.2 == Some(c)).map_or("this", |n| n.3)
 }
+
+/// Of an action with more deletes than this, none is looked up on disk to be let pass: each look
+/// reads the whole line again.
+const MAX_LOOKED_UP: usize = 20;
 
 /// Whether an action changes a file inside the session's folder, as the fixed rules see it
 /// (where edits are a plan's matter; elsewhere the rules' "outside the project" decides): a
@@ -316,8 +324,8 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
     if !matches!(a.kind, ActionKind::Write { .. } | ActionKind::Shell { .. }) {
         return false;
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
-    let ctx = crate::guard::context_in(app, false, vec![], s.cwd.as_deref());
+    let cfg = crate::guard::settings(app);
+    let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     // Without a folder of its own the action is in the session's, checked as a plain folder.
     if a.cwd.is_none() {
@@ -340,12 +348,26 @@ impl Adviser for PlanAdviser {
         // What lies outside the plan. Categories no plan can hold are the fixed rules' to
         // decide: the plan only asks about them where the rules would let them pass quietly.
         let mut outside: Vec<&Finding> = vec![];
+        let few = fixed.findings.len() <= MAX_LOOKED_UP;
+        // Installs that are no usual work on the project: all of them are one question.
+        let called_for = plan.allows(Category::Install);
+        let news = if called_for { usual::though_asked_for(app, s, a, &fixed.findings) } else { usual::news(app, s, a, &fixed.findings, &plan) };
         for f in &fixed.findings {
             let c = f.category;
+            if c == Category::Install {
+                outside.extend(news.as_ref().filter(|n| !n.only_edits()).map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
+                continue;
+            }
             if matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c) {
                 continue;
             }
             if !core::plannable(c) && fixed.rule != Rule::Allow {
+                continue;
+            }
+            // A few single files of the project, every one saved first: undone with a click, also
+            // where git only takes back what was changed in them. As with an edit, not in a task
+            // that only asks something.
+            if few && plan.writes() && c == Category::Delete && !plan.rules_out(c) && f.severity == Severity::Low && !s.tainted && !strict(app) && crate::guard::few_saved(&s.key, &f.target) {
                 continue;
             }
             outside.push(f);
@@ -362,34 +384,45 @@ impl Adviser for PlanAdviser {
         if let Some(f) = &pushed {
             outside.push(f);
         }
-        let edits = !plan.writes() && edits_project(app, a, s);
+        let edits = !plan.writes() && (news.as_ref().is_some_and(|n| n.only_edits()) || edits_project(app, a, s));
         if outside.is_empty() && !edits {
             return None;
         }
-        let mut key_parts: Vec<String> = outside.iter().map(|f| serde_json::to_value(f.category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()).collect();
+        let mut key_parts: Vec<String> = vec![];
+        for f in &outside {
+            match &news {
+                Some(n) if f.category == Category::Install => key_parts.extend(n.parts.iter().cloned()),
+                _ => key_parts.push(serde_json::to_value(f.category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()),
+            }
+        }
         if edits {
             key_parts.push(EDITS.into());
         }
-        let in_plans: Vec<Category> = outside.iter().map(|f| f.category).filter(|c| core::plannable(*c)).collect();
+        let in_plans: Vec<Category> = outside.iter().map(|f| f.category).filter(|c| core::plannable(*c) && !plan.allows(*c)).collect();
         let refuse = strict(app) && (!in_plans.is_empty() || edits);
         let mut reason = String::new();
         if fixed.rule == Rule::Allow {
             // The fixed rules have nothing to say, so the question has to say what this is.
             match outside.first() {
-                Some(f) if !f.target.is_empty() => reason.push_str(&format!("This would {} ({}). ", short(&f.what, 120), short(&f.target, 80))),
-                Some(f) => reason.push_str(&format!("This would {}. ", short(&f.what, 120))),
+                Some(f) if pushed.as_ref().is_some_and(|p| std::ptr::eq(p, *f)) => reason.push_str(&format!("{} wants to {}. ", warden_core::guard::tool_name(&a.app), f.what)),
+                Some(f) => reason.push_str(&warden_core::guard::words::this_would(&f.what, &f.target)),
                 None => {}
             }
         }
-        let mut named: Vec<&str> = in_plans.iter().map(|c| words_of(*c)).collect();
+        // A package AgentWarden does not know is a better reason than that nobody asked for one. (Where
+        // the fixed rules ask about this install themselves, the question says so already.)
+        let quiet = |f: &Finding| warden_core::guard::rule_of_finding(&crate::guard::settings(app), f) == Rule::Allow;
+        let unknown = news.as_ref().filter(|n| called_for || refuse || quiet(n.finding)).map_or("", |n| n.unknown.as_str());
+        let mut named: Vec<&str> = in_plans.iter().filter(|c| unknown.is_empty() || **c != Category::Install).map(|c| words_of(*c)).collect();
         if edits {
             named.push("changing files in this project");
         }
-        if named.is_empty() {
+        reason.push_str(if refuse { unknown.split(" Check the name").next().unwrap_or_default() } else { unknown });
+        if named.is_empty() && unknown.is_empty() {
             reason.push_str("Steps like this are never part of a task's plan, so AgentWarden asks first.");
-        } else {
-            let verb = if named.len() == 1 { "is" } else { "are" };
-            reason.push_str(&format!("{} {verb} not part of what you asked for in this task{}.", capital(&named.join(" and ")), plan.kind_note()));
+        } else if !named.is_empty() {
+            reason.push_str(if unknown.is_empty() { "" } else { " " });
+            reason.push_str(&plan.not_asked_for(&named));
             if in_plans.iter().any(|c| plan.proposes(*c)) {
                 reason.push_str(" The local AI thinks this task may need it; you decide.");
             }
@@ -398,13 +431,32 @@ impl Adviser for PlanAdviser {
             // The words to say are ones the planner adds to this task's plan (`core::next`).
             let need = in_plans.first().and_then(|c| core::need_of(*c)).unwrap_or(EDITS);
             reason.push_str(&format!(" Your Strict profile refuses steps outside the task. If it is needed, say so in your next message, for example: \"you can also {}\".", core::ask_for(need)));
-        } else {
-            reason.push_str(" A yes allows it for the rest of this task.");
+        } else if fixed.rule == Rule::Allow {
+            // (What the fixed rules ask about they ask about every time.)
+            let covers = match &news {
+                Some(n) if key_parts == n.parts => n.covers,
+                Some(_) => "all of it is allowed for the rest of this task",
+                None => "it is allowed for the rest of this task",
+            };
+            reason.push_str(&format!(" If you say yes, {covers}."));
         }
         Some(Advice { source: SOURCE, floor: if refuse { Rule::Block } else { Rule::Ask }, reason, key: format!("plan:{}", key_parts.join("+")), evidence_seq: vec![] })
     }
 
+    fn observed(&self, app: &AppRef, s: &SessionView, a: &Action, _output: &str, _scan: Option<&Scan>) {
+        if s.origin != Origin::Guard || !matches!(&a.kind, ActionKind::Shell { command } if usual::may_install(command)) {
+            return;
+        }
+        let (app, s, a) = (app.clone(), s.clone(), a.clone());
+        let work = move || usual::remember(&app, &s, &a);
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => drop(rt.spawn_blocking(work)),
+            Err(_) => work(),
+        }
+    }
+
     fn session_ended(&self, app: &AppRef, s: &SessionView) {
+        usual::forget(app, &s.key);
         if s.lab {
             if let Some(p) = of(app) {
                 p.lock().unwrap().tests.retain(|e| e.key != s.key);
@@ -416,7 +468,6 @@ impl Adviser for PlanAdviser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use warden_core::event::Severity;
     use warden_core::guard::GuardConfig;
 
     fn view(key: &str, project: &str) -> SessionView {
@@ -447,7 +498,7 @@ mod tests {
         assert!(PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).is_none());
 
         let line = prompt(&app, "k1", "claude-code", "Fix the failing test").unwrap().line;
-        assert!(line.starts_with("For this task: edit files in this project.") && line.contains("deleting"), "{line}");
+        assert!(line.starts_with("For this task: edit files in this project.") && line.contains("bigger deletes"), "{line}");
         let a = PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).unwrap();
         assert_eq!((a.floor, a.key.as_str()), (Rule::Ask, "plan:delete"));
         assert!(a.reason.starts_with("This would delete a file or folder in the project (x). Deleting files is not part of what you asked for in this task (working on existing code)."), "{}", a.reason);
@@ -480,14 +531,18 @@ mod tests {
         take_back(&app);
         assert!(brief(&app, "k1")["widened"].as_array().is_some_and(Vec::is_empty));
         // A message without a task keeps the plan.
-        assert!(prompt(&app, "k1", "claude-code", "ok").is_none());
+        assert!(prompt(&app, "k1", "claude-code", "thanks").is_none());
         assert_eq!(brief(&app, "k1")["task"], 2);
+        // A yes to what the AI proposed after a question lets it edit, in the same task.
+        let p = prompt(&app, "k1", "claude-code", "ok do that").unwrap();
+        assert!(!p.new_task && p.line.starts_with("For this task: edit files in this project."), "{p:?}");
+        assert_eq!((brief(&app, "k1")["task"].as_u64(), brief(&app, "k1")["writes"].as_bool()), (Some(2), Some(true)));
         // "publish it to npm" puts sending in the plan.
         prompt(&app, "k1", "claude-code", "Publish it to npm").unwrap();
         assert!(PlanAdviser.advise(&app, &v, &shell("npm publish"), &publish).is_none());
         let mut plans: Vec<_> = app.audit.query(&warden_core::audit::Filter { category: Some("guard".into()), limit: Some(500), ..Default::default() }).into_iter().filter(|e| e.action == "guard.plan").collect();
         plans.sort_by_key(|e| e.seq);
-        assert_eq!(plans.iter().map(|e| e.details["source"].as_str().unwrap()).collect::<Vec<_>>(), ["fixed", "you", "fixed", "you", "fixed"]);
+        assert_eq!(plans.iter().map(|e| e.details["source"].as_str().unwrap()).collect::<Vec<_>>(), ["fixed", "you", "fixed", "you", "you", "fixed"]);
         assert!(plans.iter().all(|e| !e.details.to_string().contains("failing")), "the request is never recorded");
     }
 
@@ -582,15 +637,5 @@ mod tests {
         assert_eq!(brief(&app, &format!("s{}", MAX_SESSIONS + 4))["kind"], "fix");
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("failing"), "no request text is kept");
-    }
-
-    #[test]
-    fn a_sandbox_task_that_only_asks_gets_the_folder_read_only() {
-        use warden_core::platform::Access;
-        assert_eq!(folder_access("What does this project do?", Access::Write), Access::Read);
-        assert_eq!(folder_access("Look up how to deploy this", Access::Write), Access::Write, "deploying changes things");
-        assert_eq!(folder_access("Fix the failing test", Access::Write), Access::Write);
-        assert_eq!(folder_access("Fix the failing test", Access::Read), Access::Read, "never more than the person chose");
-        assert_eq!(folder_access("ok", Access::Write), Access::Write, "no task in it: what the person chose");
     }
 }

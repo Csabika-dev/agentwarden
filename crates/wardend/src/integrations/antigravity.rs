@@ -1,11 +1,12 @@
 //! Antigravity (app, `agy` in the terminal, IDE): `<home>\.gemini\config\hooks.json`.
 //!
-//! Built from docs/dev/tool-facts/gemini.md; not yet tested with the real program.
+//! Built from docs/tool-facts/gemini.md; not yet tested with the real program.
 //! What shapes this file:
 //! - The file maps names of the person's choosing to events; ours is `agentwarden`.
 //! - Field names are camelCase and time limits are in seconds (unlike Gemini CLI).
 //! - The command runs through cmd.exe: only the program's path is quoted, and a path
-//!   that holds one of cmd's own characters cannot be started at all.
+//!   that holds one of cmd's own characters cannot be started at all. Which shell runs it on
+//!   Linux and macOS is not documented; it is taken to be sh.
 //! - "Go on" is always said out loud (`{"decision":"allow"}`): older versions read `{}`
 //!   as a refusal. `auto_approve` is never sent; it would skip Antigravity's own question.
 //! - After an action there is no "add a note": a warning goes in front of the result.
@@ -17,7 +18,8 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, answer, compact, file, folder, object, reason, refused, text};
+use super::payload::{action, answer, arguments, compact, deny, file, folder, kind_of, listing, object, reason, refused, search, text};
+use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -38,7 +40,11 @@ impl Tool for Antigravity {
 
     fn installed(&self, env: &Env) -> bool {
         let gemini = env.home.join(".gemini");
-        gemini.join("config").is_dir() || gemini.join("antigravity-cli").is_dir() || env.local_appdata.join("Programs").join("Antigravity").is_dir()
+        gemini.join("config").is_dir()
+            || gemini.join("antigravity-cli").is_dir()
+            || env.local_appdata.join("Programs").join("Antigravity").is_dir()
+            || (!cfg!(windows) && env.appdata.join("Antigravity").is_dir())
+            || places::found(env, &Traces { programs: &["antigravity", "agy"], apps: &["Antigravity"], ..Traces::default() })
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -50,7 +56,7 @@ impl Tool for Antigravity {
     }
 
     fn entries(&self, _env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>> {
-        let command = |event: &str| shell::cmd(program, ID, event);
+        let command = |event: &str| if cfg!(windows) { shell::cmd(program, ID, event) } else { Ok(shell::posix(program, ID, event)) };
         Ok(vec![
             ("PreToolUse", group(Some("*"), command_entry(command("PreToolUse")?, [("timeout", ASK_TIMEOUT.into())]))),
             ("PostToolUse", group(Some("*"), command_entry(command("PostToolUse")?, [("timeout", SCAN_TIMEOUT.into())]))),
@@ -69,17 +75,21 @@ impl Tool for Antigravity {
         .collect()
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        let mut out = vec![
             "Workers started with /swarm are reported to run without checks.",
             "Calls to connected tools (MCP) are reported to skip the check in some versions.",
             "People report that checks do not run when you sign in with an API key or with Google's application default credentials.",
             "Whether the Antigravity IDE runs the checks at all is not confirmed.",
             "If the check fails, is missing or takes too long, Antigravity goes on without it. Antigravity has no setting to make it stop instead.",
+            "If AgentWarden is not running, Antigravity goes on without the check, and nothing in Antigravity tells you.",
             "After an action AgentWarden can put a warning in front of what the AI reads, or replace it, but not undo the action.",
             "Needs Antigravity app 2.41.1 or newer, or agy 1.5.30 or newer.",
-            "AgentWarden must be installed in a folder without & ( ) < > @ ^ | % ; , = in its name (so not under \"Program Files (x86)\"), because Antigravity starts the check through the Windows command prompt.",
-        ]
+        ];
+        if cfg!(windows) {
+            out.push("AgentWarden must be installed in a folder without & ( ) < > @ ^ | % ; , = in its name (so not under \"Program Files (x86)\"), because Antigravity starts the check through the Windows command prompt.");
+        }
+        out
     }
 
     fn restart_hint(&self) -> &'static str {
@@ -93,19 +103,28 @@ impl Tool for Antigravity {
 
 pub struct AntigravityDialect;
 
-fn kind(tool: &str, args: &Value) -> ActionKind {
+/// What a call does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(call: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&call["args"], |args| kind(text(call, &["name"]), args))
+}
+
+fn kind(tool: &str, args: &Value) -> Result<ActionKind, &'static str> {
     // write_to_file, replace_file_content, view_file and their argument names are not in
     // the fact sheet: earlier versions of this agent used them. If such a call arrives it
     // is checked as a file action instead of passing as "something else".
     const FILE: [&str; 3] = ["Path", "TargetFile", "AbsolutePath"];
-    match tool {
+    Ok(match tool {
         "run_command" => ActionKind::Shell { command: text(args, &["CommandLine"]).into() },
         "write_file" | "edit_file" | "write_to_file" | "replace_file_content" => file(tool, args, &FILE, |paths| ActionKind::Write { paths }),
         "read_file" | "view_file" => file(tool, args, &FILE, |paths| ActionKind::Read { paths }),
+        // Nor does the published list name a search in files or a folder's listing: earlier
+        // versions had these.
+        "grep_search" | "codebase_search" => search(args),
+        "list_dir" | "find_by_name" => listing(args),
         "search_web" => ActionKind::Web { url: text(args, &["query"]).into() },
         // Not in the published list of tools; the argument name comes from an older copy of it.
         "read_url_content" => ActionKind::Web { url: text(args, &["Url", "url"]).into() },
-        "call_mcp_tool" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: text(args, &["ToolName"]).into(), arguments: compact(&args["Arguments"]) },
+        "call_mcp_tool" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: text(args, &["ToolName"]).into(), arguments: compact(&*arguments(&args["Arguments"])?) },
         "read_resource" => ActionKind::Mcp { server: text(args, &["ServerName"]).into(), tool: "read_resource".into(), arguments: text(args, &["Uri"]).into() },
         // A connected tool under its own name, as Gemini CLI names them: "mcp_<server>_<tool>".
         // The fact sheet only documents call_mcp_tool for Antigravity.
@@ -116,7 +135,7 @@ fn kind(tool: &str, args: &Value) -> ActionKind {
             }
             None => ActionKind::Other,
         },
-    }
+    })
 }
 
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
@@ -132,7 +151,7 @@ impl Dialect for AntigravityDialect {
         // The hook itself starts in the settings folder: the project is in the message.
         let cwd = folder(&p, &["cwd"]).or_else(|| p["workspacePaths"].get(0).and_then(Value::as_str).map(PathBuf::from));
         let call = &p["toolCall"];
-        let act = || action(ID, session, cwd.clone(), text(call, &["name"]), kind(text(call, &["name"]), &call["args"]));
+        let act = || action(ID, session, cwd.clone(), text(call, &["name"]), does(call).unwrap_or(ActionKind::Other));
         match event {
             "PreToolUse" => Some(HookEvent::Before(act())),
             "PostToolUse" => {
@@ -145,13 +164,17 @@ impl Dialect for AntigravityDialect {
         }
     }
 
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if event == "PreToolUse" { does(&object(payload)["toolCall"]).err() } else { None }
+    }
+
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {
         false
     }
 
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         match event {
-            "PreToolUse" if refused(outcome) => answer(json!({ "decision": "deny", "reason": reason(outcome) })),
+            "PreToolUse" if refused(outcome) => deny(ID, event, payload, &reason(outcome), ""),
             "PreToolUse" => answer(json!({ "decision": "allow" })),
             "PostToolUse" if refused(outcome) => answer(json!({ "overwriteResult": format!("[Output withheld by AgentWarden: {}]", reason(outcome)) })),
             "PostToolUse" => match &outcome.warning {
@@ -168,7 +191,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, SPACED};
 
     const D: &AntigravityDialect = &AntigravityDialect;
 
@@ -235,8 +258,8 @@ mod tests {
     #[test]
     fn writes_the_block_of_the_fact_sheet_next_to_the_persons_hooks() {
         let s = scratch("antigravity-entries");
-        let entries = Antigravity.entries(&s.env, Path::new(r"C:\Program Files\AgentWarden\warden-guard.exe")).unwrap();
-        let command = |event: &str| format!(r#""C:\Program Files\AgentWarden\warden-guard.exe" hook antigravity {event}"#);
+        let entries = Antigravity.entries(&s.env, Path::new(SPACED)).unwrap();
+        let command = |event: &str| line(SPACED, &format!("hook antigravity {event}"), "\"{}\"");
         let ours = json!({
             "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": command("PreToolUse"), "timeout": 120 }] }],
             "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": command("PostToolUse"), "timeout": 30 }] }],
@@ -251,8 +274,8 @@ mod tests {
         assert_eq!(Antigravity.layout().remove(&added, &Antigravity.layout().absent(Some(original), &entries)).unwrap().text, original);
 
         // cmd.exe cannot start a program from such a folder: say so instead of writing a dead entry.
-        let err = Antigravity.entries(&s.env, Path::new(r"C:\Tools & More\warden-guard.exe")).unwrap_err().to_string();
-        assert!(err.contains("Move AgentWarden"), "{err}");
+        let odd = Antigravity.entries(&s.env, Path::new(r"C:\Tools & More\warden-guard.exe"));
+        assert_eq!(odd.is_err_and(|e| e.to_string().contains("Move AgentWarden")), cfg!(windows));
     }
 
     #[test]

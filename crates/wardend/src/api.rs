@@ -1,5 +1,7 @@
 //! HTTP API + dashboard (loopback only). See docs/API.md.
 use std::convert::Infallible;
+use std::future::Future;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -160,6 +162,10 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
                 return ApiErr(StatusCode::FORBIDDEN, "cross-site request refused".into()).into_response();
             }
         }
+        // The hook program asks here who is listening, before it shows its token to anybody.
+        if req.uri().path() == crate::guard::HELLO {
+            return next.run(req).await;
+        }
         let Some(cred) = credential(h, &app.tokens.user, &app.tokens.analyzer, &app.tokens.guard) else {
             return ApiErr(StatusCode::UNAUTHORIZED, "missing or invalid AgentWarden API token: open the dashboard from the link wardend prints at startup".into()).into_response();
         };
@@ -169,7 +175,7 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
             return ApiErr(StatusCode::FORBIDDEN, "this token cannot be used here".into()).into_response();
         }
         if cred == Cred::Analyzer && !analyzer_may(req.method(), req.uri().path()) {
-            return ApiErr(StatusCode::FORBIDDEN, "the security analyst cannot change this".into()).into_response();
+            return ApiErr(StatusCode::FORBIDDEN, "the alert watcher cannot change this".into()).into_response();
         }
         // [lockdown] While the emergency stop is on, the person can look at everything but
         // change only what makes things safer. The hook program and the analyst keep working.
@@ -182,7 +188,7 @@ async fn guard(State(app): State<AppRef>, mut req: Request, next: Next) -> Respo
     next.run(req).await
 }
 
-/// What the security analyst's token may do. The analyst reads hostile event text and can
+/// What the alert watcher's token may do. The analyst reads hostile event text and can
 /// pass it to a model, so it gets exactly what its job needs: read everything, raise alerts,
 /// report its health, and pause or stop one sandbox. No settings, no approvals, nothing else.
 fn analyzer_may(method: &Method, path: &str) -> bool {
@@ -207,6 +213,21 @@ pub fn test_app_for(tag: &str) -> AppRef {
     let audit = warden_core::audit::AuditLog::open(&dir.join("audit").join("audit.jsonl"), "test").unwrap();
     let tokens = crate::state::ApiTokens { user: "1".repeat(64), analyzer: "2".repeat(64), guard: "9".repeat(64) };
     Arc::new(crate::state::App::new(dir.clone(), tokens, audit, iso, dir.clone(), None).unwrap())
+}
+
+/// Answers on this port until `end` is over. Then the port is free, while a connection that is
+/// still open may stay so for a while.
+pub async fn serve(listener: tokio::net::TcpListener, app: AppRef, end: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+    let daemon = app.clone();
+    axum::serve(listener, router(app))
+        .with_graceful_shutdown(async move {
+            end.await;
+            // Whoever listens there next must not get this daemon's proof through such a
+            // connection (`guard::HELLO`), so this comes last.
+            daemon.port_let_go.store(true, Ordering::SeqCst);
+            crate::guard::answers_no_more(&daemon.data);
+        })
+        .await
 }
 
 pub fn router(app: AppRef) -> Router {
@@ -263,18 +284,33 @@ pub fn router(app: AppRef) -> Router {
         .merge(crate::publish::routes())
         .merge(crate::auditcheck::routes())
         .merge(crate::signin::routes())
+        .merge(crate::notify::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
 
-const NO_SESSION_PAGE: &str = "<!doctype html><meta charset=utf-8><title>AgentWarden</title>\
-<body style=\"font-family:system-ui,sans-serif;max-width:40em;margin:4em auto;line-height:1.5\">\
-<h1>AgentWarden</h1><p>This browser is not signed in to the AgentWarden dashboard.</p>\
-<p>Open AgentWarden from the <b>Dashboard</b> link that the launcher (AgentWarden.ps1) or the wardend console printed when it started. \
-That link is new every time the service starts.</p></body>";
+/// What a browser without a session gets, in the dashboard's colours: what happened, and the way
+/// back in the words of the dashboard's own banner. {open} is that way on this system, {how} is how a
+/// person starts AgentWarden by hand there.
+const NO_SESSION_PAGE: &str = r##"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>AgentWarden</title>
+<style>
+body { margin: 0; padding: 64px 16px; background: #f5f6f8; color: #1b1f24; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 520px; margin: 0 auto; padding: 24px; background: #fff; border: 1px solid #dde1e7; border-radius: 8px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+svg { width: 24px; height: 24px; color: #0d7f72; }
+h1 { margin: 16px 0 8px; font-size: 20px; } p { margin: 0 0 12px; }
+details { color: #57606a; font-size: 13px; } summary { cursor: pointer; } details p { margin: 8px 0 0; }
+@media (prefers-color-scheme: dark) { body { background: #0e1014; color: #e7e9ed; } main { background: #171a20; border-color: #2a2f38; } svg { color: #3fb6a8; } details { color: #a3aab5; } }
+</style>
+<main><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>AgentWarden</div>
+<h1>This page is not signed in</h1>
+<p>AgentWarden was restarted, or it was never opened in this browser. Open it again: {open}. You can close this tab.</p>
+<details><summary>Details</summary><p>If you started AgentWarden yourself{how}, open the Dashboard link it printed there. That link is new every time AgentWarden starts.</p></details></main></html>"##;
 
 fn no_session_page() -> Response {
-    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE)).into_response()
+    let open = if cfg!(windows) { "click the AgentWarden icon next to the clock (maybe behind the small arrow ^), or Start menu &gt; AgentWarden" } else { "run setup.sh --open in AgentWarden's bin folder" };
+    let how = if cfg!(windows) { ", with AgentWarden.ps1 or in a console window" } else { " in a terminal" };
+    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(NO_SESSION_PAGE.replace("{open}", open).replace("{how}", how))).into_response()
 }
 
 async fn index(State(app): State<AppRef>, h: HeaderMap) -> Response {
@@ -325,14 +361,20 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 }
 
 async fn status(State(app): State<AppRef>) -> Json<Value> {
-    let (seq, head) = app.audit.head();
+    let audit = crate::auditcheck::standing(&app);
+    // Whoever keeps looking is not shown a state that is much older than a minute.
+    if app.audit.check_due() {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || crate::auditcheck::quick(&app));
+    }
+    let damaged = app.damaged();
     let a = app.analyzer.lock().unwrap();
     let online = a.last_seen.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false);
-    Json(json!({
+    let mut st = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": app.iso.os(),
         "capabilities": app.iso.capabilities(),
-        "api_key_configured": warden_secrets::load_api_key(&app.data).is_some(),
+        "api_key_configured": warden_secrets::has_api_key(&app.data),
         "analyzer": {
             "online": online, "last_seen": a.last_seen_ts,
             "ai_available": a.report.get("ai_available").cloned().unwrap_or(json!(false)),
@@ -340,9 +382,17 @@ async fn status(State(app): State<AppRef>) -> Json<Value> {
             "last_error": a.report.get("last_error").cloned().unwrap_or(Value::Null),
             "config": *app.analyzer_cfg.read().unwrap(),
         },
-        "audit": { "seq": seq, "head_hash": head },
+        "audit": audit,
+        "damaged_sandboxes": damaged,
         "data_dir": app.data,
-    }))
+    });
+    if let Some(problem) = warden_secrets::key_problem(&app.data) {
+        st["api_key_problem"] = json!(problem);
+    }
+    if crate::state::is_demo(&app.data) {
+        st["demo"] = json!(true);
+    }
+    Json(st)
 }
 
 async fn list(State(app): State<AppRef>) -> Json<Vec<Value>> {
@@ -423,7 +473,7 @@ async fn loopback(State(app): State<AppRef>, Extension(c): Extension<Caller>, Pa
     let ident = sb.meta.read().unwrap().identity.clone();
     let iso = app.iso.clone();
     blocking(move || iso.request_loopback(&ident)).await?;
-    app.record(Draft::new("policy", "policy.update", c.actor).sandbox(&id).details(json!({ "loopback_exemption": "requested (Windows administrator prompt shown)" })));
+    app.record(Draft::new("policy", "policy.update", c.actor).sandbox(&id).details(json!({ "loopback_exemption": if cfg!(windows) { "requested (Windows administrator prompt shown)" } else { "allowed from the next start on" } })));
     // The elevated CheckNetIsolation runs only once the UAC prompt is answered,
     // so re-check a few times; "loopback_enabled" follows from the cache.
     app.refresh_loopback_after(&[3, 10, 25, 60]);
@@ -489,7 +539,8 @@ fn explained(ev: &warden_core::event::Event) -> Value {
 }
 
 async fn events(State(app): State<AppRef>, Query(f): Query<Filter>) -> Json<Value> {
-    Json(Value::Array(app.audit.query(&f).iter().map(explained).collect()))
+    // On a thread that may wait: older records are read from the file.
+    Json(Value::Array(tokio::task::spawn_blocking(move || app.audit.query(&f).iter().map(explained).collect()).await.unwrap()))
 }
 
 async fn stream(State(app): State<AppRef>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -506,10 +557,20 @@ async fn stream(State(app): State<AppRef>) -> Sse<impl Stream<Item = Result<SseE
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
-async fn verify(State(app): State<AppRef>) -> Json<Value> {
-    let a2 = app.clone();
-    let r = tokio::task::spawn_blocking(move || a2.audit.verify()).await.unwrap();
-    Json(json!(r))
+#[derive(Deserialize)]
+struct VerifyQ {
+    quick: Option<String>,
+}
+
+/// Reads and checks the whole record, as a person expects who asks for it. `quick=1`, for a page
+/// that asks again and again, reads what was added since the last check, and the whole record
+/// only when it is time for that or when something does not fit. `full` says which it was.
+async fn verify(State(app): State<AppRef>, Query(q): Query<VerifyQ>) -> Json<Value> {
+    let quick = q.quick.is_some_and(|q| !matches!(q.as_str(), "0" | "false"));
+    let (told, c) = tokio::task::spawn_blocking(move || if quick { crate::auditcheck::quick(&app) } else { crate::auditcheck::full(&app) }).await.unwrap();
+    let mut v = json!(told);
+    (v["full"], v["checked"], v["bytes"]) = (json!(c.full), json!(c.checked), json!(c.bytes));
+    Json(v)
 }
 
 #[derive(Deserialize)]
@@ -535,11 +596,12 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
     }
     let path = app.audit.path().to_path_buf();
     let a2 = app.clone();
-    // Both at one moment: `warden-verify` compares the exported records with the count and
-    // the last hash in the first line.
-    let (verify, len) = tokio::task::spawn_blocking(move || a2.audit.verify_with_len())
+    // Count, last hash and length are of one moment: `warden-verify` compares the exported
+    // records with what the first line says.
+    let (verify, check) = tokio::task::spawn_blocking(move || crate::auditcheck::full(&a2))
         .await
         .map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let len = check.bytes;
     let report = q.format.as_deref() == Some("report");
     let mut head = json!({ "export": "agentwarden-forensic-log", "generated": warden_core::now_rfc3339(), "sandbox": sb, "chain_verification": verify,
         "note": "Lines are original audit records. Each carries prev_hash/hash; a filtered export keeps each record's original hashes, so verify against the full log." }).to_string();
@@ -550,9 +612,8 @@ async fn export(State(app): State<AppRef>, Extension(c): Extension<Caller>, Quer
             None => "all sandboxes".to_string(),
         };
         head = format!(
-            "AgentWarden activity report: {title}\nGenerated: {}\nLog integrity: {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the forensic export.\n\n",
-            warden_core::now_rfc3339(),
-            if verify.ok { format!("intact, {} records checked (hash chain verified)", verify.records) } else { format!("PROBLEM: {}", verify.reason.clone().unwrap_or_else(|| "the hash chain does not verify".into())) }
+            "AgentWarden activity report: {title}\nGenerated: {}\nActivity record: {}. {}\n\nEach line: time (UTC), importance, what happened. The exact records are in the exported record.\n\n",
+            warden_core::now_rfc3339(), verify.state.words(), verify.says
         );
     }
     app.record(Draft::new("control", "audit.export", c.actor).details(json!({ "sandbox": sb, "format": if report { "report" } else { "records" } })));
@@ -636,6 +697,7 @@ async fn ui_file(State(app): State<AppRef>, h: HeaderMap, Path(file): Path<Strin
         "decoy.js" => include_str!("../static/ui-decoy.js"),
         "runlater.js" => include_str!("../static/ui-runlater.js"),
         "publish.js" => include_str!("../static/ui-publish.js"),
+        "notify.js" => include_str!("../static/ui-notify.js"),
         "auditcheck.js" => include_str!("../static/ui-auditcheck.js"),
         "plan.js" => include_str!("../static/ui-plan.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -663,9 +725,10 @@ struct LimitQ {
 }
 
 async fn alerts(State(app): State<AppRef>, Query(q): Query<LimitQ>) -> Json<Value> {
+    let f = Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() };
     // [feature D] Alerts about security test-lab sandboxes belong to the test report, not to the alert list.
-    Json(Value::Array(app.audit.query(&Filter { category: Some("alert".into()), limit: Some(q.limit.unwrap_or(200)), ..Default::default() }).iter()
-        .filter(|e| !e.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab)).map(explained).collect()))
+    Json(Value::Array(tokio::task::spawn_blocking(move || app.audit.query(&f).iter()
+        .filter(|e| !e.sandbox_id.as_deref().is_some_and(crate::testlab::is_lab)).map(explained).collect()).await.unwrap()))
 }
 
 #[derive(Deserialize)]
@@ -684,6 +747,15 @@ struct AlertReq {
     ai: bool,
     #[serde(default)]
     action_taken: String,
+    // The same in parts, for the page. An alert without them is shown from its explanation.
+    #[serde(default)]
+    happened: String,
+    #[serde(default)]
+    why: String,
+    #[serde(default)]
+    todo: String,
+    #[serde(default)]
+    technical: String,
 }
 
 fn analyzer_only(c: &Caller) -> R<()> {
@@ -695,11 +767,14 @@ fn analyzer_only(c: &Caller) -> R<()> {
 
 async fn raise_alert(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(a): Json<AlertReq>) -> R<Json<Value>> {
     analyzer_only(&c)?;
-    let mut d = Draft::new("alert", "alert.raised", "analyzer")
-        .severity(Severity::parse(&a.severity).unwrap_or(Severity::Medium))
-        .resource(a.title.clone())
-        .details(json!({ "title": a.title, "explanation": a.explanation, "rule": a.rule, "evidence_seq": a.evidence_seq,
-            "recommended_action": a.recommended_action, "ai": a.ai, "action_taken": a.action_taken }));
+    let mut details = json!({ "title": a.title, "explanation": a.explanation, "rule": a.rule, "evidence_seq": a.evidence_seq,
+        "recommended_action": a.recommended_action, "ai": a.ai, "action_taken": a.action_taken });
+    for (k, v) in [("happened", a.happened), ("why", a.why), ("todo", a.todo), ("technical", a.technical)] {
+        if !v.trim().is_empty() {
+            details[k] = json!(v);
+        }
+    }
+    let mut d = Draft::new("alert", "alert.raised", "analyzer").severity(Severity::parse(&a.severity).unwrap_or(Severity::Medium)).resource(a.title.clone()).details(details);
     if let Some(s) = &a.sandbox_id {
         d = d.sandbox(s);
     }
@@ -716,13 +791,17 @@ async fn set_key(State(app): State<AppRef>, Json(k): Json<KeyReq>) -> R<Json<Val
     if k.len() < 20 || k.contains(char::is_whitespace) {
         return Err(ApiErr(StatusCode::BAD_REQUEST, "that doesn't look like an API key; paste the full key starting with sk-ant-".into()));
     }
-    warden_secrets::store_api_key(&app.data, &k)?;
+    let data = app.data.clone();
+    blocking(move || warden_secrets::store_api_key(&data, &k)).await?;
+    crate::apikey::changed();
     app.record(Draft::new("control", "settings.api_key", "user").details(json!({ "stored": true, "protection": warden_secrets::protection() })));
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn del_key(State(app): State<AppRef>) -> R<Json<Value>> {
-    warden_secrets::delete_api_key(&app.data)?;
+    let data = app.data.clone();
+    blocking(move || warden_secrets::delete_api_key(&data)).await?;
+    crate::apikey::changed();
     app.record(Draft::new("control", "settings.api_key", "user").details(json!({ "stored": false })));
     Ok(Json(json!({ "ok": true })))
 }
@@ -735,8 +814,7 @@ async fn put_cfg(State(app): State<AppRef>, Json(c): Json<AnalyzerConfig>) -> R<
     if !["alert_only", "suspend_on_high", "terminate_on_critical"].contains(&c.mode.as_str()) {
         return Err(ApiErr(StatusCode::BAD_REQUEST, "mode must be alert_only, suspend_on_high or terminate_on_critical".into()));
     }
-    *app.analyzer_cfg.write().unwrap() = c.clone();
-    app.save_analyzer_cfg();
+    app.set_analyzer_cfg(c.clone()).map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, format!("the settings could not be saved: {e:#}")))?;
     app.record(Draft::new("policy", "analyzer.config", "user").details(json!(c)));
     Ok(Json(c))
 }
@@ -900,6 +978,19 @@ mod tests {
         assert_eq!(send(&r, "POST", "/api/alerts", &[("cookie", &cookie), ("x-warden", "1")], alert).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &user), ("x-warden", "1"), ("x-warden-actor", "analyzer")], alert).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &analyzer), ("x-warden", "1")], alert).await.0, StatusCode::OK);
+        // An alert in parts: kept as sent, with keys taken out as in the explanation; one without them stays as it was.
+        let text = "It read ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8 from a file.";
+        let parts = json!({ "severity": "high", "title": "t2", "explanation": text, "happened": text, "why": text, "todo": text, "technical": text }).to_string();
+        assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &user), ("x-warden", "1")], &parts).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&r, "POST", "/api/alerts", &[("authorization", &analyzer), ("x-warden", "1")], &parts).await.0, StatusCode::OK);
+        let log = std::fs::read_to_string(app.audit.path()).unwrap();
+        let alerts: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["action"] == "alert.raised").collect();
+        assert_eq!(alerts.len(), 2, "only the alert watcher's own");
+        for k in ["happened", "why", "todo", "technical"] {
+            assert!(alerts[0]["details"].get(k).is_none(), "{:?}", alerts[0]);
+            assert_eq!(alerts[1]["details"][k], alerts[1]["details"]["explanation"]);
+        }
+        assert!(!log.contains("ghp_a1B2c3"), "{:?}", alerts[1]);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("cookie", &cookie), ("x-warden", "1")], "{}").await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&r, "POST", "/api/analyzer/heartbeat", &[("authorization", &analyzer), ("x-warden", "1")], "{}").await.0, StatusCode::OK);
 

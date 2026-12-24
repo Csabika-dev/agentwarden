@@ -1,7 +1,7 @@
 //! Cursor, renamed Grok Build (the desktop app and the older `cursor-agent`):
 //! `<home>\.cursor\hooks.json`. The new terminal program `grok` has its own file (grok.rs).
 //!
-//! Built from docs/dev/tool-facts/cursor.md; not yet tested with the real program.
+//! Built from docs/tool-facts/cursor.md; not yet tested with the real program.
 //! What shapes this file:
 //! - On a hook that decides, an empty or unreadable answer BLOCKS the action. So every
 //!   event registered here always gets one valid JSON object, and nothing else is registered.
@@ -10,6 +10,9 @@
 //! - Cursor hands the message over through a PowerShell wrapper that puts a byte order mark
 //!   in front, and the folder it works in can be empty (it is then under `workspace_roots`,
 //!   written like "/c:/Users/…").
+//! - Linux and macOS: which shell runs the command is not documented; it is taken to be sh. The
+//!   app can append the message to the command's text, so it must stay one simple command: no
+//!   second command after it, or that one would get the message.
 //! - Three hooks, not the five of the fact sheet's example: `preToolUse` already sees shell
 //!   commands and file reads, so `beforeShellExecution` and `beforeReadFile` would check
 //!   (and ask about) the same action a second time. Calls to connected tools are checked in
@@ -22,7 +25,8 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::Layout;
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, compact, file, object, paths, reason, refused, search, text};
+use super::payload::{action, all_text, answer, arguments, compact, decides_in_cursor as decides, deny, file, folder, go_on, kind_of, listing, object, paths, reason, refused, search, stdin_to_payload, text};
+use super::places::{self, this_pc, Traces};
 use super::{shell, Env, Tool, ASK_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
@@ -30,10 +34,11 @@ pub struct Cursor;
 
 const ID: &str = "cursor";
 
-/// The command is PowerShell code inside Cursor's wrapper. A path that needs no quotes is
-/// written bare, with forward slashes; any other needs the call operator.
+/// On Windows the command is PowerShell code inside Cursor's wrapper. A path that needs no
+/// quotes is written bare, with forward slashes; any other needs the call operator.
 fn command(program: &Path, event: &str) -> String {
-    if shell::plain(program) { format!("{} hook {ID} {event}", program.to_string_lossy().replace('\\', "/")) } else { shell::powershell(program, ID, event) }
+    let windows = |program: &Path, id: &str, event: &str| if shell::plain(program) { format!("{} hook {id} {event}", program.to_string_lossy().replace('\\', "/")) } else { shell::powershell(program, id, event) };
+    shell::here(program, ID, event, windows)
 }
 
 impl Tool for Cursor {
@@ -46,7 +51,10 @@ impl Tool for Cursor {
     }
 
     fn installed(&self, env: &Env) -> bool {
-        env.home.join(".cursor").is_dir() || env.appdata.join("Cursor").is_dir() || env.local_appdata.join("Programs").join("cursor").is_dir()
+        env.home.join(".cursor").is_dir()
+            || env.appdata.join("Cursor").is_dir()
+            || env.local_appdata.join("Programs").join("cursor").is_dir()
+            || places::found(env, &Traces { homebrew: &["Caskroom/cursor-cli"], programs: &["cursor", "cursor-agent"], apps: &["Cursor", "Grok Build"], ..Traces::default() })
     }
 
     fn hook_file(&self, env: &Env) -> PathBuf {
@@ -68,18 +76,31 @@ impl Tool for Cursor {
         Ok(vec![entry("preToolUse", ASK_TIMEOUT, true), entry("beforeMCPExecution", ASK_TIMEOUT, true), entry("postToolUse", 60, false)])
     }
 
-    fn limits(&self) -> &'static [&'static str] {
-        &[
+    fn limits(&self) -> Vec<&'static str> {
+        let mut out = vec![
             "After an action AgentWarden can warn the AI about what it just read, but Cursor does not let it take the text back (only results of connected tools can be replaced).",
-            "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",
-            "If the check program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
-            "Cursor on Windows hands AgentWarden the action with letters outside plain English garbled (ü, é, 日本). A file or folder with such a name is checked under the garbled name, so a rule for it may not match.",
-            "cursor-agent started from Git Bash blocks every checked action or skips the checks; start it from PowerShell or the command prompt.",
-            "cursor-agent on Windows can take many seconds for each check, and has been seen to drop a refusal that arrived late.",
-            "A current Cursor version on Windows is reported to run a shell command although a check refused it.",
+            "If AgentWarden is not running, Cursor goes on without the check, and nothing in Cursor tells you.",
+        ];
+        if cfg!(windows) {
+            out.extend([
+                "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",
+                "If AgentWarden's helper program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
+                "Cursor on Windows hands AgentWarden the action with letters outside plain English garbled (ü, é, 日本). A file or folder with such a name is checked under the garbled name, so a rule for it may not match.",
+                "cursor-agent started from Git Bash blocks every checked action or skips the checks; start it from PowerShell or the command prompt.",
+                "cursor-agent on Windows can take many seconds for each check, and has been seen to drop a refusal that arrived late.",
+                "A current Cursor version on Windows is reported to run a shell command although a check refused it.",
+            ]);
+        } else {
+            out.push("If the check fails, is missing or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).");
+        }
+        if cfg!(target_os = "macos") {
+            out.push("cursor-agent (version 2026.11.05) is reported to run no checks from the settings in your home folder on a Mac.");
+        }
+        out.extend([
             "If Claude Code is protected as well, Cursor also runs Claude Code's check, so one action can be checked twice.",
-            "Grok Bot running on this PC is not covered.",
-        ]
+            concat!("Grok Bot running on ", this_pc!(), " is not covered."),
+        ]);
+        out
     }
 
     fn restart_hint(&self) -> &'static str {
@@ -105,8 +126,24 @@ fn workspace(root: &str) -> PathBuf {
 }
 
 fn cwd(p: &Value) -> Option<PathBuf> {
-    let given = [text(p, &["cwd"]), text(&p["tool_input"], &["cwd"])].into_iter().find(|s| !s.is_empty());
-    given.map(PathBuf::from).or_else(|| p["workspace_roots"].get(0).and_then(Value::as_str).filter(|s| !s.is_empty()).map(workspace))
+    let of_call = || folder(&*arguments(&p["tool_input"]).ok()?, &["cwd"]);
+    folder(p, &["cwd"]).or_else(of_call).or_else(|| p["workspace_roots"].get(0).and_then(Value::as_str).filter(|s| !s.is_empty()).map(workspace))
+}
+
+/// What a step does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(event: &str, p: &Value) -> Result<ActionKind, &'static str> {
+    let (tool, input) = (text(p, &["tool_name"]), &p["tool_input"]);
+    match event {
+        // Here the arguments are documented to be JSON text.
+        "beforeMCPExecution" => Ok(ActionKind::Mcp { server: text(p, &["mcp_server_name"]).into(), tool: tool.into(), arguments: compact(&*arguments(input)?) }),
+        "postToolUse" => kind_of(input, |input| Ok(mcp(tool, input).unwrap_or_else(|| kind(tool, input)))),
+        // Not registered by AgentWarden, but answered properly if the person adds them.
+        "beforeShellExecution" => Ok(ActionKind::Shell { command: text(p, &["command"]).into() }),
+        "beforeReadFile" => Ok(ActionKind::Read { paths: paths(p, &["file_path"]) }),
+        // preToolUse. A call to a connected tool also passes here, as "MCP:<tool>". It is checked
+        // in beforeMCPExecution, so it counts as nothing to check here: once is enough.
+        _ => kind_of(input, |input| Ok(kind(tool, input))),
+    }
 }
 
 fn kind(tool: &str, input: &Value) -> ActionKind {
@@ -118,7 +155,8 @@ fn kind(tool: &str, input: &Value) -> ActionKind {
         "Read" => file(tool, input, &FILE, |paths| ActionKind::Read { paths }),
         "Delete" => file(tool, input, &FILE, |paths| ActionKind::Delete { paths }),
         // The fact sheet names the search tools but not their arguments.
-        "Grep" | "Glob" => search(input, &["path", "target_directory"]),
+        "Grep" => search(input),
+        "Glob" => listing(input),
         "WebFetch" => ActionKind::Web { url: text(input, &["url"]).into() },
         "WebSearch" => ActionKind::Web { url: text(input, &["query", "search_term"]).into() },
         _ => ActionKind::Other,
@@ -130,17 +168,14 @@ fn mcp(tool: &str, input: &Value) -> Option<ActionKind> {
     Some(ActionKind::Mcp { server: String::new(), tool: tool.strip_prefix("MCP:")?.into(), arguments: compact(input) })
 }
 
-/// Cursor sends a tool's output as JSON text inside a text field.
+/// Cursor sends a tool's output as JSON text inside a text field. (What is no JSON comes back
+/// from `stdin_to_payload` as the text it is.)
 fn output(raw: &Value) -> String {
-    match raw.as_str().map(serde_json::from_str::<Value>) {
-        Some(Ok(Value::String(s))) => s,
-        Some(Ok(v)) => all_text(&v),
-        _ => compact(raw),
+    match raw.as_str().map(|s| stdin_to_payload(s.as_bytes())) {
+        Some(Value::String(s)) => s,
+        Some(v) => all_text(&v),
+        None => compact(raw),
     }
-}
-
-fn decides(event: &str) -> bool {
-    matches!(event, "preToolUse" | "beforeShellExecution" | "beforeMCPExecution" | "beforeReadFile")
 }
 
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
@@ -152,22 +187,18 @@ impl Dialect for CursorDialect {
     fn parse(&self, event: &str, payload: &Value) -> Option<HookEvent> {
         let p = object(payload);
         let session = text(&p, &["conversation_id", "session_id"]);
-        let tool = text(&p, &["tool_name"]);
-        let act = |tool: &str, kind: ActionKind| action(ID, session, cwd(&p), tool, kind);
+        let act = |tool: &str| action(ID, session, cwd(&p), tool, does(event, &p).unwrap_or(ActionKind::Other));
         match event {
-            // A call to a connected tool also passes here, as "MCP:<tool>". It is checked in
-            // beforeMCPExecution, so it counts as nothing to check here: once is enough.
-            "preToolUse" => Some(HookEvent::Before(act(tool, kind(tool, &p["tool_input"])))),
-            "beforeMCPExecution" => Some(HookEvent::Before(act(tool, ActionKind::Mcp { server: text(&p, &["mcp_server_name"]).into(), tool: tool.into(), arguments: compact(&p["tool_input"]) }))),
-            "postToolUse" => {
-                let input = &p["tool_input"];
-                Some(HookEvent::After { action: act(tool, mcp(tool, input).unwrap_or_else(|| kind(tool, input))), output: output(&p["tool_output"]), failed: false })
-            }
-            // Not registered by AgentWarden, but answered properly if the person adds them.
-            "beforeShellExecution" => Some(HookEvent::Before(act("Shell", ActionKind::Shell { command: text(&p, &["command"]).into() }))),
-            "beforeReadFile" => Some(HookEvent::Before(act("Read", ActionKind::Read { paths: paths(&p, &["file_path"]) }))),
+            "preToolUse" | "beforeMCPExecution" => Some(HookEvent::Before(act(text(&p, &["tool_name"])))),
+            "beforeShellExecution" => Some(HookEvent::Before(act("Shell"))),
+            "beforeReadFile" => Some(HookEvent::Before(act("Read"))),
+            "postToolUse" => Some(HookEvent::After { action: act(text(&p, &["tool_name"])), output: output(&p["tool_output"]), failed: false }),
             _ => None,
         }
+    }
+
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if decides(event) { does(event, &object(payload)).err() } else { None }
     }
 
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {
@@ -177,10 +208,7 @@ impl Dialect for CursorDialect {
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         let why = reason(outcome);
         match event {
-            // Only the keys each event documents: Cursor blocks on an answer it does not expect.
-            "beforeReadFile" if refused(outcome) => answer(json!({ "permission": "deny", "user_message": why })),
-            _ if decides(event) && refused(outcome) => answer(json!({ "permission": "deny", "user_message": why, "agent_message": why })),
-            _ if decides(event) => answer(json!({ "permission": "allow" })),
+            _ if decides(event) && refused(outcome) => deny(ID, event, payload, &why, ""),
             "postToolUse" if refused(outcome) => {
                 let is_mcp = text(&object(payload), &["tool_name"]).starts_with("MCP:");
                 if is_mcp {
@@ -189,11 +217,8 @@ impl Dialect for CursorDialect {
                     answer(json!({ "additional_context": why }))
                 }
             }
-            "postToolUse" => match &outcome.warning {
-                Some(warning) => answer(json!({ "additional_context": warning })),
-                None => answer(json!({})),
-            },
-            _ => answer(json!({})),
+            "postToolUse" if outcome.warning.is_some() => answer(json!({ "additional_context": outcome.warning })),
+            _ => go_on(ID, event),
         }
     }
 }
@@ -204,7 +229,7 @@ mod tests {
     use crate::integrations::jsonedit;
     use crate::integrations::payload::stdin_to_payload;
     use crate::integrations::payload::testing::*;
-    use crate::integrations::tests::scratch;
+    use crate::integrations::tests::{line, scratch, PLAIN, SPACED};
 
     const D: &CursorDialect = &CursorDialect;
 
@@ -237,6 +262,8 @@ mod tests {
         // A search reads what it finds; a file under a name nobody knows is looked at as text.
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": ".", "path": "C:\\Users\\u\\.ssh" }))).kind, ActionKind::Read { paths: vec!["C:\\Users\\u\\.ssh".into()] });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": "TODO" }))).kind, ActionKind::Read { paths: vec![".".into()] });
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "Grep", json!({ "pattern": ".", "path": "deploy", "glob": ".env" }))).kind, ActionKind::Read { paths: vec!["deploy/**/.env".into()] });
+        assert_eq!(before(D, "preToolUse", &call("preToolUse", "Glob", json!({ "glob_pattern": "**/.env", "target_directory": "deploy" }))).kind, ActionKind::Read { paths: vec!["deploy".into()] });
         assert_eq!(before(D, "preToolUse", &call("preToolUse", "Read", json!({ "uri": "C:\\p\\.env" }))).kind, ActionKind::Shell { command: r#"Read {"uri":"C:\\p\\.env"}"#.into() });
 
         // A connected tool: nothing to check in preToolUse, checked once in beforeMCPExecution,
@@ -314,23 +341,25 @@ mod tests {
     fn writes_the_entries_into_the_persons_file() {
         let mut s = scratch("cursor-entries");
         let doc = |env: &Env, program: &str, existing: Option<&str>| jsonedit::value(&Cursor.layout().add(existing, &Cursor.entries(env, Path::new(program)).unwrap(), &[]).unwrap()).unwrap();
+        // (On Windows with forward slashes, which need no doubling.)
+        let run = |event: &str| if cfg!(windows) { format!("C:/AgentWarden/warden-guard.exe hook cursor {event}") } else { line(PLAIN, &format!("hook cursor {event}"), "") };
         assert_eq!(
-            doc(&s.env, r"C:\AgentWarden\warden-guard.exe", None),
+            doc(&s.env, PLAIN, None),
             json!({ "version": 1, "hooks": {
-                "preToolUse": [{ "command": "C:/AgentWarden/warden-guard.exe hook cursor preToolUse", "timeout": 120 }],
-                "beforeMCPExecution": [{ "command": "C:/AgentWarden/warden-guard.exe hook cursor beforeMCPExecution", "timeout": 120 }],
-                "postToolUse": [{ "command": "C:/AgentWarden/warden-guard.exe hook cursor postToolUse", "timeout": 60 }],
+                "preToolUse": [{ "command": run("preToolUse"), "timeout": 120 }],
+                "beforeMCPExecution": [{ "command": run("beforeMCPExecution"), "timeout": 120 }],
+                "postToolUse": [{ "command": run("postToolUse"), "timeout": 60 }],
             } })
         );
         // A folder with a space: the call operator. One command only, no && and no comment.
-        let spaced = doc(&s.env, r"C:\Users\Jo Smith\AgentWarden\warden-guard.exe", None);
+        let spaced = doc(&s.env, SPACED, None);
         let command = spaced["hooks"]["preToolUse"][0]["command"].as_str().unwrap();
-        assert_eq!(command, r"& 'C:\Users\Jo Smith\AgentWarden\warden-guard.exe' hook cursor preToolUse");
+        assert_eq!(command, line(SPACED, "hook cursor preToolUse", "& '{}'"));
         assert!(!command.contains("&&") && !command.contains("||") && !command.contains('#'));
 
         s.env.strict = true;
-        let strict = doc(&s.env, r"C:\AgentWarden\warden-guard.exe", Some("{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [ { \"command\": \"./hooks/audit.ps1\" } ]\n  }\n}\n"));
-        assert_eq!(strict["hooks"]["preToolUse"], json!([{ "command": "./hooks/audit.ps1" }, { "command": "C:/AgentWarden/warden-guard.exe hook cursor preToolUse", "timeout": 120, "failClosed": true }]));
+        let strict = doc(&s.env, PLAIN, Some("{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [ { \"command\": \"./hooks/audit.ps1\" } ]\n  }\n}\n"));
+        assert_eq!(strict["hooks"]["preToolUse"], json!([{ "command": "./hooks/audit.ps1" }, { "command": run("preToolUse"), "timeout": 120, "failClosed": true }]));
         assert_eq!(strict["hooks"]["beforeMCPExecution"][0]["failClosed"], true);
         assert!(strict["hooks"]["postToolUse"][0].get("failClosed").is_none());
         assert_eq!(Cursor.hold_seconds(), 60);

@@ -45,6 +45,9 @@ Open **AI add-ons** in the dashboard.
   "the quick look". Once you have checked a project yourself, later looks at
   session start use the dashboard's limits, so they never put less in the
   place of your fuller result.
+- A project that switches off the hooks of Claude Code cannot be noticed that way:
+  the quick look begins with a hook. The Protection page looks for that setting by
+  itself ([integrations.md](integrations.md#claude-code-without-agentwarden)).
 - When a check is already running, a second one is not started, and the page
   says so.
 
@@ -77,8 +80,8 @@ for example one you just downloaded. When an AI tool works in that folder,
 AgentWarden asks you before it uploads something, reads passwords or keys, runs
 something it downloaded, changes Windows settings, contacts a site it does not
 know or deletes files, even where your settings would allow it. Ordinary work
-(reading files, running the tests) is not interrupted. **Trust again** takes
-the mark away, always, also when the folder no longer exists.
+(reading files, running the tests) is not interrupted. **Trust this project
+again** takes the mark away, always, also when the folder no longer exists.
 
 The mark, and a check, are refused for folders that are more than one project:
 your home folder and anything above it, a whole drive, Documents, Desktop,
@@ -97,9 +100,14 @@ characters that cannot be seen is refused too.
   shown, but ignores, "not trusted" marks and what the check remembers are gone
   after a restart. Free disk space or repair the folder's permissions; the
   message goes away with the next successful write.
-- **"… was damaged and has been started again".** One of the files below was
-  not readable at start. It was renamed to `<name>.bad-<time>`, nothing was
-  deleted. Marks and ignores have to be made again.
+- **"… could not be read and has been started again".** One of the files below
+  was damaged at the start. It was renamed to `<name>.bad-<time>`, nothing was
+  deleted. Marks and ignores have to be made again. For the marks, the light is
+  yellow until you have seen it.
+- **"… cannot be read, because another program has it open".** Your marks are
+  not lost. AgentWarden reads the file again every two seconds, the light is
+  yellow until then, and a new mark is refused instead of saved over the old
+  ones. Close the program that has `projects.json` open (an editor, a backup).
 - **A finding on a file you wrote yourself.** "Show the file's text" writes out
   what cannot be seen. If that is what you meant to write, ignore the finding
   with a reason.
@@ -114,7 +122,7 @@ characters that cannot be seen is refused too.
   saw and keeps your answers. `crates/wardend/static/ui-chain.js` is the page.
 - Your own settings are found below the home folder (`guard::home()`, so tests
   use a temporary `WARDEN_HOME`). Where each tool keeps its files is taken from
-  `docs/dev/tool-facts/`.
+  [tool-facts](../tool-facts/).
 - Every file is opened through `fsafe`: only on this PC's own disks, never
   through a link or junction, never a cloud placeholder. A script that a
   project's hook runs (`bash .claude/hooks/check.sh`, also one without a file
@@ -156,8 +164,9 @@ characters that cannot be seen is refused too.
 - File and folder names are shown and recorded with characters that cannot be
   seen written out (`⟦U+202E⟧`), so a name cannot be made to look like another.
 - A project marked "not trusted" works through `crate::advise`: the check
-  registers an adviser that answers "ask" for the risky kinds of action. It can
-  only make an answer stricter and reads memory only.
+  registers an adviser that answers "ask" for the risky kinds of action, and for
+  every package that is new in the project. It can only make an answer stricter
+  and reads memory only.
 
 ### Files
 
@@ -220,7 +229,7 @@ log; text from a file never does.
 | `GET /api/chain/file/{finding id}` | The text of a finding's file. |
 
 Everything except `GET /api/chain` is for the signed-in person only. The
-security analyst's token can read `GET /api/chain`, without the excerpts.
+alert watcher's token can read `GET /api/chain`, without the excerpts.
 
 ## What is enforced, and what is only observed
 
@@ -268,7 +277,7 @@ security analyst's token can read `GET /api/chain`, without the excerpts.
   refuses is possible; one that this reader gets wrong without saying so
   would be a bug.
 - **Where other tools keep their files comes from their documentation**
-  (`docs/dev/tool-facts/`), not from each tool installed here; the page says
+  ([tool-facts](../tool-facts/)), not from each tool installed here; the page says
   so. A tool that moves its files in a new version is not seen until the table
   is updated.
 - **An ignored finding in a file you edit often comes back with every edit.**

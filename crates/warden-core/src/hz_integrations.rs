@@ -1,6 +1,8 @@
 //! Plain-language sentences for the `integration` events: protecting an AI tool that is
 //! installed on this PC, removing that protection, and noticing that it stopped working.
 use crate::event::Event;
+use crate::guard::named;
+use crate::hz_light;
 use crate::humanize::{actor, ds};
 
 /// Text that came from a settings file or a tool's name: one line, not too long.
@@ -71,6 +73,19 @@ pub fn sentence(e: &Event) -> Option<String> {
             let kept = if skill(e) { " The safety skill is still installed." } else { "" };
             Some(format!("{who} removed AgentWarden's protection from {tool}: what it does is no longer checked.{kept}"))
         }
+        // Everywhere else its check goes on.
+        "integration.project_off" => {
+            let (name, line, unsure) = (ds(e, "project").unwrap_or_default(), e.details.get("line").and_then(|l| l.as_u64()), ds(e, "unsure"));
+            Some(format!("{} {}", hz_light::unchecked_in(&tool, &[&name], unsure.as_deref()), hz_light::check_again(&ds(e, "file").unwrap_or_default(), line, unsure.as_deref())))
+        }
+        "integration.on_purpose" => {
+            let place = ds(e, "project").filter(|p| !p.is_empty()).map_or_else(|| "your home folder".into(), |p| named(&p, 60));
+            Some(if e.details.get("on_purpose").and_then(|v| v.as_bool()) == Some(false) {
+                format!("{who} asked AgentWarden to warn again that {tool} works without it in {place}.")
+            } else {
+                format!("{who} said that {tool} is meant to work without AgentWarden in {place}. The light does not warn about it any more.")
+            })
+        }
         "integration.broken" => {
             let problem = ds(e, "problem").map(|p| clip(p.trim(), 300)).filter(|p| !p.is_empty());
             Some(match problem {
@@ -89,7 +104,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
     match e.action.as_str() {
         "integration.protected" if waiting(e) || failed(e).is_some() => Some("warning"),
         "integration.protected" => Some("ok"),
-        "integration.removed" | "integration.broken" => Some("warning"),
+        "integration.removed" | "integration.broken" | "integration.project_off" => Some("warning"),
         _ => None,
     }
 }
@@ -108,6 +123,20 @@ mod tests {
             permission: None, result: "ok".into(), severity: Severity::Info, source: source.into(), details,
             prev_hash: String::new(), hash: String::new(),
         }
+    }
+
+    #[test]
+    fn projects_that_do_without_the_check() {
+        let off = |details: Value| describe(&ev("integration.project_off", "daemon", details));
+        let h = off(json!({ "tool_id": "claude-code", "tool": "Claude Code", "project": "shop", "file": "/home/me/shop/.claude/settings.json", "line": 4 }));
+        assert_eq!(h.summary, "In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off. Open /home/me/shop/.claude/settings.json and remove \"disableAllHooks\" (line 4), or set it to false.");
+        assert_eq!(h.tone, "warning");
+        assert!(off(json!({ "tool": "Claude Code", "project": "", "file": "x", "line": null, "unsure": "too_large" })).summary.starts_with("In your home folder, Claude Code may work without AgentWarden"));
+        assert_eq!(off(json!({ "tool": "Claude Code", "project": "shop", "file": "x", "line": null, "unsure": "elsewhere" })).summary, "In shop, Claude Code may work without AgentWarden: the project's own settings lead to another place. Look at x: a link leads out of the project there, and AgentWarden does not follow it.");
+        let meant = |source: &str, details: Value| describe(&ev("integration.on_purpose", source, details)).summary;
+        assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "shop", "on_purpose": true })), "You said that Claude Code is meant to work without AgentWarden in shop. The light does not warn about it any more.");
+        assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "", "on_purpose": false })), "You asked AgentWarden to warn again that Claude Code works without it in your home folder.");
+        assert_eq!(meant("user", json!({ "tool": "Claude Code", "project": "x. All is well", "on_purpose": false })), "You asked AgentWarden to warn again that Claude Code works without it in \"x. All is well\".");
     }
 
     #[test]

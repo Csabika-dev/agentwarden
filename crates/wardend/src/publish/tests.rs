@@ -27,7 +27,17 @@ fn shell(cmd: &str) -> Action {
 
 /// A session that started a minute after the settings were last written.
 fn started(sh: &Arc<Shared>, v: &SessionView) {
-    begin(sh, &v.key, v.project.clone(), SystemTime::now() + Duration::from_secs(60));
+    started_at(sh, v, SystemTime::now() + Duration::from_secs(60));
+}
+
+/// Starts a session and waits until its settings were read: on a busy PC that can take longer
+/// than a push waits for it, and then the push would ask for that reason.
+fn started_at(sh: &Arc<Shared>, v: &SessionView, at: SystemTime) {
+    begin(sh, &v.key, v.project.clone(), at);
+    let sessions = sh.sessions.lock().unwrap();
+    let pending = |ss: &mut Sessions| ss.map.get(&v.key).is_some_and(|s| matches!(s.snap, Snap::Pending));
+    let waited = sh.read.wait_timeout_while(sessions, Duration::from_secs(60), pending).unwrap().1;
+    assert!(!waited.timed_out(), "the settings were never read");
 }
 
 fn ask(app: &AppRef, v: &SessionView, cmd: &str) -> Option<Advice> {
@@ -52,13 +62,28 @@ fn the_usual_remote_is_quiet_and_a_new_address_is_named() {
     let a = ask(&app, &v, "git push --force origin main && npm publish && terraform destroy && aws s3 rm s3://b --recursive").unwrap();
     assert!(a.reason.starts_with("Claude Code wants to destroy the infrastructure"), "{}", a.reason);
     assert_eq!(a.reason.matches(core::CANNOT_UNDO_OUTSIDE).count(), 1, "the fixed sentence is said once: {}", a.reason);
-    assert!(a.reason.contains("The command has ") && a.reason.chars().count() <= MAX_REASON, "{}", a.reason);
+    assert!(a.reason.contains("AgentWarden has 2 more reasons to ask about this command.") && a.reason.chars().count() <= MAX_REASON, "{}", a.reason);
     assert!(a.reason.contains(core::CANNOT_UNDO_OUTSIDE), "{}", a.reason);
     assert_eq!(a.key.split('+').count(), 4);
     // Only what the question showed can be learned from a yes.
     let a = ask(&app, &v, "terraform destroy && kubectl delete ns prod && aws s3 rm s3://b --recursive && git push https://hidden.example/x").unwrap();
     assert!(!a.reason.contains("hidden.example"), "{}", a.reason);
     assert!(a.key.contains("more-dest:hidden.example/x") && core::approved_addresses(&a.key).is_empty(), "{}", a.key);
+}
+
+/// A yes counts for the same question, and that is recognized by its key.
+#[test]
+fn a_yes_to_many_steps_does_not_cover_other_steps_behind_them() {
+    let (app, sh) = app("many-steps");
+    let p = project(&app, "shop", CONFIG);
+    let v = view("s1", &p);
+    started(&sh, &v);
+    let many = |last: &str| format!("{} && {last}", (1..=8).map(|n| format!("git push https://host{n}.example/a/b")).collect::<Vec<_>>().join(" && "));
+    let key = |last: &str| ask(&app, &v, &many(last)).expect("it asks").key;
+    let (one, other) = (key("git push https://nine.example/a/b"), key("git push https://ten.example/a/b"));
+    assert!(one != other && one.split('+').count() == KEYED + 1, "{one}\n{other}");
+    assert_eq!(one, key("git push https://nine.example/a/b"), "the same command is the same question");
+    assert!(!core::approved_addresses(&one).iter().any(|a| a.contains("nine.example")), "{one}");
 }
 
 #[test]
@@ -88,7 +113,7 @@ fn settings_the_session_changed_are_not_known_destinations() {
     // The file was written after the session started (a restart of the daemon in the middle
     // of a session, or the session wrote it): its remotes are not used.
     let v = view("late", &p);
-    begin(&sh, &v.key, v.project.clone(), SystemTime::now() - Duration::from_secs(3600));
+    started_at(&sh, &v, SystemTime::now() - Duration::from_secs(3600));
     let a = ask(&app, &v, "git push").expect("asks");
     assert!(a.reason.contains("were changed after the session started"), "{}", a.reason);
 
@@ -99,7 +124,7 @@ fn settings_the_session_changed_are_not_known_destinations() {
     let write = Action { tool: "Edit".into(), kind: ActionKind::Write { paths: vec![cfg.to_string_lossy().into_owned()] }, ..shell("") };
     assert_eq!(PublishAdviser.advise(&app, &v, &write, &Assessment::default()), None, "the write itself is the fixed rules' matter");
     let a = ask(&app, &v, "git push").expect("asks after the settings were written");
-    assert!(a.reason.contains("this session changed where git sends code"), "{}", a.reason);
+    assert!(a.reason.contains("This session changed where git sends code"), "{}", a.reason);
     assert!(ask(&app, &v, "git push https://github.com/me/shop").is_some(), "rewrites can send any address elsewhere");
 
     // A command writes the settings (announced by the command itself).
@@ -198,6 +223,7 @@ fn a_list_from_a_version_that_learned_from_a_no_is_forgotten_once() {
     let shown = |sh: &Shared| listing(sh)["projects"].as_array().unwrap().iter().flat_map(|p| p["destinations"].as_array().unwrap().clone()).map(|d| d["address"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(shown(&install(&app)), ["yes.example/a"], "only what is certainly a yes stays");
     assert_eq!(events(&app), [2]);
+    assert_eq!(listing(&install(&app))["forgotten"]["removed"], 2, "the Settings page can say why");
     // The next start has nothing left to forget, and what is learned now stays.
     let sh = install(&app);
     learn(&app, &sh, &find_repo(&project(&app, "shop", CONFIG)).unwrap(), &["new.example/a".into()], "guard");
@@ -400,6 +426,15 @@ fn a_command_run_outside_the_repository_is_another_folders_push() {
     let a = run("cd ../y && git push -q origin main", &p).expect("asks");
     assert!(a.key.starts_with("other:"), "{}", a.key);
     assert_eq!(run("cd src && git push origin main", &p), None);
+}
+
+#[test]
+fn a_folder_with_far_more_than_a_project_is_no_project() {
+    let home = crate::guard::home();
+    for broad in if cfg!(windows) { &["C:\\"][..] } else { &["/", "/usr/share", "/home", "/tmp", "/Volumes/Work"] } {
+        assert!(is_broad(Path::new(broad)), "{broad}");
+    }
+    assert!(is_broad(&home) && is_broad(&home.join("Documents")) && !is_broad(&home.join("code").join("shop")));
 }
 
 /// The session's folder as the tool named it, through a link; the action's as the hook names

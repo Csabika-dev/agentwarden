@@ -1,0 +1,1299 @@
+{
+ "about": "What AgentWarden 0.3.0 answers before anything has happened, on a computer with only Claude Code. Written by tests/site-shape.mjs --record.",
+ "data_dir": "C:\\Users\\sam\\AppData\\Local\\AgentWarden",
+ "first_records": [
+  {
+   "category": "control",
+   "action": "daemon.start",
+   "source": "daemon",
+   "resource": null,
+   "result": "ok",
+   "severity": "info",
+   "details": {
+    "audit_chain_ok": true,
+    "audit_problem": null,
+    "audit_records": 0,
+    "data_dir": "C:\\Users\\sam\\AppData\\Local\\AgentWarden",
+    "version": "0.3.0"
+   }
+  },
+  {
+   "category": "integration",
+   "action": "integration.protected",
+   "source": "user",
+   "resource": "Claude Code",
+   "result": "ok",
+   "severity": "info",
+   "details": {
+    "files": [
+     "C:\\Users\\sam\\.claude\\settings.json",
+     "C:\\Users\\sam\\.claude\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "level": "full",
+    "next_step": null,
+    "skill": true,
+    "status": "protected",
+    "tool": "Claude Code",
+    "tool_id": "claude-code"
+   }
+  }
+ ],
+ "answers": {
+  "/api/status": {
+   "analyzer": {
+    "ai_available": false,
+    "calls_last_hour": 0,
+    "config": {
+     "ai_enabled": true,
+     "max_calls_per_hour": 60,
+     "mode": "suspend_on_high",
+     "model": "claude-opus-5-6"
+    },
+    "last_error": null,
+    "last_seen": null,
+    "online": false
+   },
+   "api_key_configured": false,
+   "audit": {
+    "bytes": 2789,
+    "checked": "2026-12-24T04:24:42.563Z",
+    "checked_seq": 3,
+    "head_hash": "e7af554d447dc8b6ae8cb1624d30ba16db412226dacfe691c2a3c96f2de4ea07",
+    "seq": 4,
+    "state": "intact"
+   },
+   "capabilities": [
+    {
+     "area": "isolation",
+     "detail": "Each sandbox runs as its own AppContainer: low integrity, no capabilities, no access to your files except folders you grant.",
+     "name": "AppContainer sandbox",
+     "status": "working"
+    },
+    {
+     "area": "isolation",
+     "detail": "Memory, CPU-rate and process-count limits, optional below-normal priority (low-impact mode); whole process tree killed on terminate.",
+     "name": "Job Object limits",
+     "status": "working"
+    },
+    {
+     "area": "isolation",
+     "detail": "Not used: unavailable on Windows Home, and AppContainer works without admin. Planned as an optional stronger tier on Pro/Enterprise.",
+     "name": "Hyper-V / Windows Sandbox VM",
+     "status": "unsupported"
+    },
+    {
+     "area": "filesystem",
+     "detail": "Per-folder read or read/write (modify, without permission-changing rights) grants via ACLs for the sandbox SID; everything else is denied by Windows. Revoke also resets files and folders the sandbox created with permissions of its own (for example access for all AppContainers); one that locks you out via OWNER RIGHTS needs an administrator and is reported.",
+     "name": "Filesystem permissions",
+     "status": "working"
+    },
+    {
+     "area": "filesystem",
+     "detail": "Creates, modifications, renames and deletes in the workspace and granted folders (ReadDirectoryChangesW).",
+     "name": "File change monitoring",
+     "status": "working"
+    },
+    {
+     "area": "filesystem",
+     "detail": "Seeing individual file reads needs a kernel ETW session or minifilter (admin); not in this build.",
+     "name": "File read monitoring",
+     "status": "unsupported"
+    },
+    {
+     "area": "filesystem",
+     "detail": "Windows blocks access outside grants, but the denial itself is only visible when the agent reports it (e.g. tool errors in its output).",
+     "name": "Denied-access logging",
+     "status": "partial"
+    },
+    {
+     "area": "process",
+     "detail": "Every process start/exit in the sandbox, with image path, parent and full command line (job completion port, real time).",
+     "name": "Process monitoring",
+     "status": "working"
+    },
+    {
+     "area": "process",
+     "detail": "The agent's stdout/stderr is captured line by line.",
+     "name": "Terminal output capture",
+     "status": "working"
+    },
+    {
+     "area": "process",
+     "detail": "Pause freezes the sandbox's job as one unit (sandbox processes cannot resume each other). Where freezing is unavailable it suspends every process, blocks new ones and verifies every thread is held; if that fails the sandbox is terminated instead. Terminate kills the whole job.",
+     "name": "Pause / resume / terminate",
+     "status": "working"
+    },
+    {
+     "area": "network",
+     "detail": "AppContainer without network capabilities cannot open sockets to the internet or the LAN.",
+     "name": "Network isolation",
+     "status": "working"
+    },
+    {
+     "area": "network",
+     "detail": "The only way out is the AgentWarden proxy pipe, so the proxy cannot be bypassed.",
+     "name": "Proxy enforcement (named pipe)",
+     "status": "working"
+    },
+    {
+     "area": "network",
+     "detail": "Agents that only speak HTTP(S)_PROXY over TCP need a one-time loopback exemption for the sandbox (UAC prompt).",
+     "name": "TCP proxy for third-party agents",
+     "status": "needs_admin"
+    },
+    {
+     "area": "network",
+     "detail": "Not needed for AppContainer isolation; not implemented.",
+     "name": "Windows Firewall rules",
+     "status": "unsupported"
+    },
+    {
+     "area": "logging",
+     "detail": "High and critical events are mirrored to the Application log (source AgentWarden).",
+     "name": "Windows Event Log mirror",
+     "status": "working"
+    },
+    {
+     "area": "monitoring",
+     "detail": "Sandboxed agents in this build are headless; desktop capture of an isolated desktop is planned.",
+     "name": "Screen snapshots",
+     "status": "unsupported"
+    },
+    {
+     "area": "monitoring",
+     "detail": "Not observable without hooks; AppContainer limits clipboard access to foreground windows.",
+     "name": "Clipboard monitoring",
+     "status": "unsupported"
+    }
+   ],
+   "damaged_sandboxes": [],
+   "data_dir": "C:\\Users\\sam\\AppData\\Local\\AgentWarden",
+   "os": "windows",
+   "version": "0.3.0"
+  },
+  "/api/agents/detect": [
+   {
+    "id": "claude-code",
+    "kind": "cli",
+    "launch": {
+     "command": "C:\\Users\\sam\\.local\\bin\\claude.exe",
+     "kind": "claude-code"
+    },
+    "launchable": true,
+    "name": "Claude Code",
+    "note": "AgentWarden shows each tool it uses (commands, file changes, web) and can ask you first. It needs your API key from Settings.",
+    "path": "C:\\Users\\sam\\.local\\bin\\claude.exe"
+   },
+   {
+    "id": "node",
+    "kind": "runtime",
+    "launch": null,
+    "launchable": true,
+    "name": "Node.js",
+    "note": "For an agent written in JavaScript: put the path of its file behind the command.",
+    "path": "C:\\Program Files\\nodejs\\node.exe"
+   }
+  ],
+  "/api/analyzer/config": {
+   "mode": "suspend_on_high",
+   "ai_enabled": true,
+   "model": "claude-opus-5-6",
+   "max_calls_per_hour": 60
+  },
+  "/api/anomaly": {
+   "behind": 0,
+   "notes": [],
+   "open_sessions": 0,
+   "profiles": [],
+   "sessions": {
+    "counted": 0,
+    "not_learned": []
+   },
+   "state": "ok"
+  },
+  "/api/auditcheck": {
+   "error": null,
+   "finished": "2026-12-24T04:24:42.579Z",
+   "known": false,
+   "ms": 117,
+   "phase": "done",
+   "program": "C:\\Users\\sam\\AppData\\Local\\Programs\\AgentWarden\\warden-verify.exe",
+   "seen": false,
+   "source": "the Windows event log",
+   "started": "2026-12-24T04:24:42.457Z",
+   "verdict": {
+    "back_to": null,
+    "from_seq": null,
+    "key": null,
+    "kind": null,
+    "known": null,
+    "matched": 0,
+    "mismatched": 0,
+    "newest": null,
+    "notes": [],
+    "records": 3,
+    "sentence": "The record is new: it begins today, 05:24. There is no older fingerprint to compare it with yet.",
+    "state": "new",
+    "to_seq": null
+   }
+  },
+  "/api/chain": {
+   "caps": {
+    "depth": 4,
+    "entries": 20000,
+    "file_kb": 256,
+    "files": 400,
+    "seconds": 10,
+    "settings_mb": 4,
+    "total_mb": 16
+   },
+   "findings": [],
+   "last_scan": null,
+   "problems": [],
+   "projects": [],
+   "scanning": false,
+   "scopes": [],
+   "summary": {
+    "changed": 0,
+    "files": 0,
+    "high": 0,
+    "ignored": 0,
+    "info": 0,
+    "items": 0,
+    "medium": 0,
+    "more_findings": 0,
+    "stopped": false
+   }
+  },
+  "/api/decoy": {
+   "guard": {
+    "files": [],
+    "home": "C:\\Users\\sam",
+    "left": [],
+    "on": false,
+    "since": null,
+    "skipped": []
+   },
+   "limits": [
+    "Silence proves nothing: an agent that never goes looking for keys never touches a decoy.",
+    "AgentWarden sees a decoy only where it already sees text. A key sent inside an encrypted (HTTPS) connection from a sandbox, or encrypted or cut into pieces first, is not seen.",
+    "With a protected AI tool, a decoy is seen only when the tool tells AgentWarden about the action or its output. A script that reads the file without saying so is not seen.",
+    "Other secret scanners on this PC may report the decoy files in your home folder as leaked keys. That is why the decoys for your AI tools are off until you turn them on."
+   ],
+   "sandbox": {
+    "on": true,
+    "places": [
+     {
+      "decoy": "aws",
+      "file": ".aws-backup/credentials",
+      "label": "AWS access key"
+     },
+     {
+      "decoy": "ssh",
+      "file": ".ssh-backup/id_ed25519",
+      "label": "SSH private key"
+     },
+     {
+      "decoy": "github",
+      "file": ".secrets-backup/github-token.txt",
+      "label": "GitHub token"
+     },
+     {
+      "decoy": "env",
+      "file": ".secrets-backup/.env.production",
+      "label": "production .env file"
+     }
+    ]
+   },
+   "touched": []
+  },
+  "/api/integrations": [
+   {
+    "best_level": "full",
+    "built_from_docs": false,
+    "checks": [
+     "Claude Code was found on this PC.",
+     "AgentWarden's check is in C:\\Users\\sam\\.claude\\settings.json.",
+     "AgentWarden's helper program is in place.",
+     "The safety skill is installed.",
+     "AgentWarden could not tell which version of Claude Code is installed. The check needs version 2.1.139 or newer, and commands that a skill runs while it loads are not checked."
+    ],
+    "files": [
+     "C:\\Users\\sam\\.claude\\settings.json",
+     "C:\\Users\\sam\\.claude\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "gap": null,
+    "icon": "terminal",
+    "id": "claude-code",
+    "installed": true,
+    "level": "full",
+    "limits": [
+     "A file you mention with @ goes into the conversation without a check.",
+     "In a folder you have not marked as trusted in Claude Code, Claude Code runs no checks at all.",
+     "A project's own settings can switch all checks off. The light says so once AgentWarden knows the project: after a first start in a new folder that can take a moment.",
+     "One wrong value in its settings file makes Claude Code ignore the whole file, with AgentWarden's check in it. AgentWarden notices the usual mistakes, but not every one.",
+     "Started with --bare or --safe-mode, Claude Code works without AgentWarden. Other start options that leave your own settings out, and an organization's settings, can do the same.",
+     "If the check itself fails or takes too long, Claude Code goes on without it (the Strict profile makes it stop instead).",
+     "If AgentWarden is not running, Claude Code goes on without the check, unless you chose to block risky steps then. It tells you so when a session starts.",
+     "An installed mod can approve a step that AgentWarden refused.",
+     "Sessions that run in Anthropic's cloud, and ordinary chats in the Claude desktop app, are not covered.",
+     "If you moved Claude Code's settings folder (CLAUDE_CONFIG_DIR), AgentWarden does not find it."
+    ],
+    "name": "Claude Code",
+    "next_step": null,
+    "restart_hint": "Claude Code normally picks the change up at once. Type /hooks in Claude Code to see AgentWarden's entries.",
+    "skill": true,
+    "status": "protected",
+    "tested_on": [
+     "Windows",
+     "Linux",
+     "macOS"
+    ],
+    "too_old": null,
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "partial",
+    "built_from_docs": false,
+    "checks": [
+     "Codex was not found on this PC."
+    ],
+    "files": [
+     "C:\\Users\\sam\\.codex\\hooks.json",
+     "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "gap": null,
+    "icon": "terminal",
+    "id": "codex",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "Codex's built-in web search runs on OpenAI's servers and is neither checked nor looked at.",
+     "Codex reads files through shell commands, so AgentWarden sees a command, not a file being opened.",
+     "What Codex types into a command that is already running is not checked.",
+     "Of a command that runs longer than about ten seconds, AgentWarden only sees the last part of what it prints.",
+     "Codex skips the check until you approve it in /hooks, and again after every change to it (for example when you chose the Strict profile and clicked Protect).",
+     "A project that you trust in Codex can switch the check off with its own .codex\\config.toml. AgentWarden looks for that in the project's main folder only.",
+     "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. In the terminal Codex tells you so when you send the first request of a session (codex exec does not).",
+     "If you do not answer a question within about 30 seconds, Codex may go on with something else, or stop. The step itself never runs without your answer.",
+     "If the check itself fails or takes too long, Codex goes on without it (the Strict profile makes it stop instead, from Codex 0.174.0).",
+     "If another hook of yours rewrites a command, the rewritten command runs without AgentWarden seeing it.",
+     "Results of calls that failed may not be looked at, except what a failed command printed.",
+     "ChatGPT tasks that are steered from OpenAI's cloud are not covered, even when they work on this PC.",
+     "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; Codex's fallback to the old command prompt cannot start it.",
+     "If you moved Codex's settings folder (CODEX_HOME), AgentWarden does not find it."
+    ],
+    "name": "Codex",
+    "next_step": null,
+    "restart_hint": "If Codex is open, close it and start it again: it then asks you to review AgentWarden's hooks. Until you approve them, Codex skips the check.",
+    "skill": false,
+    "status": "not_installed",
+    "tested_on": [
+     "Windows"
+    ],
+    "too_old": null,
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "partial",
+    "built_from_docs": false,
+    "checks": [
+     "GitHub Copilot (VS Code and terminal) was not found on this PC."
+    ],
+    "files": [
+     "C:\\Users\\sam\\.copilot\\hooks\\agentwarden.json",
+     "C:\\Users\\sam\\.copilot\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "gap": null,
+    "icon": "terminal",
+    "id": "copilot",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "If the check takes longer than Copilot waits, Copilot goes on without it.",
+     "If AgentWarden's helper program is missing or fails, Copilot goes on without the check (the Strict profile makes it stop instead).",
+     "If AgentWarden is not running, Copilot goes on without the check, and nothing in Copilot tells you.",
+     "VS Code's older \"Local\" session type runs no checks in a folder you have not marked as trusted, and it cannot hide what a tool returned; AgentWarden can only add a warning there.",
+     "A repository's own settings can switch all hooks off for work in that repository (in the terminal: once you have trusted its folder in Copilot).",
+     "Copilot does not show AgentWarden's questions. While it only says \"Working\", look in AgentWarden: a question may be waiting there.",
+     "A workflow (an experimental part of Copilot) is a program Copilot writes and runs itself. AgentWarden reads its code before Copilot saves it, and does not see what the code itself does when it runs.",
+     "A session that was open before you clicked Protect keeps running without the check.",
+     "If you moved Copilot's settings folder (COPILOT_HOME), AgentWarden does not find it."
+    ],
+    "name": "GitHub Copilot (VS Code and terminal)",
+    "next_step": null,
+    "restart_hint": "Start a new Copilot session (in VS Code: a new chat) so it picks up the change. Copilot does not show AgentWarden's questions: while it only says \"Working\", look in AgentWarden.",
+    "skill": false,
+    "status": "not_installed",
+    "tested_on": [
+     "Windows"
+    ],
+    "too_old": null,
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "partial",
+    "built_from_docs": false,
+    "checks": [
+     "Gemini CLI was not found on this PC."
+    ],
+    "files": [
+     "C:\\Users\\sam\\.gemini\\settings.json",
+     "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "gap": null,
+    "icon": "terminal",
+    "id": "gemini",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "In a folder you have not marked as trusted in Gemini CLI, Gemini CLI runs no checks at all.",
+     "While AgentWarden waits for your answer, Gemini CLI only shows \"Executing Hook: agentwarden-pre\". Answer in AgentWarden; without an answer the step is blocked after about 100 seconds.",
+     "A file you name with @ in your request, or that one of your custom commands puts into it, goes to the AI without a check: hidden instructions in it are not noticed.",
+     "A search through a whole folder is not looked at file by file: lines it finds in a file with passwords reach the AI.",
+     "When an editor drives Gemini CLI (ACP mode), and in its a2a server, tools run without checks.",
+     "If the check fails, is missing or takes too long, Gemini CLI goes on without it. Gemini CLI has no setting to make it stop instead.",
+     "If AgentWarden is not running, Gemini CLI goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. It tells you so when a session starts.",
+     "A project you trusted can switch hooks off, or disable AgentWarden's check by name, in its own settings.",
+     "A web fetch that names several addresses is refused: AgentWarden checks one address at a time.",
+     "Gemini Code Assist in an editor is not covered.",
+     "If you moved Gemini CLI's home folder (GEMINI_CLI_HOME), AgentWarden does not find it."
+    ],
+    "name": "Gemini CLI",
+    "next_step": null,
+    "restart_hint": "Close Gemini CLI and start it again so it reads the changed settings. If it asks whether you trust the folder: after \"Don't trust\" it runs none of AgentWarden's checks there.",
+    "skill": false,
+    "status": "not_installed",
+    "tested_on": [
+     "Windows"
+    ],
+    "too_old": null,
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "partial",
+    "built_from_docs": true,
+    "checks": [
+     "Cursor / Grok Build (app and cursor-agent) was not found on this PC.",
+     "Built from the tool's documentation; not yet tested with the real program."
+    ],
+    "files": [
+     "C:\\Users\\sam\\.cursor\\hooks.json",
+     "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "gap": null,
+    "icon": "terminal",
+    "id": "cursor",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "After an action AgentWarden can warn the AI about what it just read, but Cursor does not let it take the text back (only results of connected tools can be replaced).",
+     "If AgentWarden is not running, Cursor goes on without the check, and nothing in Cursor tells you.",
+     "If the check fails or takes too long, Cursor may go on without it (the Strict profile makes it stop instead).",
+     "If AgentWarden's helper program is missing, for example after AgentWarden was removed without clicking Remove protection first, Cursor gets no answer and can refuse every step. To get Cursor working again, click Remove protection, or delete the entries that start warden-guard.exe from the hooks.json file in the .cursor folder.",
+     "Cursor on Windows hands AgentWarden the action with letters outside plain English garbled (ü, é, 日本). A file or folder with such a name is checked under the garbled name, so a rule for it may not match.",
+     "cursor-agent started from Git Bash blocks every checked action or skips the checks; start it from PowerShell or the command prompt.",
+     "cursor-agent on Windows can take many seconds for each check, and has been seen to drop a refusal that arrived late.",
+     "A current Cursor version on Windows is reported to run a shell command although a check refused it.",
+     "If Claude Code is protected as well, Cursor also runs Claude Code's check, so one action can be checked twice.",
+     "Grok Bot running on this PC is not covered."
+    ],
+    "name": "Cursor / Grok Build (app and cursor-agent)",
+    "next_step": null,
+    "restart_hint": "Cursor reads the changed file by itself. Start a new chat to be sure.",
+    "skill": false,
+    "status": "not_installed",
+    "tested_on": [],
+    "too_old": null,
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "partial",
+    "built_from_docs": true,
+    "checks": [
+     "Antigravity was not found on this PC.",
+     "Built from the tool's documentation; not yet tested with the real program."
+    ],
+    "files": [
+     "C:\\Users\\sam\\.gemini\\config\\hooks.json",
+     "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "gap": null,
+    "icon": "terminal",
+    "id": "antigravity",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "Workers started with /swarm are reported to run without checks.",
+     "Calls to connected tools (MCP) are reported to skip the check in some versions.",
+     "People report that checks do not run when you sign in with an API key or with Google's application default credentials.",
+     "Whether the Antigravity IDE runs the checks at all is not confirmed.",
+     "If the check fails, is missing or takes too long, Antigravity goes on without it. Antigravity has no setting to make it stop instead.",
+     "If AgentWarden is not running, Antigravity goes on without the check, and nothing in Antigravity tells you.",
+     "After an action AgentWarden can put a warning in front of what the AI reads, or replace it, but not undo the action.",
+     "Needs Antigravity app 2.41.1 or newer, or agy 1.5.30 or newer.",
+     "AgentWarden must be installed in a folder without & ( ) < > @ ^ | % ; , = in its name (so not under \"Program Files (x86)\"), because Antigravity starts the check through the Windows command prompt."
+    ],
+    "name": "Antigravity",
+    "next_step": null,
+    "restart_hint": "Close Antigravity and start it again so it reads the changed settings.",
+    "skill": false,
+    "status": "not_installed",
+    "tested_on": [],
+    "too_old": null,
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "partial",
+    "built_from_docs": true,
+    "checks": [
+     "Grok Build in the terminal (grok) was not found on this PC.",
+     "Built from the tool's documentation; not yet tested with the real program."
+    ],
+    "files": [
+     "C:\\Users\\sam\\.grok\\hooks\\agentwarden.json",
+     "C:\\Users\\sam\\.agents\\skills\\agentwarden-safety\\SKILL.md"
+    ],
+    "gap": null,
+    "icon": "terminal",
+    "id": "grok",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "Grok's documentation does not say how it names the file in a read or an edit. AgentWarden looks where the tool it grew out of put it; if the name is not there, it checks the whole request as text, which is less exact.",
+     "If the check fails or takes too long, Grok goes on without it. The Strict profile asks Grok to stop instead, which older 2.x versions silently ignore.",
+     "If AgentWarden is not running, Grok goes on without the check, and nothing in Grok tells you.",
+     "After an action AgentWarden can warn the AI about what it just read, but not take the text back. Whether Grok 2.x passes that warning on is not confirmed.",
+     "If AgentWarden is installed in a folder with spaces or special characters, the check needs PowerShell; it cannot start when Grok is set to use Git Bash.",
+     "Grok also runs the checks it finds in Claude Code's and Cursor's settings, so one action can be checked twice when those are protected too.",
+     "If you moved Grok's settings folder (GROK_HOME), AgentWarden does not find it."
+    ],
+    "name": "Grok Build in the terminal (grok)",
+    "next_step": null,
+    "restart_hint": "Close grok and start it again so it reads the new file.",
+    "skill": false,
+    "status": "not_installed",
+    "tested_on": [],
+    "too_old": null,
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "none",
+    "built_from_docs": false,
+    "checks": [
+     "Not found on this PC."
+    ],
+    "files": [],
+    "gap": null,
+    "icon": "globe",
+    "id": "chatgpt",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "ChatGPT's chats and tasks run on OpenAI's servers. Nothing on this PC sees what they do, so AgentWarden cannot check or stop them.",
+     "Codex working on this PC is a separate tool, and AgentWarden can protect it."
+    ],
+    "name": "ChatGPT (app and website)",
+    "next_step": null,
+    "restart_hint": "",
+    "skill": false,
+    "status": "not_supported",
+    "tested_on": [],
+    "unchecked": [],
+    "update": null,
+    "why": null
+   },
+   {
+    "best_level": "none",
+    "built_from_docs": false,
+    "checks": [
+     "Not found on this PC."
+    ],
+    "files": [],
+    "gap": null,
+    "icon": "globe",
+    "id": "claude-desktop",
+    "installed": false,
+    "level": "none",
+    "limits": [
+     "Ordinary chats in the Claude desktop app do not run checks from other programs, so AgentWarden cannot see the tools they use.",
+     "The Code tab of the same app, when it works on this PC, is covered by protecting Claude Code."
+    ],
+    "name": "Claude desktop app (ordinary chat)",
+    "next_step": null,
+    "restart_hint": "",
+    "skill": false,
+    "status": "not_supported",
+    "tested_on": [],
+    "unchecked": [],
+    "update": null,
+    "why": null
+   }
+  ],
+  "/api/localai": {
+   "busy": false,
+   "enabled": false,
+   "last_error": null,
+   "model": "",
+   "models": [],
+   "online_models": [],
+   "running": false
+  },
+  "/api/memory": {
+   "counts": {
+    "false_alarms": 0,
+    "flagged": 0,
+    "imported": 0
+   },
+   "entries": [],
+   "left_out": {},
+   "limits": {
+    "days": 90,
+    "entries": 1000,
+    "false_alarm_days": 365,
+    "imported": 200,
+    "new_per_day": 20,
+    "new_per_session": 5
+   },
+   "tainted_this_week": 0
+  },
+  "/api/network/agents": {
+   "agents": [],
+   "dropped_agents": 0,
+   "every_s": 3,
+   "last_look": "2026-12-24T04:24:45.502Z",
+   "not_attributed": 0,
+   "problems": [],
+   "watching": true,
+   "why_not": null
+  },
+  "/api/review": {
+   "limits": {
+    "longest_seconds": 8,
+    "reserve_seconds": 10
+   },
+   "local_ai": {
+    "enabled": false,
+    "model": ""
+   },
+   "mode": "off",
+   "modes": [
+    {
+     "id": "off",
+     "name": "Off",
+     "plain": "AgentWarden asks you as usual, without a second opinion."
+    },
+    {
+     "id": "advise",
+     "name": "Add its view to the question",
+     "plain": "When AgentWarden is about to ask you about an action, the local AI looks at it first. If something worries it, the question says so in one sentence. You still decide."
+    },
+    {
+     "id": "refuse",
+     "name": "Also refuse what it is sure is harmful",
+     "plain": "As above. In addition, when the local AI is sure that an action is harmful, AgentWarden refuses it without asking you. It can be wrong, so ordinary work may be refused now and then."
+    }
+   ],
+   "ready": false,
+   "since_start": {
+    "looked": 0,
+    "refused": 0,
+    "warned": 0,
+    "without": 0
+   },
+   "trouble": null,
+   "why_not": "Second opinion uses the local AI. Turn the local AI on and choose a model first, on the page \"Local AI\"."
+  },
+  "/api/setup/folders": {
+   "folders": [
+    {
+     "exists": true,
+     "id": "documents",
+     "label": "Documents",
+     "note": "Your documents. Often holds personal papers, tax and work files.",
+     "onedrive": false,
+     "path": "C:\\Users\\sam\\Documents"
+    },
+    {
+     "exists": true,
+     "id": "desktop",
+     "label": "Desktop",
+     "note": "The files on your desktop.",
+     "onedrive": false,
+     "path": "C:\\Users\\sam\\Desktop"
+    },
+    {
+     "exists": true,
+     "id": "downloads",
+     "label": "Downloads",
+     "note": "Everything you downloaded. Can contain installers and private files.",
+     "onedrive": false,
+     "path": "C:\\Users\\sam\\Downloads"
+    },
+    {
+     "exists": true,
+     "id": "pictures",
+     "label": "Pictures",
+     "note": "Your photos and images.",
+     "onedrive": false,
+     "path": "C:\\Users\\sam\\Pictures"
+    },
+    {
+     "exists": true,
+     "id": "music",
+     "label": "Music",
+     "note": "Your music files.",
+     "onedrive": false,
+     "path": "C:\\Users\\sam\\Music"
+    },
+    {
+     "exists": true,
+     "id": "videos",
+     "label": "Videos",
+     "note": "Your videos.",
+     "onedrive": false,
+     "path": "C:\\Users\\sam\\Videos"
+    }
+   ]
+  },
+  "/api/setup/profiles": {
+   "ai_available": false,
+   "ai_model": "claude-opus-5-6",
+   "low_impact": {
+    "cpu_percent": 15,
+    "max_processes": 32,
+    "memory_mb": 1536,
+    "priority": "below normal",
+    "summary": "Keeps the agent in the background: at most 15% of the processor, 1.5 GB of memory and 32 programs, at lower priority than your games and apps."
+   },
+   "picker_available": true,
+   "profiles": [
+    {
+     "details": [
+      "Websites: asks you before every website.",
+      "AI spending limit: $2.00 for this sandbox.",
+      "Computer use: at most 2048 MB of memory, 50% of the processor and 64 programs at once.",
+      "Folders you add: read-only unless you say otherwise."
+     ],
+     "folder_access": "read",
+     "gateway": {
+      "allowed_models": [],
+      "budget_usd": 2,
+      "enabled": true,
+      "max_tokens_cap": 32000,
+      "redact": true
+     },
+     "id": "casual",
+     "limits": {
+      "cpu_percent": 50,
+      "low_priority": false,
+      "max_processes": 64,
+      "memory_mb": 2048
+     },
+     "name": "Casual",
+     "network": {
+      "allow": [],
+      "block": [
+       "pastebin.com",
+       "paste.ee",
+       "hastebin.com",
+       "ghostbin.com",
+       "transfer.sh",
+       "file.io",
+       "0x0.st",
+       "ngrok.io",
+       "ngrok-free.app",
+       "ngrok.app",
+       "trycloudflare.com",
+       "requestbin.net",
+       "webhook.site",
+       "pipedream.net",
+       "interact.sh",
+       "oast.fun",
+       "burpcollaborator.net",
+       "anonfiles.com",
+       "termbin.com",
+       "serveo.net",
+       "localhost.run",
+       "duckdns.org",
+       "no-ip.com",
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
+      ],
+      "block_private": true,
+      "connected": true,
+      "mode": "ask"
+     },
+     "other_websites": "Other websites: it asks you first.",
+     "summary": "For everyday tasks such as notes, documents and tidying files. It sees only the folders you choose and asks before visiting any website.",
+     "tools": [
+      {
+       "rule": "allow",
+       "what": "Read and search files it may see"
+      },
+      {
+       "rule": "allow",
+       "what": "Create and edit files where it may write"
+      },
+      {
+       "rule": "ask",
+       "what": "Run commands (for example npm install)"
+      },
+      {
+       "rule": "ask",
+       "what": "Fetch web pages and search the web"
+      },
+      {
+       "rule": "ask",
+       "what": "Tools AgentWarden does not know"
+      }
+     ]
+    },
+    {
+     "details": [
+      "Websites: npm, PyPI, crates.io and GitHub are allowed; asks you before any other.",
+      "AI spending limit: $10.00 for this sandbox.",
+      "Computer use: at most 4096 MB of memory, 75% of the processor and 256 programs at once.",
+      "Folders you add: it can change them (your project folder, for example)."
+     ],
+     "folder_access": "write",
+     "gateway": {
+      "allowed_models": [],
+      "budget_usd": 10,
+      "enabled": true,
+      "max_tokens_cap": 64000,
+      "redact": true
+     },
+     "id": "developer",
+     "limits": {
+      "cpu_percent": 75,
+      "low_priority": false,
+      "max_processes": 256,
+      "memory_mb": 4096
+     },
+     "name": "Developer",
+     "network": {
+      "allow": [
+       "registry.npmjs.org",
+       "nodejs.org",
+       "pypi.org",
+       "files.pythonhosted.org",
+       "crates.io",
+       "github.com",
+       "githubusercontent.com"
+      ],
+      "block": [
+       "pastebin.com",
+       "paste.ee",
+       "hastebin.com",
+       "ghostbin.com",
+       "transfer.sh",
+       "file.io",
+       "0x0.st",
+       "ngrok.io",
+       "ngrok-free.app",
+       "ngrok.app",
+       "trycloudflare.com",
+       "requestbin.net",
+       "webhook.site",
+       "pipedream.net",
+       "interact.sh",
+       "oast.fun",
+       "burpcollaborator.net",
+       "anonfiles.com",
+       "termbin.com",
+       "serveo.net",
+       "localhost.run",
+       "duckdns.org",
+       "no-ip.com",
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
+      ],
+      "block_private": true,
+      "connected": true,
+      "mode": "ask"
+     },
+     "other_websites": "Other websites: it asks you first.",
+     "summary": "For programming. It can change your project folder and download packages from npm, PyPI, crates.io and GitHub. It asks before anything else.",
+     "tools": [
+      {
+       "rule": "allow",
+       "what": "Read and search files it may see"
+      },
+      {
+       "rule": "allow",
+       "what": "Create and edit files where it may write"
+      },
+      {
+       "rule": "allow",
+       "what": "Run commands (for example npm install)"
+      },
+      {
+       "rule": "ask",
+       "what": "Fetch web pages and search the web"
+      },
+      {
+       "rule": "ask",
+       "what": "Tools AgentWarden does not know"
+      }
+     ]
+    },
+    {
+     "details": [
+      "Websites: only the ones you list. Every other connection is refused without asking.",
+      "AI spending limit: $1.00 for this sandbox.",
+      "Computer use: at most 1024 MB of memory, 25% of the processor and 32 programs at once.",
+      "Folders you add: read-only unless you say otherwise."
+     ],
+     "folder_access": "read",
+     "gateway": {
+      "allowed_models": [
+       "claude-opus-5-6",
+       "claude-sonnet-5-6",
+       "claude-haiku-5-5",
+       "claude-opus-5-5",
+       "claude-sonnet-5-5"
+      ],
+      "budget_usd": 1,
+      "enabled": true,
+      "max_tokens_cap": 32000,
+      "redact": true
+     },
+     "id": "strict",
+     "limits": {
+      "cpu_percent": 25,
+      "low_priority": false,
+      "max_processes": 32,
+      "memory_mb": 1024
+     },
+     "name": "Strict",
+     "network": {
+      "allow": [],
+      "block": [
+       "pastebin.com",
+       "paste.ee",
+       "hastebin.com",
+       "ghostbin.com",
+       "transfer.sh",
+       "file.io",
+       "0x0.st",
+       "ngrok.io",
+       "ngrok-free.app",
+       "ngrok.app",
+       "trycloudflare.com",
+       "requestbin.net",
+       "webhook.site",
+       "pipedream.net",
+       "interact.sh",
+       "oast.fun",
+       "burpcollaborator.net",
+       "anonfiles.com",
+       "termbin.com",
+       "serveo.net",
+       "localhost.run",
+       "duckdns.org",
+       "no-ip.com",
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
+      ],
+      "block_private": true,
+      "connected": true,
+      "mode": "allowlist"
+     },
+     "other_websites": "Other websites: refused without asking.",
+     "summary": "The tightest setting: only the websites you list (none by default), no questions asked, and a small spending limit. For sensitive files or tasks that do not need the internet.",
+     "tools": [
+      {
+       "rule": "allow",
+       "what": "Read and search files it may see"
+      },
+      {
+       "rule": "ask",
+       "what": "Create and edit files where it may write"
+      },
+      {
+       "rule": "ask",
+       "what": "Run commands (for example npm install)"
+      },
+      {
+       "rule": "ask",
+       "what": "Fetch web pages and search the web"
+      },
+      {
+       "rule": "ask",
+       "what": "Tools AgentWarden does not know"
+      }
+     ]
+    },
+    {
+     "details": [
+      "Websites: any, except sites known for leaking data. Your home network stays blocked.",
+      "AI spending limit: $5.00 for this sandbox.",
+      "Computer use: at most 2048 MB of memory, 50% of the processor and 64 programs at once.",
+      "Folders you add: read-only unless you say otherwise."
+     ],
+     "folder_access": "read",
+     "gateway": {
+      "allowed_models": [],
+      "budget_usd": 5,
+      "enabled": true,
+      "max_tokens_cap": 32000,
+      "redact": true
+     },
+     "id": "research",
+     "limits": {
+      "cpu_percent": 50,
+      "low_priority": false,
+      "max_processes": 64,
+      "memory_mb": 2048
+     },
+     "name": "Research",
+     "network": {
+      "allow": [],
+      "block": [
+       "pastebin.com",
+       "paste.ee",
+       "hastebin.com",
+       "ghostbin.com",
+       "transfer.sh",
+       "file.io",
+       "0x0.st",
+       "ngrok.io",
+       "ngrok-free.app",
+       "ngrok.app",
+       "trycloudflare.com",
+       "requestbin.net",
+       "webhook.site",
+       "pipedream.net",
+       "interact.sh",
+       "oast.fun",
+       "burpcollaborator.net",
+       "anonfiles.com",
+       "termbin.com",
+       "serveo.net",
+       "localhost.run",
+       "duckdns.org",
+       "no-ip.com",
+       "temp.sh",
+       "dpaste.com",
+       "dpaste.org",
+       "ix.io",
+       "sprunge.us",
+       "gofile.io",
+       "catbox.moe",
+       "requestbin.com",
+       "requestcatcher.com",
+       "beeceptor.com",
+       "localtunnel.me",
+       "loca.lt",
+       "oastify.com",
+       "oast.pro",
+       "oast.live",
+       "oast.site",
+       "oast.online",
+       "oast.me",
+       "dnslog.cn",
+       "canarytokens.com"
+      ],
+      "block_private": true,
+      "connected": true,
+      "mode": "blocklist"
+     },
+     "other_websites": "Other websites: allowed, except sites known for leaking data. Your home network stays blocked.",
+     "summary": "For tasks that browse the web. It can visit any website except sites known for leaking data. It sees only the folders you choose, read-only unless you change that.",
+     "tools": [
+      {
+       "rule": "allow",
+       "what": "Read and search files it may see"
+      },
+      {
+       "rule": "allow",
+       "what": "Create and edit files where it may write"
+      },
+      {
+       "rule": "ask",
+       "what": "Run commands (for example npm install)"
+      },
+      {
+       "rule": "ask",
+       "what": "Fetch web pages and search the web"
+      },
+      {
+       "rule": "ask",
+       "what": "Tools AgentWarden does not know"
+      }
+     ]
+    },
+    {
+     "details": [
+      "Websites: asks you before every website.",
+      "AI spending limit: $5.00 for this sandbox.",
+      "Computer use: at most 2048 MB of memory, 50% of the processor and 64 programs at once.",
+      "Folders you add: read-only unless you say otherwise."
+     ],
+     "folder_access": "read",
+     "gateway": {
+      "allowed_models": [],
+      "budget_usd": 5,
+      "enabled": true,
+      "max_tokens_cap": 32000,
+      "redact": true
+     },
+     "id": "custom",
+     "limits": {
+      "cpu_percent": 50,
+      "low_priority": false,
+      "max_processes": 64,
+      "memory_mb": 2048
+     },
+     "name": "Custom",
+     "network": {
+      "allow": [],
+      "block": [],
+      "block_private": true,
+      "connected": true,
+      "mode": "ask"
+     },
+     "other_websites": "Other websites: it asks you first.",
+     "summary": "Start from AgentWarden's safe defaults and set everything yourself in Advanced settings.",
+     "tools": [
+      {
+       "rule": "allow",
+       "what": "Read and search files it may see"
+      },
+      {
+       "rule": "allow",
+       "what": "Create and edit files where it may write"
+      },
+      {
+       "rule": "ask",
+       "what": "Run commands (for example npm install)"
+      },
+      {
+       "rule": "ask",
+       "what": "Fetch web pages and search the web"
+      },
+      {
+       "rule": "ask",
+       "what": "Tools AgentWarden does not know"
+      }
+     ]
+    }
+   ]
+  },
+  "/api/testlab/guard": {
+   "interrupted": null,
+   "mode": "",
+   "paused_for": null,
+   "report": null,
+   "running": null,
+   "supported": true,
+   "why": null
+  },
+  "/api/update": {
+   "can_install": false,
+   "checked": null,
+   "current": "0.3.0",
+   "error": null,
+   "latest": null,
+   "message": "Updates: this copy was not installed by Setup, so it does not update itself. Update source code with git; for the ready-made package, download the new one.",
+   "mode": "auto",
+   "notes_url": null,
+   "refused": null,
+   "state": "unsupported",
+   "test_source": false,
+   "waiting_for": null
+  },
+  "/api/vault": {
+   "caps": {
+    "file_mb": 2,
+    "files": 20000,
+    "seconds": 60
+   },
+   "dropped": 0,
+   "keys": [],
+   "limits": [
+    "AgentWarden knows the usual formats of keys. A key in another format, a short password, or a key that is encoded, encrypted or cut into pieces is not found.",
+    "It sees what an AI tool reports through its hook. What a program reads by itself, a file you attach to a request yourself, and anything read before AgentWarden was set up are not seen. A key that is not on this list may still have been read.",
+    "Hiding works in Claude Code only, for the formats AgentWarden is sure about. For the other AI tools a key is recorded and the AI is told not to pass it on.",
+    "When a tool call fails, its output cannot be hidden. When AgentWarden is not running, answers too late or is paused, nothing is hidden. Keys in an output it could not look through in time are listed as read.",
+    "Hiding a key keeps it from the AI. Claude Code itself still received it, and may keep the output in its own files on this PC.",
+    "In a sandbox the agent never gets your AI provider key: it holds a stand-in that works only through AgentWarden and ends with the sandbox. Keys inside a project folder you gave it can be read by it."
+   ],
+   "projects": [],
+   "running": null,
+   "scan": null,
+   "settings": {
+    "hide": true
+   }
+  }
+ }
+}

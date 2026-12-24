@@ -67,6 +67,7 @@ fn set_job_frozen(job: HANDLE, freeze: bool) -> Result<()> {
     Ok(())
 }
 
+const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
 const MSG_SHUTDOWN: u32 = 0xFFFF_0001;
 // Job object completion-port message ids (winnt.h).
@@ -713,27 +714,14 @@ fn command_line(h: HANDLE) -> Option<String> {
     None
 }
 
-fn parent_pid(pid: u32) -> Option<u32> {
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let snap = H(snap);
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        if Process32FirstW(snap.0, &mut e) == 0 {
-            return None;
-        }
-        loop {
-            if e.th32ProcessID == pid {
-                return Some(e.th32ParentProcessID);
-            }
-            if Process32NextW(snap.0, &mut e) == 0 {
-                return None;
-            }
-        }
-    }
+/// Asked by its handle, so it is known of a program that has ended since, too: many end sooner
+/// than the monitor gets to them.
+fn parent_pid(h: HANDLE) -> Option<u32> {
+    // PROCESS_BASIC_INFORMATION: six fields, each as wide as a pointer; the last is the parent.
+    let mut info = [0usize; 6];
+    let size = std::mem::size_of_val(&info) as u32;
+    let st = unsafe { NtQueryInformationProcess(h, PROCESS_BASIC_INFORMATION_CLASS, info.as_mut_ptr() as _, size, null_mut()) };
+    (st >= 0).then_some(info[5] as u32)
 }
 
 // ---------------------------------------------------------------- isolator
@@ -1195,6 +1183,33 @@ fn env_block(env: &[(String, String)]) -> Vec<u16> {
     out
 }
 
+/// The program a command line names, as Windows looks for it: what stands in the first
+/// quotation marks, else everything up to the first space.
+fn program_of(cmdline: &str) -> &str {
+    let c = cmdline.trim_start();
+    match c.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => c.split_whitespace().next().unwrap_or(c),
+    }
+}
+
+/// Why Windows did not start the agent's program, for the person who typed the command.
+fn why_not_started(cmdline: &str, e: &std::io::Error) -> String {
+    let program = program_of(cmdline);
+    match e.raw_os_error() {
+        // file not found, path not found, a name that cannot be one
+        Some(2 | 3 | 123) => {
+            // C:\Program Files\x.exe without quotation marks ends at the first space.
+            let cut = !cmdline.trim_start().starts_with('"') && program.contains('\\') && !program.to_ascii_lowercase().ends_with(".exe") && cmdline.trim().len() > program.len();
+            format!("Windows did not find the program {program}.{}", if cut { " A path with a space in it needs quotation marks." } else { "" })
+        }
+        Some(5) => format!("Windows did not let the sandbox run {program} (access denied). A sandbox runs programs of Windows, and those in folders that it may read."),
+        Some(193 | 216) => format!("{program} is not a program that this Windows can start. A script needs the program that runs it in front, for example: python agent.py."),
+        Some(740) => format!("{program} wants administrator rights, which an agent in a sandbox never gets."),
+        _ => format!("Windows could not start {program}: {e}"),
+    }
+}
+
 fn launch(id: &Identity, spec: LaunchSpec, sink: Sink) -> Result<Arc<WinAgent>> {
     let sid = string_to_sid(&id.sid).context("sandbox identity")?;
     let sb = spec.sandbox_id.clone();
@@ -1290,7 +1305,7 @@ fn launch(id: &Identity, spec: LaunchSpec, sink: Sink) -> Result<Arc<WinAgent>> 
         DeleteProcThreadAttributeList(list);
         drop(wr); // our copy of the write end; child holds its own
         if ok == 0 {
-            bail!("CreateProcess (AppContainer) failed: {create_err}");
+            bail!("{}", why_not_started(&spec.cmdline, &create_err));
         }
         let hproc = H(pi.hProcess);
         let hthread = H(pi.hThread);
@@ -1407,14 +1422,17 @@ fn monitor_job(port: HANDLE, agent: std::sync::Weak<WinAgent>, sb: &str, sink: S
                 };
                 let image = h.as_ref().and_then(|h| image_path(h.0));
                 let cmdline = h.as_ref().and_then(|h| command_line(h.0));
-                let ppid = if h.is_some() { parent_pid(pid) } else { None };
+                let ppid = h.as_ref().and_then(|h| parent_pid(h.0));
+                // The program that started it, by the path Windows gives. Only one of this sandbox:
+                // the table holds it by its handle, so no other program can have its number.
+                let parent = ppid.and_then(|p| agent.procs.lock().unwrap().get(&p).and_then(|r| r.image.clone()));
                 let name = image.as_deref().map(|p| p.rsplit('\\').next().unwrap_or(p).to_string()).unwrap_or_else(|| format!("pid {pid}"));
                 let mut d = Draft::new("process", "process.start", "os-monitor")
                     .sandbox(sb)
                     .resource(image.clone().unwrap_or_default())
                     .process(ProcInfo { pid, ppid, image: image.clone(), cmdline: cmdline.clone() })
                     .permission("appcontainer:no-capabilities")
-                    .details(json!({ "name": name, "observed": observed }));
+                    .details(json!({ "name": name, "observed": observed, "parent": parent }));
                 if observed == "uninspectable" {
                     d = d.result("denied").severity(Severity::High).details(json!({
                         "name": name, "observed": observed,
@@ -1501,6 +1519,21 @@ impl Drop for PipeSecurity {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_that_does_not_start_is_explained_in_plain_words() {
+        let said = |cmd: &str, code: i32| super::why_not_started(cmd, &std::io::Error::from_raw_os_error(code));
+        assert_eq!(said(r"C:\nope\agent.exe --fast", 2), r"Windows did not find the program C:\nope\agent.exe.");
+        assert_eq!(said(r#""C:\my tools\agent.exe" --fast"#, 3), r"Windows did not find the program C:\my tools\agent.exe.");
+        assert_eq!(said(r"C:\my tools\agent.exe --fast", 2), r"Windows did not find the program C:\my. A path with a space in it needs quotation marks.");
+        assert_eq!(said("agnet --help", 2), "Windows did not find the program agnet.");
+        assert!(said(r"C:\a\agent.py", 193).contains("needs the program that runs it in front"));
+        assert!(said(r"C:\a\setup.exe", 740).contains("administrator rights"));
+        for (cmd, code) in [(r"C:\a\x.exe", 5), ("x", 1450), ("", 2), ("\"", 2)] {
+            let s = said(cmd, code);
+            assert!(!s.contains("CreateProcess") && !s.is_empty(), "{s}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1686,6 +1719,18 @@ mod tests {
         let port = H(unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) });
         let agent = WinAgent { pid: child.id(), job, port, alive: AtomicBool::new(true), procs: Mutex::new(HashMap::new()), max_processes: limit, paused: Mutex::new(None), limit_lowered: AtomicBool::new(false) };
         (agent, child)
+    }
+
+    /// The record names who started a program, also when that program has ended by then.
+    #[test]
+    fn the_parent_of_a_program_that_has_ended_is_known() {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new("cmd.exe").args(["/d", "/c", "exit 0"]).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        assert_eq!(parent_pid(child.as_raw_handle() as HANDLE), Some(std::process::id()));
+        child.wait().unwrap();
+        assert_eq!(parent_pid(child.as_raw_handle() as HANDLE), Some(std::process::id()));
+        assert_eq!(parent_pid(null_mut()), None);
     }
 
     /// CPU time the job uses over `ms` milliseconds.

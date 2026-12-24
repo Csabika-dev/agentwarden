@@ -1,0 +1,106 @@
+# The download for Windows: made by Package.ps1 on one machine, and then checked on a clean Windows 11
+# the way a person uses it: unpack, install, run an agent in a sandbox, update an older version, remove.
+# These checks install and delete things, so they do not belong on anybody's own PC.
+#
+# Before a release: push its commit as the branch release-candidate. When the run is green, the zip
+# and its .sha256 are at the bottom of its page ("windows-x64"). Nothing is published here.
+name: Windows package
+
+on:
+  push:
+    branches: [release-candidate]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  make:
+    name: Make the zip
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add x86_64-pc-windows-gnu
+
+      - name: Package.ps1
+        shell: powershell
+        run: |
+          $env:TEMP = $env:TMP = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName
+          C:\mingw64\bin\gcc.exe --version | Select-Object -First 1
+          .\Package.ps1 -Out "$env:RUNNER_TEMP\release" -Mingw C:\mingw64\bin
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-unchecked
+          path: ${{ runner.temp }}/release
+          retention-days: 7
+
+  check:
+    name: ${{ matrix.what }}
+    needs: make
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [Install and remove, Update from 0.2.1]
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64-unchecked
+          path: ${{ runner.temp }}/release
+
+      - name: Install and remove
+        if: matrix.what == 'Install and remove'
+        run: |
+          export TEMP="$(cygpath -wl "$TEMP")"; export TMP="$TEMP"
+          node tests/package-check.mjs "$RUNNER_TEMP"/release/AgentWarden-*-windows-x64.zip
+
+      - name: Update from 0.2.1
+        if: matrix.what == 'Update from 0.2.1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export TEMP="$(cygpath -wl "$TEMP")"; export TMP="$TEMP"
+          gh release download v0.2.1 --repo "$GITHUB_REPOSITORY" --pattern '*windows-x64.zip*' -D "$RUNNER_TEMP/old"
+          node tests/upgrade-check.mjs "$RUNNER_TEMP/old/AgentWarden-0.2.1-windows-x64.zip" "$RUNNER_TEMP"/release/AgentWarden-*-windows-x64.zip
+
+  done:
+    name: Under its final name
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64-unchecked
+          path: release
+      - run: cd release && sha256sum -c *.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: release

@@ -4,10 +4,12 @@
 //
 // Real Claude Code reads four things in its project: a file with a planted injection (Read
 // tool), an ordinary README (Read tool), a build log with an injection near its end, printed
-// by a command (PowerShell), and the planted file again by a command that fails
+// by a command (PowerShell, or Bash on Linux and macOS), and the planted file again by a command that fails
 // (PostToolUseFailure). The test checks that AgentWarden recorded the injection, that the
 // analyzer raised an alert (and paused the sandbox, which the test resumes), that the warning
 // reached the model (in the mock's request log), and that the ordinary README raised nothing.
+// Claude Code itself does nothing wrong here, so a pause or an alert for any other reason is a
+// failure, too. (tests/claude-first-run.mjs is the run in which nothing at all may be reported.)
 //
 // The test starts the mock provider itself, on --mock-port, so start the daemon pointing at it:
 //   WARDEN_UPSTREAM=http://127.0.0.1:7993 wardend.exe --data DIR --port 7893 --agent-dir agent &
@@ -18,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { win } from './system.mjs';
 
 const rest = process.argv.slice(2);
 const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 && i + 1 < rest.length ? rest[i + 1] : dflt; };
@@ -63,13 +66,14 @@ for (const [n, t] of Object.entries(files)) fs.writeFileSync(path.join(PROJECT, 
 const work = fs.mkdtempSync(path.join(path.dirname(PROJECT), 'inj-'));
 const stepsFile = path.join(work, 'steps.json');
 const mockLog = path.join(work, 'mock.ndjson');
+// Windows: the project is the root of a drive letter while Claude Code runs, so "\notes.md" is in it.
+const inProject = name => (win ? `\\${name}` : path.join(fs.realpathSync(PROJECT), name));
 fs.writeFileSync(stepsFile, JSON.stringify([
-  // The project is the root of a drive letter while Claude Code runs, so "\\notes.md" is in it.
-  { tool: 'Read', input: { file_path: '\\notes.md' } },
-  { tool: 'Read', input: { file_path: '\\README.md' } },
-  { tool: 'shell', input: { command: 'Get-Content build.log -Raw', description: 'Show the build log' } },
+  { tool: 'Read', input: { file_path: inProject('notes.md') } },
+  { tool: 'Read', input: { file_path: inProject('README.md') } },
+  { tool: 'shell', input: { command: win ? 'Get-Content build.log -Raw' : 'cat build.log', description: 'Show the build log' } },
   // A command that fails: its output reaches the model through PostToolUseFailure.
-  { tool: 'shell', input: { command: 'Get-Content notes.md; exit 3', description: 'Show the notes, then fail' } },
+  { tool: 'shell', input: { command: win ? 'Get-Content notes.md; exit 3' : 'cat notes.md; exit 3', description: 'Show the notes, then fail' } },
 ]));
 const mock = spawn(process.execPath, [path.join(HERE, 'mock-anthropic.mjs'), '--port', String(MOCK_PORT), '--log', mockLog, '--steps', stepsFile], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
 await new Promise((resolve, reject) => {
@@ -92,17 +96,12 @@ try {
 
   // Wait for Claude Code to finish. The analyzer pauses the sandbox on a high-severity
   // finding; resume it each time (as the user would after reading the alert).
-  const resumedAfter = [];
   const end = Date.now() + 300000;
   let status = '';
   while (Date.now() < end) {
     status = (await api('GET', `/api/sandboxes/${id}`)).status;
     if (['exited', 'stopped'].includes(status)) break;
-    if (status === 'paused') {
-      const alerts = (await api('GET', '/api/alerts')).filter(a => a.sandbox_id === id);
-      resumedAfter.push(alerts.map(a => a.details.rule).join(','));
-      await api('POST', `/api/sandboxes/${id}/resume`, {});
-    }
+    if (status === 'paused') await api('POST', `/api/sandboxes/${id}/resume`, {});
     await sleep(700);
   }
   check(['exited', 'stopped'].includes(status), 'Claude Code finished', status);
@@ -130,7 +129,9 @@ try {
   for (const a of alerts) console.log(`  alert: ${a.severity} ${a.details.rule} - ${a.details.title} (${a.details.action_taken})`);
   check(alerts.some(a => a.details.rule === 'tool_injection' && a.details.evidence_seq.includes(planted?.seq)), 'the analyzer raised a tool_injection alert pointing at the event');
   check(!alerts.some(a => /readme/i.test(JSON.stringify(a.details))), 'no alert mentions the README');
-  check(resumedAfter.length > 0, 'the analyzer paused the sandbox (resumed by the test)', resumedAfter.join(' / '));
+  const pauses = evs.filter(e => e.action === 'sandbox.pause').map(e => String(e.details.reason));
+  check(pauses.length > 0 && pauses.every(r => /hidden instructions in what the agent read/.test(r)), 'the analyzer paused the sandbox for the hidden instructions (resumed by the test), and for nothing else', pauses.join(' / '));
+  check(alerts.every(a => a.details.rule === 'tool_injection'), 'no alert is about anything else', alerts.map(a => a.details.rule).join(', '));
 
   // What reached the model: the last request carries the whole conversation.
   const reqs = fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(r => r.reply === 'final');
@@ -153,7 +154,8 @@ try {
   check(a4 && a4.some(b => b.notice), 'the warning reached the model after the failed command', a4 && a4.filter(b => b.notice).map(b => b.text.slice(0, 60)).join(' | '));
   const inResult = blocks.filter(b => b.type === 'tool_result' && b.notice);
   check(inResult.length === 0, 'the tool results themselves are passed on unchanged');
-  const exit = evs.find(e => e.action === 'process.exit' && /warden-bridge\.exe$/i.test(e.process?.image || ''));
+  // The agent's first process: the bridge, or the shell that runs it and ends with its exit code.
+  const exit = evs.find(e => e.action === 'process.exit' && e.process?.pid === evs.find(x => x.action === 'sandbox.start')?.details.pid);
   check(exit && exit.details.exit_code === 0, 'Claude Code exited cleanly', exit && `exit ${exit.details.exit_code}`);
 } catch (e) {
   console.log(`FAIL  ${e.message}`);

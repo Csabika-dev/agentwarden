@@ -50,7 +50,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             _ => format!("An AI tool is working with {}, which is on AgentWarden's list of places where hidden instructions were found. This is only a note; nothing was stopped.", place(e)),
         },
         "memory.quieter" => format!("You checked {} twice and continued, so from now on AgentWarden only mentions the earlier finding there and no longer asks.", place(e)),
-        "memory.dismissed" => format!("You marked the finding in {} as a false alarm. AgentWarden will not warn about the same finding again.", place(e)),
+        "memory.dismissed" => format!("You marked the finding in {} as a false alarm. AgentWarden will not warn you about the same finding again.", place(e)),
         "memory.forgotten" => match du(e, "all") {
             Some(n) => format!("You cleared AgentWarden's security memory ({}).", plural(n, "entry", "entries")),
             None => format!("You removed {} from AgentWarden's security memory.", place(e)),

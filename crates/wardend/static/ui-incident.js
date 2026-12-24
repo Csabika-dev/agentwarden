@@ -39,14 +39,18 @@ function body(r, kind, id, close) {
     h('div', { class: `inc-verdict inc-${tone}` }, h('h3', {}, r.headline), r.summary.map(p => h('p', {}, p))),
     h('div', { class: 'inc-counts' },
       count(blocked, blocked === 1 ? 'thing blocked' : 'things blocked'),
-      count(r.got_through_total, 'got through (allowed is not safe)'),
+      // Hidden instructions are a warning, not something that was allowed.
+      !r.risky_allowed && r.warnings ? count(r.warnings, r.warnings === 1 ? 'warning' : 'warnings') : count(r.risky_allowed, r.risky_allowed === 1 ? 'risky thing allowed' : 'risky things allowed'),
+      r.tried.length ? count(r.tried.length, r.tried.length === 1 ? 'try without access' : 'tries without access') : null,
       count(changed, changed === 1 ? 'file changed' : 'files changed'),
       count(r.keys.length, r.keys.length === 1 ? 'key to replace' : 'keys to replace')),
+    r.risky_allowed ? h('p', { class: 'muted' }, 'Allowed is not the same as safe.') : null,
     h('div', {}, h('h3', {}, 'What to do now'),
       h('ol', { class: 'inc-todo' }, r.todo.map(t => h('li', {}, h('strong', {}, t.title), h('div', { class: 'muted' }, t.why), h('div', { class: 'muted' }, t.how))))),
-    r.record.chain_ok
-      ? h('p', { class: 'muted' }, `Audit log check: intact (${Number(r.record.chain_records).toLocaleString()} records). The full report lists every step, what was blocked, what got through and which files changed.`)
-      : h('div', { class: 'callout bad' }, `Audit log check: problem. ${r.record.chain_problem || ''}`),
+    h('p', { class: 'muted' }, 'The full report lists every step, what was blocked, what was allowed and which files changed.'),
+    r.record.chain_tone === 'ok'
+      ? h('p', { class: 'muted' }, `Activity record: ${r.record.chain_state}. ${r.record.chain_says}`)
+      : h('div', { class: `callout ${r.record.chain_tone === 'danger' ? 'bad' : 'warn'}` }, `Activity record: ${r.record.chain_state}. ${r.record.chain_says}`),
     h('div', { class: 'dlg-actions' },
       h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Close'),
       h('a', { class: 'btn', href: url(kind, id, { download: '1' }), download: '' }, icon('download'), 'Save as a file'),
@@ -65,7 +69,7 @@ async function open(kind, id) {
 
 AW.incident = { open, url };
 
-AW.hooks.overviewCards.push(sb => card('Incident report', 'file',
+AW.hooks.overviewCards.push(Object.assign(sb => sb.status === 'created' ? null : card('Incident report', 'file', // nothing to report before the first run
   h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'ov-incident', onclick: () => open('sandbox', sb.id) }, 'Open the report'),
-  h('p', { class: 'muted' }, 'One page about this sandbox\'s latest run, for anyone: what happened, what was blocked, what got through, which files changed and what to do now. You can print it or save it.')));
+  h('p', { class: 'muted' }, 'One page about this sandbox\'s latest run, for anyone: what happened, what was blocked, what was allowed, which files changed and what to do now. You can print it or save it.')), { at: 'report' }));
 })();

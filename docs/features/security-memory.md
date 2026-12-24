@@ -5,7 +5,7 @@ project file, on a website or in an MCP server's tool descriptions, it
 remembers **where**. The next AI tool that starts work in that place is told
 from its first step, whichever tool it is:
 
-> On 20 December 2026 Claude Code found hidden instructions in README.md here.
+> On Dec 20 Claude Code found hidden instructions in README.md here.
 
 Without this, every tool and every new session meets the same trap as if for
 the first time. With it, what Claude Code ran into on Monday protects Codex or
@@ -23,7 +23,14 @@ kept.
 
 - **This was a false alarm**: AgentWarden stops warning about that place, and
   the same finding does not come back for a year (not for this folder, not for
-  another copy of the same file). If something *different* is found there
+  another copy of the same file). For a project, AgentWarden first names the
+  files that this covers. It covers no others: when more was found there than
+  the page lists, the question says how many findings stay. If an AI tool reads
+  one of the named files in Guard mode, the light stays as it is, nothing asks
+  because of it, and the activity list says that you called it a false alarm.
+  The AI is still told to treat the text as plain text. One changed word in the
+  file, or other suspicious text next to it in what the AI tool was given, and
+  it is a finding again. If something *different* is found there
   later, it is mentioned again, but nothing asks because of it, and what you
   dismissed stays dismissed: it is no longer listed or shared as a finding.
 - **Forget**: the entry is removed and nothing is kept. If the same thing is
@@ -59,7 +66,9 @@ continue, and that happens a second time in another session, the entry becomes
 "only mentioned": AgentWarden has understood that you know about it. Only a
 "continue" for memory's own warning counts. If the session was stopped for
 another reason (it read a hostile page later) and you cleared that, the
-session carries on, but the entry keeps asking in the next one.
+session carries on, but the entry keeps asking in the next one. One click
+answers for every session that works in the folder with this warning: it goes
+from all of them, and counts as one look.
 
 Each entry shows how many sessions it made ask. An entry with a high number
 that is not a real problem (a security text, a test file) is the one to mark as
@@ -86,11 +95,11 @@ the list is empty.
   hidden text itself is never stored.
 - **Where it is kept.** In `memory\memory.json` in AgentWarden's data folder,
   on this PC only. A damaged file is set aside (renamed `.bad-<time>`) and
-  memory starts empty; that is recorded. If another program (antivirus, a
-  backup) holds the file at the moment AgentWarden starts, memory also starts
-  empty, but the file is not written over: before the first save it is moved
-  to `memory.json.unread-<time>` in the same folder, and the activity list
-  says so. To get it back, stop AgentWarden and rename it to `memory.json`.
+  memory starts empty; that is recorded, and the light is yellow until you
+  have seen it. If another program (antivirus, a backup) holds the file at the
+  moment AgentWarden starts, the light says so, nothing is written over it,
+  and AgentWarden reads it again every two seconds. Then what is in it counts,
+  and so does what was learned meanwhile.
   If a change cannot be written (disk full, file locked), the dashboard says
   so instead of "done", the activity list gets one record, and AgentWarden
   tries again every 30 seconds; until it succeeds the change lives only as
@@ -175,7 +184,7 @@ tests:
   fields ("this one blocks", "this one never ends", "this is a false alarm")
   are ignored.
 - **Only you can change memory.** Marking a false alarm, forgetting, importing
-  and exporting need the dashboard's sign-in. The security analyst's access can
+  and exporting need the dashboard's sign-in. The alert watcher's access can
   read the list and nothing else; the hook program's access is refused.
 - **A sandbox never learns what is in the store.** There is no request a
   sandboxed agent can make to read or change it, the file lives in
@@ -276,7 +285,7 @@ Only observed and shown:
   `crates/wardend/src/memory/tests.rs`. Dashboard: `crates/wardend/static/ui-memory.js`.
 - Routes (all under the dashboard's sign-in): `GET /api/memory`,
   `GET /api/memory/export` (person only), `POST /api/memory/import`
-  `{data, name?, dry_run?}`, `POST /api/memory/{id}/dismiss`,
+  `{data, name?, dry_run?}`, `POST /api/memory/{id}/dismiss` `{seen?}`,
   `DELETE /api/memory/{id}`, `DELETE /api/memory` `{confirm: true}`.
 - Audit records (category `memory`): `memory.recorded`, `memory.hit`,
   `memory.quieter`, `memory.dismissed`, `memory.forgotten`, `memory.imported`,
@@ -302,6 +311,11 @@ Only observed and shown:
   `id` for a "false alarm" button), and `crate::memory::session_checked(app,
   session_key)` says whether that look-up has finished.
 - `GET /api/memory` answers `{counts, tainted_this_week, limits, left_out:
-  {reason: count}, entries}`. A route that changed memory but could not write
+  {reason: count}, entries}`. An entry's `evidence` is what the page lists, with
+  the file's `path` in the project and the record's `seq`; `unlisted` counts the
+  files that were found there and are no longer listed (`unlisted_or_more`: at
+  least so many). `dismiss` covers the evidence whose `seq` is in `seen`, without
+  `seen` all that is listed. A file that is found while the question is open
+  stays a finding. A route that changed memory but could not write
   the file answers 500 with a plain `error`; the change is in effect until the
   daemon restarts and is retried.

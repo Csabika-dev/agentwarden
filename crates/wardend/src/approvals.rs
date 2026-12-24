@@ -7,8 +7,9 @@
 //! - At most [`MAX_PENDING_PER_SANDBOX`] distinct requests may wait per
 //!   sandbox; past that, new ones are denied at once (one rate-limited alert).
 //! - A pending request is denied as soon as the sandbox's network is
-//!   disconnected / revoked / destroyed, and `decide` refuses to allow a
-//!   request for a sandbox that is no longer connected.
+//!   disconnected / revoked / destroyed or its agent has ended, and `decide`
+//!   refuses to allow a request for a sandbox that is no longer connected, or
+//!   whose agent no longer runs.
 //! - "Always allow" stores an exact-host rule (`=host`), never a suffix rule.
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -19,6 +20,7 @@ use tokio::sync::{oneshot, watch};
 use warden_core::event::{Draft, Severity};
 use warden_core::policy::{exact_host_rule, Decision};
 
+use crate::asks::Written;
 use crate::state::{AppRef, Pending, Sandbox};
 
 pub const TIMEOUT: Duration = Duration::from_secs(120);
@@ -27,9 +29,11 @@ pub const MAX_PENDING_PER_SANDBOX: usize = 8;
 const FLOOD_ALERT_EVERY: Duration = Duration::from_secs(60);
 
 /// Followers of a pending approval (same sandbox+host+port) wait on this
-/// channel, keyed by the pending id; the leader publishes the final answer.
-fn shared() -> &'static Mutex<HashMap<String, watch::Sender<Option<bool>>>> {
-    static S: OnceLock<Mutex<HashMap<String, watch::Sender<Option<bool>>>>> = OnceLock::new();
+/// channel, keyed by the pending id; the leader publishes how it ended.
+type Shared = HashMap<String, watch::Sender<Option<Result<(), String>>>>;
+
+fn shared() -> &'static Mutex<Shared> {
+    static S: OnceLock<Mutex<Shared>> = OnceLock::new();
     S.get_or_init(Default::default)
 }
 
@@ -73,8 +77,8 @@ impl Drop for Guard<'_> {
 }
 
 enum Role {
-    Leader(String, oneshot::Receiver<bool>),
-    Follower(watch::Receiver<Option<bool>>),
+    Leader(String, oneshot::Receiver<Result<bool, String>>, Written),
+    Follower(watch::Receiver<Option<Result<(), String>>>),
     Refused(usize),
 }
 
@@ -103,13 +107,13 @@ pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requeste
                     Role::Refused(n)
                 } else {
                     let (tx, rx) = oneshot::channel();
-                    let id = warden_core::short_id();
+                    let (id, written) = (warden_core::short_id(), Written::default());
                     g.insert(
                         id.clone(),
-                        Pending { id: id.clone(), sandbox_id: sandbox_id.into(), host: host_lc.clone(), port, created: warden_core::now_rfc3339(), created_at: Instant::now(), tx: Some(tx) },
+                        Pending { id: id.clone(), sandbox_id: sandbox_id.into(), host: host_lc.clone(), port, created: warden_core::now_rfc3339(), created_at: Instant::now(), written: written.clone(), tx: Some(tx) },
                     );
                     shared().lock().unwrap().insert(id.clone(), watch::channel(None).0);
-                    Role::Leader(id, rx)
+                    Role::Leader(id, rx, written)
                 }
             }
         }
@@ -143,16 +147,13 @@ pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requeste
                 }
             })
             .await;
-            let v = *rx.borrow();
-            if v == Some(true) {
-                Ok(())
-            } else {
-                Err("denied by user (or approval timed out / sandbox disconnected)".into())
-            }
+            let v = rx.borrow().clone();
+            v.unwrap_or_else(|| Err("nobody answered the question before it was gone".into()))
         }
-        Role::Leader(id, rx) => {
+        Role::Leader(id, rx, written) => {
             let _guard = Guard { app, id: id.clone() };
             app.record(requested);
+            written.done();
             let sb = app.sandbox(sandbox_id);
             let mut conn = sb.as_ref().map(|s| s.connected.subscribe());
             let disconnected = async {
@@ -165,45 +166,53 @@ pub async fn ask(app: &AppRef, sandbox_id: &str, host: &str, port: u16, requeste
                 Decided(bool),
                 Timeout,
                 Disconnected,
-                Cancelled,
+                TakenBack(String),
             }
             let end = tokio::select! {
-                r = tokio::time::timeout(TIMEOUT, rx) => match r { Ok(Ok(v)) => End::Decided(v), Ok(Err(_)) => End::Cancelled, Err(_) => End::Timeout },
+                // The answer first: a question that is taken back knows why, and the network
+                // is cut a moment later for the same reason.
+                biased;
+                r = tokio::time::timeout(TIMEOUT, rx) => match r {
+                    Ok(Ok(Ok(v))) => End::Decided(v),
+                    Ok(Ok(Err(why))) => End::TakenBack(why),
+                    Ok(Err(_)) => End::TakenBack("nobody answered the question before it was gone".into()),
+                    Err(_) => End::Timeout,
+                },
                 _ = disconnected => End::Disconnected,
             };
             // Whoever removes the entry first owns the audit record for it.
             let removed = app.approvals.lock().unwrap().remove(&id);
-            let (ok, reason) = match end {
-                End::Decided(v) => (v, "denied by user"),
-                End::Timeout => (false, "no answer within 120 s; denied by default"),
+            let answer: Result<(), String> = match end {
+                End::Decided(true) => Ok(()),
+                End::Decided(false) => Err("denied by user".into()),
+                End::Timeout => Err("no answer within 120 s; denied by default".into()),
                 // [lockdown] say what really cut it off
-                End::Disconnected if sb.as_deref().is_some_and(crate::lockdown::holds) => (false, "lockdown is on; request denied"),
-                End::Disconnected => (false, "sandbox network was disconnected; request denied"),
-                End::Cancelled => (false, "approval was cancelled"),
+                End::Disconnected if sb.as_deref().is_some_and(crate::lockdown::holds) => Err("lockdown is on; request denied".into()),
+                End::Disconnected => Err("sandbox network was disconnected; request denied".into()),
+                End::TakenBack(why) => Err(why),
             };
-            if removed.is_some() {
+            if let (Some(_), Err(reason)) = (&removed, &answer) {
                 app.record(
                     Draft::new("approval", "approval.decided", "daemon").sandbox(sandbox_id).resource(format!("{host_lc}:{port}")).result("denied").severity(Severity::Low)
                         .details(json!({ "allow": false, "reason": reason })),
                 );
             }
             if let Some(tx) = shared().lock().unwrap().remove(&id) {
-                tx.send_replace(Some(ok));
+                tx.send_replace(Some(answer.clone()));
             }
-            if ok {
-                Ok(())
-            } else {
-                Err(reason.to_string())
-            }
+            answer
         }
     }
 }
 
+/// `suspicious`: the listed site this address belongs to, if it is often used to pass data to
+/// strangers (null: it is on no such list, which does not make it safe).
 pub fn list(app: &AppRef) -> Vec<Value> {
     let g = app.approvals.lock().unwrap();
     let mut v: Vec<Value> = g
         .values()
         .map(|p| json!({ "id": p.id, "sandbox_id": p.sandbox_id, "kind": "network", "host": p.host, "port": p.port, "created": p.created,
+                        "suspicious": warden_core::policy::is_suspicious_domain(&p.host),
                         "expires_in_s": TIMEOUT.saturating_sub(p.created_at.elapsed()).as_secs() }))
         .collect();
     v.sort_by(|a, b| a["created"].as_str().cmp(&b["created"].as_str()).then(a["id"].as_str().cmp(&b["id"].as_str())));
@@ -214,10 +223,13 @@ pub fn list(app: &AppRef) -> Vec<Value> {
 /// accepted once. Returns false if no such pending approval.
 pub fn decide(app: &AppRef, id: &str, allow: bool, remember: bool) -> bool {
     let Some(p) = app.approvals.lock().unwrap().remove(id) else { return false };
+    p.written.wait();
     let Pending { sandbox_id: sid, host, port, tx, .. } = p;
     let sb = app.sandbox(&sid);
-    // A late click must never reopen a door the user (or the analyzer) closed.
-    let live = sb.as_deref().map(sandbox_live).unwrap_or(false);
+    // A late click must never reopen a door the user (or the analyzer) closed, and never say
+    // yes for an agent that is gone: "always" would hold for the next one.
+    let over = sb.as_deref().is_some_and(|sb| matches!(sb.status().as_str(), "stopped" | "exited"));
+    let live = !over && sb.as_deref().map(sandbox_live).unwrap_or(false);
     let effective = allow && live;
     let mut rule = None;
     if remember && (live || !allow) {
@@ -238,13 +250,14 @@ pub fn decide(app: &AppRef, id: &str, allow: bool, remember: bool) -> bool {
     app.record(
         Draft::new("approval", "approval.decided", "user").sandbox(&sid).resource(format!("{host}:{port}")).result(if effective { "ok" } else { "denied" })
             .details(if allow && !effective {
-                json!({ "allow": false, "requested_allow": true, "remember": false, "reason": "sandbox network is disconnected, revoked or destroyed; request denied" })
+                let why = if over { "the agent no longer runs, so your answer was not applied" } else { "sandbox network is disconnected, revoked or destroyed; request denied" };
+                json!({ "allow": false, "requested_allow": true, "remember": false, "reason": why })
             } else {
                 json!({ "allow": allow, "remember": remember, "rule": rule })
             }),
     );
     if let Some(tx) = tx {
-        let _ = tx.send(effective);
+        let _ = tx.send(Ok(effective));
     }
     if rule.is_some() {
         if let Some(sb) = &sb {
@@ -272,19 +285,20 @@ fn settle_by_policy(app: &AppRef, sb: &Sandbox) {
         ids.into_iter().filter_map(|(id, a)| g.remove(&id).map(|p| (p, a))).collect()
     };
     for (mut p, allow) in settled {
+        p.written.wait();
         app.record(
             Draft::new("approval", "approval.decided", "daemon").sandbox(&p.sandbox_id).resource(format!("{}:{}", p.host, p.port)).result(if allow { "ok" } else { "denied" })
                 .details(json!({ "allow": allow, "reason": "answered by a remembered rule" })),
         );
         if let Some(tx) = p.tx.take() {
-            let _ = tx.send(allow);
+            let _ = tx.send(Ok(allow));
         }
     }
 }
 
-/// Denies and removes every pending approval of a sandbox (disconnect,
-/// revoke, terminate, destroy, or a "deny all" button). Returns the count.
-#[allow(dead_code)] // for sandbox.rs (disconnect/revoke/terminate/destroy) and a deny-all API route
+/// Takes back every open question of a sandbox (its agent was stopped or has ended, its
+/// permissions were taken back, it is deleted, lockdown). Whoever waits gets a no with this
+/// reason, not a "you said no". Returns how many there were.
 pub fn cancel_for(app: &AppRef, sandbox_id: &str, reason: &str) -> usize {
     let gone: Vec<Pending> = {
         let mut g = app.approvals.lock().unwrap();
@@ -293,12 +307,13 @@ pub fn cancel_for(app: &AppRef, sandbox_id: &str, reason: &str) -> usize {
     };
     let n = gone.len();
     for mut p in gone {
+        p.written.wait();
         app.record(
             Draft::new("approval", "approval.decided", "daemon").sandbox(&p.sandbox_id).resource(format!("{}:{}", p.host, p.port)).result("denied").severity(Severity::Low)
                 .details(json!({ "allow": false, "reason": reason })),
         );
         if let Some(tx) = p.tx.take() {
-            let _ = tx.send(false);
+            let _ = tx.send(Err(reason.to_string()));
         }
     }
     n
@@ -418,6 +433,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_says_when_the_site_is_known_for_leaks() {
+        let app = app("appr-suspicious");
+        let _sb = sandbox(&app, "s1", NetworkPolicy::default());
+        let asks = [spawn_ask(&app, "files.transfer.sh", 443), spawn_ask(&app, "example.com", 443)];
+        wait_pending(&app, 2).await;
+        let of = |host: &str| list(&app).into_iter().find(|a| a["host"] == host).unwrap()["suspicious"].clone();
+        assert_eq!((of("files.transfer.sh"), of("example.com")), (json!("transfer.sh"), Value::Null));
+        for a in list(&app) {
+            decide(&app, a["id"].as_str().unwrap(), false, false);
+        }
+        for a in asks {
+            assert!(a.await.unwrap().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn cap_per_sandbox_and_disconnect_denies_pending() {
         let app = app("appr-cap");
         let sb = sandbox(&app, "s1", NetworkPolicy::default());
@@ -453,7 +484,34 @@ mod tests {
         let a = spawn_ask(&app, "a.example", 443);
         let b = spawn_ask(&app, "b.example", 443);
         wait_pending(&app, 2).await;
-        assert_eq!(cancel_for(&app, "s1", "user denied all"), 2);
-        assert!(a.await.unwrap().is_err() && b.await.unwrap().is_err());
+        let same = spawn_ask(&app, "a.example", 443); // waits for the same card
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(cancel_for(&app, "s1", "the agent was stopped"), 2);
+        // Nobody said no here, and no entry says that somebody did.
+        for t in [a, b, same] {
+            assert_eq!(t.await.unwrap(), Err("the agent was stopped".to_string()));
+        }
+        let log = app.audit.query(&warden_core::audit::Filter { category: Some("approval".into()), ..Default::default() });
+        let ends: Vec<_> = log.iter().filter(|e| e.action == "approval.decided").map(|e| (e.source.as_str(), e.result.as_str(), e.details["reason"].as_str().unwrap_or(""))).collect();
+        assert_eq!(ends, [("daemon", "denied", "the agent was stopped"); 2]);
+    }
+
+    #[tokio::test]
+    async fn a_yes_for_an_agent_that_is_gone_allows_and_remembers_nothing() {
+        for (status, no) in [("stopped", false), ("exited", true)] {
+            let app = app("appr-gone");
+            let sb = sandbox(&app, "s1", NetworkPolicy::default());
+            let a = spawn_ask(&app, "example.com", 443);
+            wait_pending(&app, 1).await;
+            sb.set_status(status);
+            let id = list(&app)[0]["id"].as_str().unwrap().to_string();
+            // "Always block" still counts: it only makes the sandbox stricter.
+            assert!(decide(&app, &id, !no, true));
+            assert!(a.await.unwrap().is_err());
+            let net = sb.meta.read().unwrap().network.clone();
+            assert_eq!((net.allow.len(), net.block.len()), (0, no as usize), "{status}");
+            let e = app.audit.query(&warden_core::audit::Filter { category: Some("approval".into()), ..Default::default() }).into_iter().find(|e| e.action == "approval.decided").unwrap();
+            assert_eq!((e.result.as_str(), e.details["reason"].as_str()), ("denied", (!no).then_some("the agent no longer runs, so your answer was not applied")));
+        }
     }
 }

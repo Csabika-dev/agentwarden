@@ -6,13 +6,14 @@
 'use strict';
 const AW = window.AW;
 if (!AW) return;
-const { h, api, act, icon, slot, slotDiv, fmtAgo, fmtDateTime } = AW;
+const { h, api, act, icon, slot, slotDiv, when, fmtAgo } = AW;
 // A card whose parts keep the same distance from each other.
 const card = (title, iconName, actions, ...body) => AW.card(title, iconName, actions, h('div', { class: 'stack' }, ...body));
 const PAGE = 'vault';
+const fold = AW.fold || ((key, label, ...kids) => h('details', {}, h('summary', {}, label), ...kids));
 
-// data: the answer of GET /api/vault; folder: what is typed in the box; open: fold-outs.
-const st = { data: null, error: null, loading: false, at: 0, folder: null, refused: null, open: {}, showReplaced: false };
+// data: the answer of GET /api/vault; folder: what is typed in the box.
+const st = { data: null, error: null, loading: false, at: 0, folder: null, refused: null };
 const plural = (n, one, many) => `${Number(n || 0).toLocaleString()} ${Number(n) === 1 ? one : many}`;
 const redraw = () => { if (AW.S.view === PAGE) AW.updateMounted(); };
 
@@ -74,10 +75,11 @@ function searchCard() {
         h('input', { class: 'input mono', id: 'vaultFolder', 'data-fkey': 'vault-folder', value: st.folder, spellcheck: 'false', autocomplete: 'off', oninput: ev => { st.folder = ev.currentTarget.value; } })),
       h('button', { type: 'submit', class: 'btn btn-primary', 'data-fkey': 'vault-search', style: 'align-self:flex-end', disabled: !!running }, icon('search'), 'Look for keys')),
     st.refused ? h('div', { class: 'callout bad', role: 'alert' }, st.refused) : null,
-    known.length ? h('div', { class: 'row', style: 'flex-wrap:wrap' }, h('span', { class: 'faint' }, 'Projects your AI tools used:'),
-      known.map(p => h('button', { type: 'button', class: 'btn btn-sm', key: p, title: p, disabled: !!running, onclick: () => { st.folder = p; search(p); } }, icon('folder'), AW.trunc(AW.base(p), 40)))) : null,
+    known.length ? h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Projects your AI tools used:'),
+      known.map(p => h('button', { type: 'button', class: 'btn btn-sm', style: 'max-width:100%', key: p, 'data-fkey': 'vault-in-' + p, title: p, disabled: !!running, onclick: () => { st.folder = p; search(p); } }, icon('folder'),
+        h('span', { style: 'min-width:0;overflow:hidden;text-overflow:ellipsis' }, AW.trunc(AW.base(p), 40))))) : null,
     running ? h('p', { class: 'muted', role: 'status' }, `Looking in ${running.folder}…`) : null,
-    h('p', { class: 'faint' }, `One search looks at up to ${Number(c.files || 0).toLocaleString()} files of up to ${c.file_mb || 0} MB each and stops after ${c.seconds || 0} seconds. Links and files kept only in a cloud service are not opened.`));
+    h('p', { class: 'hint' }, `One search looks at up to ${Number(c.files || 0).toLocaleString()} files of up to ${c.file_mb || 0} MB each and stops after ${c.seconds || 0} seconds. Links and files kept only in a cloud service are not opened.`));
 }
 
 // The places of the search, one block per key.
@@ -101,17 +103,17 @@ function leftOut(r) {
   return parts;
 }
 
-const place = f => h('li', { key: f.file + f.line }, h('span', { class: 'mono', style: 'overflow-wrap:anywhere' }, f.file), h('span', { class: 'faint' }, ` line ${f.line}` + (f.count > 1 ? `, ${f.count} times in this file` : '')));
+const place = f => h('li', { key: f.file + f.line }, h('span', { class: 'mono', style: 'overflow-wrap:anywhere' }, f.file), h('span', { class: 'muted' }, ` line ${f.line}` + (f.count > 1 ? `, ${f.count} times in this file` : '')));
 
 function foundBlock(places) {
   const f = places[0];
   return h('div', { class: 'callout' + (f.sure ? ' warn' : ''), key: f.key },
     h('div', { class: 'stack' },
-      h('div', { class: 'row', style: 'flex-wrap:wrap' }, h('strong', {}, cap(f.label)), h('span', { class: 'faint mono', title: 'A fingerprint: the same key has the same one everywhere here. It says nothing about the key.' }, f.key),
+      h('div', { class: 'row' }, h('strong', {}, cap(f.label)), h('span', { class: 'faint mono', title: 'A fingerprint: the same key has the same one everywhere here. It says nothing about the key.' }, f.key),
         f.seen ? h('span', { class: 'badge sev sev-medium' }, icon('eye'), 'Came up in an AI session') : null),
       h('ul', { style: 'margin:0;padding-left:20px;font-size:13px' }, places.slice(0, 10).map(place)),
-      places.length > 10 ? h('div', { class: 'faint' }, `and ${places.length - 10} more places`) : null,
-      fold('how-' + f.key, 'How to replace it', h('p', {}, f.how))));
+      places.length > 10 ? h('div', { class: 'muted' }, `and ${places.length - 10} more places`) : null,
+      fold('vault-how-' + f.key, 'How to replace it', h('p', {}, f.how))));
 }
 
 function resultCard() {
@@ -122,16 +124,16 @@ function resultCard() {
   const out = leftOut(r);
   const c = (st.data && st.data.caps) || {};
   return card('What the last search found', 'list', null,
-    h('p', { class: 'muted', title: fmtDateTime(r.started) }, `${r.folder}, ${fmtAgo(r.started)}: `, plural(r.files, 'file', 'files'), ' looked at.'),
+    h('p', { class: 'muted', style: 'overflow-wrap:anywhere' }, `${r.folder}, `, when(r.started, fmtAgo), ': ', plural(r.files, 'file', 'files'), ' looked at.'),
     r.stopped ? h('div', { class: 'callout warn' }, `Not everything was looked at. ${(STOPPED[r.stopped] || (() => 'It stopped at a limit.'))(c)} Choose a smaller folder to see the rest.`) : null,
     !all.length ? h('p', {}, icon('check'), ' No key in a format AgentWarden knows, in what it looked at.') : null,
     sure.length ? h('div', { class: 'stack' },
       h('p', {}, `${plural(sure.length, 'key lies', 'keys lie')} in plain text. Move ${sure.length === 1 ? 'it' : 'them'} out of the project (for example into a password manager or your system's environment variables), and replace ${sure.length === 1 ? 'it' : 'each one'} if the project was ever shared or an AI tool read it.`),
       sure.map(foundBlock)) : null,
-    maybe.length ? fold('maybe', `${plural(maybe.length, 'more value looks', 'more values look')} like a key or password`, h('div', { class: 'stack' },
+    maybe.length ? fold('vault-maybe', `${plural(maybe.length, 'more value looks', 'more values look')} like a key or password`, h('div', { class: 'stack' },
       h('p', { class: 'muted' }, 'These stand next to a name like PASSWORD or TOKEN and look random. Some may be harmless.'), maybe.map(foundBlock))) : null,
     r.more ? h('p', { class: 'muted' }, `${plural(r.more, 'more place is', 'more places are')} not listed: the list holds 500.`) : null,
-    out.length ? h('p', { class: 'faint' }, 'Not looked at: ' + out.join('; ') + '.') : null);
+    out.length ? h('p', { class: 'hint' }, 'Not looked at: ' + out.join('; ') + '.') : null);
 }
 
 // ---------------------------------------------------------------- what AI tools have seen
@@ -144,7 +146,7 @@ function sessionLine(p) {
   const from = p.file ? [p.place === 'search' ? 'a search in ' : '', h('span', { class: 'mono', style: 'overflow-wrap:anywhere' }, p.file)] : PLACES[p.place] || PLACES.tool;
   return h('li', { key: p.origin + p.session },
     p.hidden ? 'Hidden from ' : '', p.hidden ? (p.tool || 'the AI tool') + ' in ' : who + ' got it from ', from,
-    h('span', { class: 'faint', title: fmtDateTime(p.last) }, ` ${fmtAgo(p.last)}` + (p.count > 1 ? `, ${p.count} times` : '')));
+    h('span', { class: 'muted' }, ' ', when(p.last, fmtAgo), (p.count > 1 ? `, ${p.count} times` : '')));
 }
 
 async function mark(k, replaced) {
@@ -160,12 +162,12 @@ function keyBlock(k) {
   const more = k.sessions - k.places.length;
   return h('div', { class: 'callout' + (k.replaced ? '' : k.read && k.sure ? ' bad' : ''), key: k.key },
     h('div', { class: 'stack' },
-      h('div', { class: 'row', style: 'flex-wrap:wrap' }, h('strong', {}, cap(k.label)), h('span', { class: 'faint mono', title: 'A fingerprint: the same key has the same one everywhere here. It says nothing about the key.' }, k.key),
+      h('div', { class: 'row' }, h('strong', {}, cap(k.label)), h('span', { class: 'faint mono', title: 'A fingerprint: the same key has the same one everywhere here. It says nothing about the key.' }, k.key),
         k.replaced ? h('span', { class: 'badge' }, icon('check'), 'You replaced it')
           : k.read ? h('span', { class: 'badge sev ' + (k.sure ? 'sev-high' : 'sev-low') }, icon('eye'), k.sure ? 'Read' : 'Read, maybe a key')
             : h('span', { class: 'badge' }, icon('lock'), 'Hidden from the AI')),
       h('ul', { style: 'margin:0;padding-left:20px;font-size:13px' }, k.places.map(sessionLine)),
-      more > 0 ? h('div', { class: 'faint' }, `and ${plural(more, 'more session', 'more sessions')}`) : null,
+      more > 0 ? h('div', { class: 'muted' }, `and ${plural(more, 'more session', 'more sessions')}`) : null,
       h('div', {}, h('strong', {}, 'How to replace it: '), k.how),
       h('div', { class: 'row' }, k.replaced
         ? h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'vault-back-' + k.key, onclick: () => mark(k, false) }, 'Put it back on the list')
@@ -181,15 +183,15 @@ function seenCard() {
   if (!d) return null;
   const list = open(), done = keys().filter(k => k.replaced);
   const read = list.filter(k => k.read && k.sure), hidden = list.filter(k => !k.read && k.sure), maybe = list.filter(k => !k.sure);
-  const group = (title, text, l) => (l.length ? h('div', { class: 'stack' }, h('strong', {}, title), h('p', { class: 'muted', style: 'margin:0' }, text), l.map(keyBlock)) : null);
+  const group = (title, text, l) => (l.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, h('h3', { class: 'sub-title', style: 'margin:0' }, title), h('p', { class: 'muted', style: 'margin:0' }, text), l.map(keyBlock)) : null);
   return card('Keys your AI tools have seen', 'eye', null,
     h('p', {}, 'When a tool gives an AI tool or a sandboxed agent something with a key in it, AgentWarden notes which key and where, never the key itself. If you do not trust what happened in that session, replace the key.'),
     !list.length ? h('p', {}, icon('check'), done.length ? ' Nothing open: you replaced every key on the list.' : ' No key has come up so far.') : null,
     group(plural(read.length, 'key to replace', 'keys to replace'), 'Read by the AI or by a sandboxed agent.', read),
     group(`${plural(hidden.length, 'key', 'keys')} hidden from the AI`, 'The AI did not read this, but the AI tool itself received it and may keep it in its own files on this PC. Replacing is the safe choice.', hidden),
-    maybe.length ? fold('seen-maybe', `${plural(maybe.length, 'value', 'values')} that may be a key or password`, h('div', { class: 'stack' }, maybe.map(keyBlock))) : null,
-    done.length ? fold('done', `Replaced (${done.length})`, h('div', { class: 'stack' }, done.map(keyBlock))) : null,
-    d.dropped ? h('p', { class: 'faint' }, `${plural(d.dropped, 'older entry was', 'older entries were')} dropped: the list holds the newest 2,000.`) : null);
+    maybe.length ? fold('vault-seen-maybe', `${plural(maybe.length, 'value', 'values')} that may be a key or password`, h('div', { class: 'stack' }, maybe.map(keyBlock))) : null,
+    done.length ? fold('vault-done', `Replaced (${done.length})`, h('div', { class: 'stack' }, done.map(keyBlock))) : null,
+    d.dropped ? h('p', { class: 'hint' }, `${plural(d.dropped, 'older entry was', 'older entries were')} dropped: the list holds the newest 2,000.`) : null);
 }
 
 // ---------------------------------------------------------------- hiding, and the limits
@@ -208,7 +210,7 @@ function hideCard() {
   if (!d) return null;
   const on = !!(d.settings && d.settings.hide);
   return card('Hide keys from Claude Code', 'lock', null,
-    h('div', { class: 'row', style: 'flex-wrap:wrap' }, h('span', { class: 'badge' }, on ? 'On' : 'Off'),
+    h('div', { class: 'row', style: 'flex-wrap:nowrap;align-items:flex-start' }, h('span', { class: 'badge' + (on ? ' st-working' : '') }, on ? 'On' : 'Off'),
       h('span', {}, on ? 'A key in what Claude Code reads is replaced by a note before the AI sees it.' : 'Claude Code reads keys as they are. They are still noted above.')),
     h('p', { class: 'muted' }, 'Your files are not changed, and programs that Claude Code starts still use the real key. If Claude Code tries to write the note into a file where the key belongs, AgentWarden stops that. For your other AI tools this is not possible: AgentWarden notes the key and tells the AI not to pass it on.'),
     h('div', { class: 'row' }, on
@@ -216,14 +218,9 @@ function hideCard() {
       : h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-fkey': 'vault-hide-on', onclick: () => setHide(true) }, 'Hide keys')));
 }
 
-function fold(id, title, ...body) {
-  return h('details', { class: 'adv', key: 'fold-' + id, open: !!st.open[id], ontoggle: ev => { st.open[id] = ev.currentTarget.open; } },
-    h('summary', {}, icon('chevron'), title), h('div', { class: 'adv-body' }, ...body));
-}
-
 function limitsCard() {
   const l = (st.data && st.data.limits) || [];
-  return l.length ? fold('limits', 'What this cannot do', h('ul', { style: 'margin:0;padding-left:20px' }, l.map(x => h('li', { key: x }, x)))) : null;
+  return l.length ? fold('vault-limits', 'What this cannot do', h('ul', { class: 'plain' }, l.map(x => h('li', { key: x }, x)))) : null;
 }
 
 function stateCard() {
@@ -234,8 +231,8 @@ function stateCard() {
 
 AW.registerPage(PAGE, 'Keys', {
   mount(el) {
-    el.append(h('div', { class: 'stack' }, h('h1', { style: 'font-size:20px' }, 'Keys and passwords'),
-      slotDiv('vault-state'), slotDiv('vault-seen'), slotDiv('vault-search'), slotDiv('vault-result'), slotDiv('vault-hide'), slotDiv('vault-limits')));
+    el.append(h('h1', {}, 'Keys and passwords'),
+      slotDiv('vault-state'), slotDiv('vault-seen'), slotDiv('vault-search'), slotDiv('vault-result'), slotDiv('vault-hide'), slotDiv('vault-limits'));
     load(true);
   },
   update(el) {

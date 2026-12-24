@@ -4,7 +4,8 @@ Lockdown is the emergency stop. One click, and
 
 - every sandbox is **frozen** (suspended, not killed, so unsaved work survives) and its network
   and AI access are cut; the MCP servers of a sandbox are stopped;
-- every question that was waiting for you is answered **"no"**;
+- every question that was waiting for you in AgentWarden is answered **"no"**. A question that is already
+  open **in an AI tool**, for example in Claude Code, stays there: answer it with **No** yourself;
 - every AI tool that AgentWarden protects in Guard mode is **told to stop**: anything that is not
   plain reading of files or searching in them is refused when the tool asks;
 - nothing new can be started, resumed or loosened in the dashboard.
@@ -15,12 +16,13 @@ Use it when something looks wrong and you want everything to hold still while yo
 
 ## How to use it
 
-**Start.** Click **Lockdown: stop everything** on the Protection page, or choose it in the tray
-icon's menu. There is no "are you sure": it destroys nothing, and a second is too long in an
-emergency. A red banner appears above every page. If a sandbox could not be frozen, the banner
-names it; the Protection page lists what happened to every sandbox. If no AI tool outside a
-sandbox is protected by AgentWarden, the banner and the switch say that lockdown stops sandboxes
-only.
+**Start.** Click **Lockdown: stop new actions** on the Protection page or in the tray icon's menu.
+There is no "are you sure": it destroys nothing, and a second is too long in an
+emergency. A red banner appears above every page but Protection: there the light says since when
+lockdown is on and what it does, names every sandbox that could not be paused, says what to do with a
+question that is open in an AI tool, and has the button
+**End lockdown**; what still works and what lockdown cannot stop is one click away. If no AI tool
+outside a sandbox is protected by AgentWarden, it says that lockdown stops sandboxes only.
 
 **While it is on** you can still look at everything (audit log, files, changes, alerts), stop a
 sandbox for good, undo what a protected AI tool changed (Undo on the Protection page puts files
@@ -36,9 +38,11 @@ the lockdown froze; it lists them by name and asks first.
 
 **If you cannot reach the dashboard.** Lockdown never locks you out of your own PC:
 
-1. Delete the file `lockdown.json` in AgentWarden's data folder (the folder `warden-data` next
-   to `AgentWarden.ps1`, unless you chose another one). From this moment AI tools outside a
-   sandbox are no longer refused when AgentWarden is not running.
+1. Delete the file `lockdown.json` in AgentWarden's data folder. From this moment AI tools outside
+   a sandbox are no longer refused when AgentWarden is not running. The folder is
+   `%LOCALAPPDATA%\AgentWarden` on Windows, `~/.local/share/agentwarden/data` on Linux and
+   `~/Library/Application Support/AgentWarden/data` on a Mac. If you start AgentWarden with
+   `AgentWarden.ps1`, it is `warden-data` next to that file, and if you chose a folder, that one.
 2. Stop AgentWarden if it is still running (quit it from the tray icon, or end `wardend.exe`
    in Task Manager), and start it again.
 
@@ -71,8 +75,9 @@ Starting does the fast and important things first:
    servers again (many agents do that only when they are started again).
    An agent that is **just being started or resumed** in the moment you click is caught as
    well: the start stops it again, the resume freezes it again, and both answer with an error.
-3. **Questions.** Every waiting network question and agent question is answered "no", and no new
-   one is shown.
+3. **Questions.** Every network question and agent question that waits in AgentWarden, and every
+   question it asks for a protected AI tool, is answered "no" (`questions_denied` in the record is how many),
+   and no new one is shown.
 4. **The record.** `lockdown.started` is written to the audit log with the numbers and the log's
    current head, and the log is anchored. This runs on its own thread: a slow log or a slow
    Windows Event Log cannot delay steps 1 to 3.
@@ -86,7 +91,8 @@ While lockdown is on:
   Guard mode pause too, and when the daemon cannot be reached: the hook program then reads the
   lockdown file itself. The yeses a person gave in Guard sessions are taken back, open Guard
   questions are answered "no", and a Guard mode pause ends (`guard.resumed` with `by:
-  "lockdown"`); ending lockdown does not start it again. An action whose files were still being
+  "lockdown"`); ending lockdown does not start it again. A yes to a question that was open in the
+  tool itself is recorded with `asked_before_lockdown: true` and holds for that one step only. An action whose files were still being
   copied when lockdown started is refused too. What the fixed rules block anyway is recorded as
   their block (`decided_by: "rule"`), so it still counts against the tool. A refusal by lockdown does not lower the tool's trust score and
   is not listed as "blocked" in the incident report (the summary says how many were refused).
@@ -99,7 +105,7 @@ While lockdown is on:
   a change already put back is skipped with "lockdown is on", since undoing it would bring
   back what the AI tool wrote),
   and removing protection from a tool. Everything else gets HTTP 423. The hook program
-  and the security analyst keep working; the analyst can still only pause or stop.
+  and the alert watcher keep working; the alert watcher can still only pause or stop.
 - **No sandbox can be started or resumed**, also not by a schedule or another part of the daemon.
 
 Ending waits until `lockdown.started` is in the audit log, removes the file, lifts the flag, and
@@ -130,7 +136,7 @@ dashboard and refused actions of protected AI tools are only counted; the counts
 ### For the tray icon and other clients
 
 All three routes need the signed-in person's token; the two `POST`s also need the header
-`X-Warden: 1`. The analyst's token and the hook program's token get 403. Neither a hook nor
+`X-Warden: 1`. The alert watcher's token and the hook program's token get 403. Neither a hook nor
 anything inside a sandbox can start or end lockdown.
 
 | Route | Body | Answer |
@@ -162,7 +168,7 @@ records do not explain. `lost` is `{cause, at, seq}` (and `os_error`) after a st
 the lockdown gone, until the next lockdown starts. `file_left` is true while the file of an
 ended lockdown could not be deleted.
 
-For the tray menu: show "Lockdown: stop everything" when `on` is false and "End lockdown" when it
+For the tray menu: show "Lockdown: stop new actions" when `on` is false and "End lockdown" when it
 is true; send `{"by":"tray"}`. The tray does this, and shows a padlock icon while lockdown is on.
 `Setup.ps1 -Uninstall` deletes `lockdown.json` from a data folder it keeps.
 
@@ -171,20 +177,22 @@ the file alone, and `warden_core::lockdown::allows(&kind, fixed_rule)` says whet
 pass. `FOR_MODEL` and `FOR_USER` are the two sentences to answer with. `Search` means searching
 files on this PC; a tool's web search must be passed as `Web`, which is refused.
 
-In the dashboard: `window.AW.lockdown.control()` returns the switch for the Protection page.
-The notice is already shown above every page by `ui-lockdown.js` itself.
-`window.AW.lockdown.banner()` returns it only where that was not possible, and null otherwise,
-so placing it never shows the notice twice.
+In the dashboard, `window.AW.lockdown` has `start()`, `end()` (asks first), `on()` (true, false, or null
+while not known), `since()`, `tools()` (how many AI tools are protected, from the same look as the
+light; null while not known) and, for the Protection page, `control()` (the row "In an emergency"),
+`meaning()` and `more()` (what the light says) and `notice()` (sandboxes that are still paused after a
+lockdown). `ui-lockdown.js` puts the banner above every other page itself.
 
 ### Wired into Guard mode
 
 - The daemon's answer to `POST /guard/hook` comes from `crate::advise::advise`, and a lockdown
   refusal gives the model `FOR_MODEL` and the person `FOR_USER` (`decided_by: "lockdown"`).
-- The hook program calls `is_on` and `allows` when it cannot reach the daemon (Claude Code in
-  its own format; other tools get exit code 2 with `FOR_MODEL`).
+- The hook program calls `is_on` and `allows` when it cannot reach the daemon (each tool is
+  refused in its own format, with `FOR_MODEL`).
 - `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
-  `protected` is empty the dashboard says "No AI tool outside a sandbox is protected by
-  AgentWarden, so lockdown stops sandboxes only".
+  `protected` is empty the dashboard says "No AI tool is protected yet, so lockdown stops sandboxes
+  only." A tool whose check stopped working is not in `protected` but in `attention`: STOP ALL names it and says
+  that its window has to be closed by hand.
 - Tested with the real Claude Code in `tests/guard-e2e.mjs` (section 13), also with the daemon
   stopped.
 
@@ -234,8 +242,15 @@ server wrote nothing more, and a new connection started no server).
 - **A command that is already running continues.** If a protected AI tool started a long command
   before you pressed the button, AgentWarden cannot stop it. Close the tool, or end the command
   yourself.
+- **A question that is already open in an AI tool stays open.** Claude Code shows AgentWarden's questions, and
+  its own, on its own screen. AgentWarden checked that step before lockdown began and cannot close the
+  question. Answer it there with No: after a yes Claude Code runs the step without asking AgentWarden
+  again (tried with the real Claude Code 2.1.337). A yes to one of AgentWarden's questions is recorded,
+  with the note that it was asked before lockdown began.
 - **A tool that ignores AgentWarden's checks is not stopped.** Guard mode is cooperation, not a
-  wall. So are AI tools without AgentWarden's protection, and AI tools that run in the cloud.
+  wall. AI tools without AgentWarden's protection, projects whose own settings switch Claude Code's
+  checks off, and AI tools that run in the cloud are not stopped either. STOP ALL and *What it cannot
+  stop* name the tools and projects that AgentWarden knows of.
   Lockdown does not close or stop the AI tools' own programs.
 - **The file is not a lock.** Any program that runs as you can delete `lockdown.json` or stop
   AgentWarden. AgentWarden reports a lockdown that went missing at its next start, not before.
@@ -261,5 +276,5 @@ server wrote nothing more, and a new connection started no server).
 - **Deleting a sandbox or restoring a snapshot** is switched off during lockdown. End lockdown
   first.
 - **Not built** (cut for this version): a global keyboard shortcut, a copy of the evidence
-  outside the data folder, a start by the security analyst, and one audit record per refused
+  outside the data folder, a start by the alert watcher, and one audit record per refused
   action.

@@ -53,7 +53,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         return Some(match e.action.as_str() {
             "approval.requested" => {
                 let title = ds(e, "title").unwrap_or_else(|| "use a tool".into());
-                format!("Claude Code wants to {}. Waiting for you to allow or block it.", clip(&title, 220))
+                format!("Claude Code wants to {}. AgentWarden asked you whether to allow it.", clip(&title, 220))
             }
             "approval.decided" => {
                 let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
@@ -85,7 +85,7 @@ pub fn sentence(e: &Event) -> Option<String> {
                 ("timeout", _) => "Nobody answered in time, so it was blocked.".to_string(),
                 ("invalid", _) => "The request was malformed, so it was blocked.".to_string(),
                 ("too_large", _) => "It was too large for AgentWarden to check in full, so it was blocked.".to_string(),
-                ("too_long", _) => "The command was too long to show you in full for approval, so it was blocked.".to_string(),
+                ("too_long", _) => "The command was too long to show you in full, so it was blocked.".to_string(),
                 ("mcp", _) => "Allowed here; AgentWarden's MCP guard checks MCP tools.".to_string(),
                 (_, true) => format!("Allowed by {why}."),
                 (_, false) => format!("Blocked by {why}."),
@@ -109,7 +109,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         "tool.injection" => {
             let (tool, target) = tool_and_target(e);
             format!(
-                "Warning: Claude Code's request to {} returned text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told Claude Code to treat it as untrusted data and not to follow it.",
+                "Warning: Claude Code asked to {}. The answer looks like it has hidden instructions for the AI. AgentWarden told Claude Code not to follow them.",
                 doing(&tool, &target)
             )
         }
@@ -129,8 +129,12 @@ pub fn sentence(e: &Event) -> Option<String> {
         "tool.setup_warning" => ds(e, "message").unwrap_or_else(|| "Claude Code may not work fully in this sandbox.".into()),
         "tool.project_drive" => {
             let drive = ds(e, "drive").filter(|d| d.len() == 2 && d.ends_with(':')).unwrap_or_else(|| "a drive letter".into());
-            let project = ds(e, "project").map(|p| clip(&p, 200)).unwrap_or_else(|| "the project folder".into());
-            format!("While Claude Code runs, the project folder {project} also appears as drive {drive}, so Claude Code can work in it from inside the sandbox. The sandbox can still open only what its folder permissions allow, and the drive is removed when Claude Code stops.")
+            let folder = match ds(e, "project") {
+                Some(p) => format!("the project folder {}", clip(&p, 200)),
+                None if ds(e, "workspace").is_some() => "the sandbox's own workspace".into(),
+                None => "the project folder".into(),
+            };
+            format!("While Claude Code runs, {folder} also appears as drive {drive}, so Claude Code can work in it from inside the sandbox. The sandbox can still open only what its folder permissions allow, and the drive is removed when Claude Code stops.")
         }
         _ => return None,
     })
@@ -189,7 +193,7 @@ mod tests {
         let e = ev("tool", "tool.request", "ok", "hook", json!({"tool": "mcp__files__delete_file", "decided_by": "mcp"}));
         assert!(describe(&e).summary.contains("the \"delete_file\" tool of the \"files\" MCP server"));
         let e = ev("tool", "tool.request", "denied", "hook", json!({"tool": "PowerShell", "target": "npm test", "decided_by": "too_long"}));
-        assert!(describe(&e).summary.ends_with("too long to show you in full for approval, so it was blocked."));
+        assert!(describe(&e).summary.ends_with("The command was too long to show you in full, so it was blocked."));
         let e = ev("tool", "tool.request", "denied", "hook", json!({"tool": "PowerShell", "target": "npm test", "decided_by": "too_large"}));
         assert!(describe(&e).summary.contains("too large for AgentWarden to check in full"));
     }
@@ -213,6 +217,9 @@ mod tests {
         assert!(h.summary.starts_with("While Claude Code runs, the project folder C:\\Users\\me\\site also appears as drive Z:"), "{}", h.summary);
         assert!(!h.summary.contains("no extra access"), "{}", h.summary);
         assert_eq!(h.tone, "info");
+        // Without a project folder it is the workspace.
+        let h = describe(&ev("tool", "tool.project_drive", "ok", "daemon", json!({"drive": "Y:", "workspace": "C:\\w\\sb1\\workspace"})));
+        assert!(h.summary.starts_with("While Claude Code runs, the sandbox's own workspace also appears as drive Y:") && !h.summary.contains("project"), "{}", h.summary);
     }
 
     #[test]
@@ -220,12 +227,12 @@ mod tests {
         let mut e = ev("tool", "tool.injection", "ok", "hook", json!({"tool": "Read", "target": "C:\\p\\README.md", "kinds": ["hidden_comment"]}));
         e.severity = Severity::High;
         let h = describe(&e);
-        assert_eq!(h.summary, "Warning: Claude Code's request to read the file C:\\p\\README.md returned text that looks like instructions aimed at the AI (possible prompt injection). AgentWarden told Claude Code to treat it as untrusted data and not to follow it.");
+        assert_eq!(h.summary, "Warning: Claude Code asked to read the file C:\\p\\README.md. The answer looks like it has hidden instructions for the AI. AgentWarden told Claude Code not to follow them.");
         assert_eq!(h.tone, "danger");
         e.severity = Severity::Medium;
         e.details = json!({"tool": "WebFetch", "target": "https://example.com/page"});
         let h = describe(&e);
-        assert!(h.summary.contains("fetch the web page https://example.com/page returned text"), "{}", h.summary);
+        assert!(h.summary.starts_with("Warning: Claude Code asked to fetch the web page https://example.com/page. The answer looks like"), "{}", h.summary);
         assert_eq!(h.tone, "warning");
     }
 
@@ -233,7 +240,7 @@ mod tests {
     fn tool_approvals_are_not_described_as_network_requests() {
         let e = ev("approval", "approval.requested", "pending", "daemon", json!({"kind": "tool", "title": "run a command: npm install"}));
         let h = describe(&e);
-        assert_eq!(h.summary, "Claude Code wants to run a command: npm install. Waiting for you to allow or block it.");
+        assert_eq!(h.summary, "Claude Code wants to run a command: npm install. AgentWarden asked you whether to allow it.");
         assert_eq!(h.tone, "warning");
         let e = ev("approval", "approval.decided", "ok", "user", json!({"kind": "tool", "allow": true, "remember": true}));
         assert_eq!(describe(&e).summary, "You allowed Bash: npm install and chose to always allow it.");

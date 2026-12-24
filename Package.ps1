@@ -5,12 +5,13 @@
 #
 # Usage:  powershell -ExecutionPolicy Bypass -File .\Package.ps1
 #   -Out DIR       where the two files go (default: %TEMP%\aw-release)
+#   -Mingw DIR     the folder with gcc.exe (default: where winget installs WinLibs)
 #   -AllowDirty    package a folder with changes that are not committed (for trying things out)
 #   -Incremental   keep the last build and build only what changed (for trying things out)
 #
 # This is not the signed update that installed copies fetch by themselves: that one is made by
 # Release.ps1 and needs the publisher key. See docs/features/updates.md.
-param([string]$Out, [switch]$AllowDirty, [switch]$Incremental)
+param([string]$Out, [string]$Mingw, [switch]$AllowDirty, [switch]$Incremental)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $root = $PSScriptRoot
@@ -46,8 +47,8 @@ if (($Out + '\').StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase))
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 $cargo = Join-Path $cargoHome 'bin\cargo.exe'
 if (-not (Test-Path -LiteralPath $cargo)) { throw 'Rust is not installed. Install it with: winget install Rustlang.Rustup' }
-$mingw = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter 'BrechtSanders.WinLibs*' -ErrorAction SilentlyContinue |
-    ForEach-Object { Join-Path $_.FullName 'mingw64\bin' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $Mingw) { $Mingw = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter 'BrechtSanders.WinLibs*' -ErrorAction SilentlyContinue |
+    ForEach-Object { Join-Path $_.FullName 'mingw64\bin' } | Where-Object { Test-Path $_ } | Select-Object -First 1 }
 if (-not $mingw) { throw 'MinGW-w64 is needed to build. Install it with: winget install BrechtSanders.WinLibs.POSIX.UCRT' }
 $env:Path = "$(Split-Path $cargo);$mingw;$env:Path"
 $triple = 'x86_64-pc-windows-gnu'
@@ -84,8 +85,8 @@ $trayVersion = (Get-Item -LiteralPath (Join-Path $top 'bin\warden-tray.exe')).Ve
 if ($trayVersion -ne $version) { throw "warden-tray.exe says version '$trayVersion', not $version (was windres found?)." }
 
 # Only files that git knows: never a node_modules, a data folder or notes of this PC.
-# Not the makers of the demo video: they need the test files, which are not in the zip.
-$files = Invoke-Tool $root 'git' @('-c', 'core.quotePath=false', 'ls-files', '--', 'Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'agent', 'skills', 'demo', ':!demo/cdp.mjs', ':!demo/make-video.mjs', ':!demo/record-guard.mjs', ':!demo/record-video.mjs')
+# Not the makers of the video and the pictures: they need the test files, which are not in the zip.
+$files = Invoke-Tool $root 'git' @('-c', 'core.quotePath=false', 'ls-files', '--', 'Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'agent', 'skills', 'demo', ':!demo/cdp.mjs', ':!demo/make-video.mjs', ':!demo/make-pictures.mjs', ':!demo/record-guard.mjs', ':!demo/record-video.mjs')
 foreach ($f in $files) {
     $to = Join-Path $top ($f -replace '/', '\')
     [void][IO.Directory]::CreateDirectory((Split-Path $to))
@@ -170,3 +171,4 @@ Write-Host ''
 Write-Host "Nothing was published. Check it with:  node tests\package-check.mjs `"$zip`""
 Write-Host 'To publish it (with release notes in notes.md next to the zip), run:'
 Write-Host "gh release create v$version --repo Csabika-dev/agentwarden --target main --latest --title `"AgentWarden $version`" --notes-file `"$(Join-Path $Out 'notes.md')`" `"$zip`" `"$zip.sha256`""
+exit 0   # not the exit code of the last small question to git

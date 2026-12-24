@@ -761,13 +761,13 @@ fn book_lock() -> &'static Mutex<()> {
     L.get_or_init(Default::default)
 }
 
-fn load_book(sb_dir: &Path) -> Book {
-    std::fs::read_to_string(book_path(sb_dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+fn load_book(app: &AppRef, sb_dir: &Path) -> Book {
+    crate::follow::load(app, &book_path(sb_dir))
 }
 
 fn save_book(sb_dir: &Path, b: &Book) {
-    if let Ok(s) = serde_json::to_string_pretty(b) {
-        let _ = std::fs::write(book_path(sb_dir), s);
+    if let Err(e) = crate::follow::save_beside(&book_path(sb_dir), b) {
+        eprintln!("mcp: what the servers were given could not be noted: {e:#}");
     }
 }
 
@@ -785,11 +785,27 @@ fn workdir(sb_dir: &Path, server: &str) -> PathBuf {
     sb_dir.join("mcp").join(server)
 }
 
+/// The package.json directly beside a Node.js script. Node.js looks there how to read the script,
+/// and when it may not read the file it stops at once: the server would never start. Only a real
+/// file counts, a link or a folder with that name leads somewhere nobody chose.
+fn package_json_beside(script: &Path) -> Option<PathBuf> {
+    let ext = script.extension()?.to_string_lossy().to_ascii_lowercase();
+    if !matches!(ext.as_str(), "js" | "mjs" | "cjs") {
+        return None;
+    }
+    // The script's own folder with links resolved. The file itself is not resolved again
+    // afterwards: put a link in its place, and the platform refuses to grant it.
+    let script = std::fs::canonicalize(script).ok()?;
+    let p = super::strip_unc(&script).with_file_name("package.json");
+    std::fs::symlink_metadata(&p).ok()?.file_type().is_file().then_some(p)
+}
+
 /// What the server identity may use: the host program, the server's program
 /// (AgentWarden's Node.js copy for Node.js from Program Files), a script given
-/// as a full path, the folders the user gave the server, and its own folder.
+/// as a full path and, for Node.js, the package.json beside it, the folders the
+/// user gave the server, and its own folder.
 /// Each with the access and whether failing to grant it is an error.
-fn server_files(app: &AppRef, s: &super::McpServer, work: &Path) -> Result<Vec<(PathBuf, Access, bool)>> {
+fn server_files(app: &AppRef, s: &super::McpServer, work: &Path, guard: Option<PathBuf>) -> Result<Vec<(PathBuf, Access, bool)>> {
     let mut out: Vec<(PathBuf, Access, bool)> = vec![];
     let mut add = |p: PathBuf, a: Access, required: bool| {
         // The platform never grants through a link; a path the user chose may be one
@@ -799,7 +815,7 @@ fn server_files(app: &AppRef, s: &super::McpServer, work: &Path) -> Result<Vec<(
             out.push((p, a, required));
         }
     };
-    let guard = super::guard_path().ok_or_else(|| anyhow!("warden-mcp.exe was not found next to wardend.exe, so this sandbox's MCP servers cannot be started; reinstall AgentWarden or turn the MCP servers off"))?;
+    let guard = guard.ok_or_else(|| anyhow!("warden-mcp.exe was not found next to wardend.exe, so this sandbox's MCP servers cannot be started; reinstall AgentWarden or turn the MCP servers off"))?;
     add(guard, Access::Read, true);
     let cmd = PathBuf::from(&s.command);
     let program = crate::agents::sandbox_program(app, &cmd);
@@ -814,17 +830,25 @@ fn server_files(app: &AppRef, s: &super::McpServer, work: &Path) -> Result<Vec<(
         add(program.clone(), Access::Read, !super::in_program_files(&program));
     }
     let data = std::fs::canonicalize(&app.data).map(|d| super::strip_unc(&d)).unwrap_or_else(|_| app.data.clone());
+    let mut beside = vec![];
     for a in &s.args {
         let ap = Path::new(a.trim_matches('"'));
         let ext = ap.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if ap.is_absolute() && matches!(ext.as_str(), "js" | "mjs" | "cjs" | "py") && ap.is_file() && !super::system_readable(ap) && !super::under(ap, &data) {
             add(ap.to_path_buf(), Access::Read, true);
+            beside.extend(package_json_beside(ap));
         }
     }
     for f in &s.folders {
         add(f.path.clone(), f.access, true);
     }
     add(work.to_path_buf(), Access::Write, true);
+    // Best effort: a script that needs no package.json runs without it.
+    for p in beside {
+        if !out.iter().any(|x| x.0 == p) {
+            out.push((p, Access::Read, false));
+        }
+    }
     Ok(out)
 }
 
@@ -834,6 +858,11 @@ fn server_files(app: &AppRef, s: &super::McpServer, work: &Path) -> Result<Vec<(
 /// change the server's program, files or folders. Both are checked under the
 /// lock `release` holds, so a revoke never races with a server being prepared.
 pub(crate) fn provision(app: &AppRef, sb: &Sandbox, s: &super::McpServer) -> Result<(Identity, PathBuf)> {
+    provision_with(app, sb, s, super::guard_path())
+}
+
+/// `guard`: warden-mcp.exe (a test has none beside its own program).
+fn provision_with(app: &AppRef, sb: &Sandbox, s: &super::McpServer, guard: Option<PathBuf>) -> Result<(Identity, PathBuf)> {
     let (sandbox_id, sb_dir) = (sb.id.as_str(), sb.dir.as_path());
     let work = workdir(sb_dir, &s.name);
     for d in ["home", "tmp"] {
@@ -850,8 +879,11 @@ pub(crate) fn provision(app: &AppRef, sb: &Sandbox, s: &super::McpServer) -> Res
     if let Some(why) = super::writable_conflict(s, &writable) {
         bail!("{why}");
     }
-    let want = server_files(app, s, &work)?;
-    let mut book = load_book(sb_dir);
+    let mut want = server_files(app, s, &work, guard)?;
+    // `writable_conflict` looks at what the user named. The package.json nobody named follows the
+    // same rule: one the agent may change could tell Node.js to run the server differently.
+    want.retain(|(p, _, _)| p.file_name() != Some("package.json".as_ref()) || !writable.iter().any(|w| super::under(p, w)));
+    let mut book = load_book(app, sb_dir);
     let identity = app.iso.create_identity(&identity_key(sandbox_id, &s.name)).with_context(|| format!("creating the sandbox identity of the \"{}\" MCP server", s.name))?;
     let rec = book.servers.entry(s.name.clone()).or_default();
     rec.identity = Some(identity.clone());
@@ -1033,7 +1065,7 @@ pub fn sync(app: &AppRef, sb: &Arc<Sandbox>) -> Vec<String> {
     let enabled = |n: &str| policy.servers.iter().any(|s| s.enabled && s.name == n);
     stop_servers(&sb.id, |n| !enabled(n));
     let _g = book_lock().lock().unwrap();
-    let mut book = load_book(&sb.dir);
+    let mut book = load_book(app, &sb.dir);
     let gone: Vec<String> = book.servers.keys().filter(|n| !enabled(n)).cloned().collect();
     let mut errors = vec![];
     for n in gone {
@@ -1057,7 +1089,7 @@ pub fn release(app: &AppRef, sandbox_id: &str, sb_dir: &Path) -> Vec<String> {
         }
     }
     let _g = book_lock().lock().unwrap();
-    let book = load_book(sb_dir);
+    let book = load_book(app, sb_dir);
     let mut errors = vec![];
     for (n, rec) in &book.servers {
         errors.extend(unprovision(app, sb_dir, n, rec));
@@ -1221,6 +1253,7 @@ fn host_env(work: &Path, program: &Path) -> Vec<(String, String)> {
         ("ComSpec".into(), format!(r"{sysroot}\System32\cmd.exe")),
         ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD".into()),
         ("PATH".into(), path.join(";")),
+        crate::sandbox::powershell_modules(&sysroot),
         ("USERPROFILE".into(), home.clone()),
         ("HOME".into(), home),
         ("TEMP".into(), tmp.clone()),
@@ -1642,17 +1675,124 @@ mod tests {
         s.args = vec![script.display().to_string(), "--flag".into()];
         s.folders = vec![crate::mcp::ServerFolder { path: dir.clone(), access: Access::Write }];
         let work = a.data.join("w");
-        match server_files(&a, &s, &work) {
-            Ok(f) => {
-                let has = |p: &Path, acc: Access| f.iter().any(|x| x.0 == p && x.1 == acc);
-                assert!(has(Path::new(&s.command), Access::Read));
-                assert!(has(&script, Access::Read));
-                assert!(has(&dir, Access::Write));
-                assert!(has(&work, Access::Write));
-            }
-            // Built without warden-mcp next to the test binary: nothing is started unguarded.
-            Err(e) => assert!(super::super::guard_path().is_none(), "{e:#}"),
+        let guard = dir.join("warden-mcp");
+        std::fs::write(&guard, "x").unwrap();
+        let f = server_files(&a, &s, &work, Some(guard.clone())).unwrap();
+        let real = |p: &Path| std::fs::canonicalize(p).map(|c| crate::mcp::strip_unc(&c)).unwrap_or(p.to_path_buf());
+        let has = |p: &Path, acc: Access| f.iter().any(|x| x.0 == real(p) && x.1 == acc);
+        assert!(has(Path::new(&s.command), Access::Read));
+        assert!(has(&script, Access::Read));
+        assert!(has(&guard, Access::Read));
+        assert!(has(&dir, Access::Write));
+        assert!(has(&work, Access::Write));
+        // Without warden-mcp nothing is started unguarded.
+        assert!(server_files(&a, &s, &work, None).is_err());
+    }
+
+    #[test]
+    fn only_a_real_package_json_beside_a_node_script_is_shared() {
+        let dir = std::fs::canonicalize(crate::approvals::testutil::temp_dir("mcp-package")).map(|d| crate::mcp::strip_unc(&d)).unwrap();
+        let (script, package) = (dir.join("server.js"), dir.join("package.json"));
+        for f in ["server.js", "server.mjs", "server.py"] {
+            std::fs::write(dir.join(f), "x").unwrap();
         }
+        assert_eq!(package_json_beside(&script), None, "there is none");
+        std::fs::write(&package, "{}").unwrap();
+        assert_eq!(package_json_beside(&script), Some(package.clone()));
+        assert_eq!(package_json_beside(&dir.join("server.mjs")), Some(package.clone()));
+        assert_eq!(package_json_beside(&dir.join("server.py")), None, "Python does not read it");
+        // The folder above is not looked at.
+        std::fs::create_dir(dir.join("dist")).unwrap();
+        std::fs::write(dir.join("dist").join("server.js"), "x").unwrap();
+        assert_eq!(package_json_beside(&dir.join("dist").join("server.js")), None);
+        // A folder, a link to a folder, a link to a file.
+        std::fs::remove_file(&package).unwrap();
+        std::fs::create_dir(&package).unwrap();
+        assert_eq!(package_json_beside(&script), None, "a folder");
+        std::fs::remove_dir(&package).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "s").unwrap();
+        #[cfg(windows)]
+        {
+            let st = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&package).arg(dir.join("dist")).stdout(std::process::Stdio::null()).status().unwrap();
+            assert!(st.success(), "the junction could not be made");
+            assert_eq!(package_json_beside(&script), None, "a junction");
+            std::fs::remove_dir(&package).unwrap();
+            // Windows lets only administrators and developers make a link to a file.
+            if std::os::windows::fs::symlink_file(&secret, &package).is_ok() {
+                assert_eq!(package_json_beside(&script), None, "a link");
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, &package).unwrap();
+            assert_eq!(package_json_beside(&script), None, "a link");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a server may read is written down and given to its identity, and all of it is taken
+    /// back with the server: the script and the package.json beside it alike.
+    #[test]
+    fn the_package_json_is_shared_and_taken_back_like_the_script() {
+        // Stands in for the operating system: remembers who may use what.
+        #[derive(Default)]
+        struct Acl(Mutex<Vec<(PathBuf, Access)>>);
+        impl warden_core::platform::Isolator for Acl {
+            fn os(&self) -> &'static str {
+                "test"
+            }
+            fn capabilities(&self) -> Vec<warden_core::platform::Capability> {
+                vec![]
+            }
+            fn create_identity(&self, id: &str) -> Result<Identity> {
+                Ok(Identity { name: format!("agentwarden.{id}"), sid: "S-1-15-2-7".into() })
+            }
+            fn delete_identity(&self, _: &Identity) -> Result<()> {
+                Ok(())
+            }
+            fn grant(&self, _: &Identity, p: &Path, a: Access) -> Result<()> {
+                self.0.lock().unwrap().push((p.to_path_buf(), a));
+                Ok(())
+            }
+            fn revoke(&self, _: &Identity, p: &Path) -> Result<warden_core::platform::AclReport> {
+                self.0.lock().unwrap().retain(|g| g.0 != p);
+                Ok(Default::default())
+            }
+            fn launch(&self, _: &Identity, _: warden_core::platform::LaunchSpec, _: warden_core::platform::Sink) -> Result<Arc<dyn RunningAgent>> {
+                bail!("test: nothing is started")
+            }
+        }
+        let data = crate::approvals::testutil::temp_dir("mcp-package-grant");
+        let acl = Arc::new(Acl::default());
+        let audit = warden_core::audit::AuditLog::open(&data.join("audit").join("events.jsonl"), "test").unwrap();
+        let a: AppRef = Arc::new(crate::state::App::new(data.clone(), crate::state::ApiTokens::generate().unwrap(), audit, acl.clone(), data.join("agent"), None).unwrap());
+        let sb = sandbox(&a, "mcp-package-grant", NetworkPolicy::default());
+        let dir = std::fs::canonicalize(crate::approvals::testutil::temp_dir("mcp-package-grant-x")).map(|d| crate::mcp::strip_unc(&d)).unwrap();
+        let (script, package) = (dir.join("server.js"), dir.join("package.json"));
+        std::fs::write(&script, "x").unwrap();
+        std::fs::write(&package, "{}").unwrap();
+        let mut s = srv("notes");
+        s.command = std::env::current_exe().unwrap().display().to_string();
+        s.args = vec![script.display().to_string()];
+        let guard = dir.join("warden-mcp");
+        std::fs::write(&guard, "x").unwrap();
+        let provision = |sb: &Sandbox| provision_with(&a, sb, &s, Some(guard.clone())).unwrap();
+        let may_read = |p: &Path| acl.0.lock().unwrap().contains(&(p.to_path_buf(), Access::Read));
+        provision(&sb);
+        assert!(may_read(&script) && may_read(&package), "{:?}", acl.0.lock().unwrap());
+        // The agent may change it now: the server loses it and keeps its script.
+        sb.meta.write().unwrap().grants.push(warden_core::policy::PathGrant { path: package.clone(), access: Access::Write });
+        provision(&sb);
+        assert!(may_read(&script) && !may_read(&package), "{:?}", acl.0.lock().unwrap());
+        sb.meta.write().unwrap().grants.clear();
+        provision(&sb);
+        assert!(may_read(&package));
+        // The server is removed, as when the sandbox is deleted.
+        let rec = load_book(&a, &sb.dir).servers["notes"].clone();
+        assert!(unprovision(&a, &sb.dir, "notes", &rec).is_empty());
+        assert!(acl.0.lock().unwrap().is_empty(), "{:?}", acl.0.lock().unwrap());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

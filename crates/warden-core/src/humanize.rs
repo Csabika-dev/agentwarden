@@ -16,6 +16,12 @@ pub struct Human {
     pub tone: &'static str,
 }
 
+/// What follows the sentence of an entry that stands for `n` of its kind (`repeated`: a program can
+/// make thousands of them in a second, and the AI gateway writes one).
+pub fn within_seconds(n: u64) -> String {
+    if n > 1 { format!(" ({n} times within 10 seconds)") } else { String::new() }
+}
+
 pub fn describe(e: &Event) -> Human {
     use crate::{hz_agents, hz_changes, hz_guard, hz_integrations, hz_lab, hz_localai, hz_mcp, hz_setup, hz_trust, hz_update, hz_anomaly, hz_chain, hz_health, hz_lockdown, hz_memory, hz_netwatch, hz_review, hz_vault, hz_decoy, hz_runlater, hz_publish, hz_auditcheck};
     let summary = hz_agents::sentence(e)
@@ -42,6 +48,7 @@ pub fn describe(e: &Event) -> Human {
         .or_else(|| hz_publish::sentence(e))
         .or_else(|| hz_auditcheck::sentence(e))
         .unwrap_or_else(|| sentence(e));
+    let summary = summary + &within_seconds(e.details.get("repeated").and_then(Value::as_u64).unwrap_or(1));
     let tone = hz_agents::tone(e)
         .or_else(|| hz_mcp::tone(e))
         .or_else(|| hz_changes::tone(e))
@@ -99,7 +106,7 @@ pub(crate) fn du(e: &Event, k: &str) -> Option<u64> {
 pub(crate) fn actor(e: &Event) -> &'static str {
     match e.source.as_str() {
         "user" => "You",
-        "analyzer" => "The security analyst",
+        "analyzer" => "The alert watcher",
         "proxy" => "The network checkpoint",
         "gateway" => "The AI gateway",
         "daemon" => "AgentWarden",
@@ -299,11 +306,54 @@ pub fn explain_command(cmdline: &str) -> Option<String> {
     Some(parts.join("; then "))
 }
 
+/// "AWS access key" for aws_access_key.
+fn key_name(kind: &str) -> String {
+    crate::secretscan::kind(kind).map_or_else(|| kind.replace('_', " "), |k| k.label.split(" (").next().unwrap_or(k.label).to_string())
+}
+
+/// Why a connection was blocked, from the reason in the record. Some reasons name more than one
+/// thing (a question nobody answered is "denied by default"), so the narrow ones come first.
+fn why_blocked(r: &str) -> &str {
+    let has = |words: &[&str]| words.iter().any(|w| r.contains(w));
+    if has(&["blocked by rule"]) {
+        "it is on your block list"
+    } else if has(&["lockdown"]) {
+        "lockdown is on"
+    } else if has(&["credential"]) {
+        "it did not carry the key of this sandbox"
+    } else if has(&["private", "loopback", "local", "own addresses"]) {
+        "it points at this PC or your home network, which agents may not reach"
+    } else if has(&["or approval timed out"]) {
+        "you said no, or nobody answered in time"
+    } else if has(&["disconnect"]) {
+        "you disconnected this agent from the network"
+    } else if has(&["allowlist"]) {
+        "it is not on your allowed list"
+    } else if has(&["no answer"]) {
+        "nobody answered the question in time"
+    } else if has(&["too many"]) {
+        "too many questions were waiting for an answer already"
+    } else if has(&["denied", "declined"]) {
+        "you said no"
+    } else {
+        r
+    }
+}
+
+/// With a capital letter at its start and a full stop at its end.
+fn full_sentence(t: &str) -> String {
+    let t = t.trim();
+    let mut c = t.chars();
+    let t = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    if t.ends_with(['.', '!', '?']) { t } else { format!("{t}.") }
+}
+
 fn sentence(e: &Event) -> String {
     let who = actor(e);
     let res = e.resource.clone().unwrap_or_default();
     let reason = ds(e, "reason").or_else(|| ds(e, "message"));
     let because = |r: &Option<String>| r.as_ref().map(|r| format!(" Reason: {r}.")).unwrap_or_default();
+    let on_windows = !matches!(e.os.as_str(), "linux" | "macos");
     let host = e.network.as_ref().map(|n| n.host.clone()).unwrap_or_else(|| res.split(':').next().unwrap_or("").to_string());
     match e.action.as_str() {
         // ---- processes
@@ -311,7 +361,7 @@ fn sentence(e: &Event) -> String {
             let image = e.process.as_ref().and_then(|p| p.image.clone()).unwrap_or(res.clone());
             let name = program_name(&image);
             if file_name(&image).eq_ignore_ascii_case("conhost.exe") {
-                return "Windows opened a console window for the agent (a normal helper process).".into();
+                return "Windows opened a console window for the agent (a normal helper program).".into();
             }
             let cmd = e.process.as_ref().and_then(|p| p.cmdline.clone()).unwrap_or_default();
             match explain_command(&cmd) {
@@ -329,7 +379,8 @@ fn sentence(e: &Event) -> String {
             let code = d(e, "exit_code").and_then(Value::as_i64);
             match code {
                 Some(0) => format!("{name} finished successfully."),
-                Some(5) | Some(0xC0000022) | Some(-1073741790) => format!("{name} stopped: Windows denied it access."),
+                // 5 is "access denied" on Windows only; elsewhere every program gives it its own meaning.
+                Some(5) | Some(0xC0000022) | Some(-1073741790) if on_windows => format!("{name} stopped: Windows denied it access."),
                 Some(c) if c == 1 => format!("{name} finished with an error (exit code 1); often something it tried was refused."),
                 Some(c) if c as u32 == 0xC0000005 || c == 0xC0000005 => format!("{name} crashed (memory access error)."),
                 Some(c) if c as u32 == 0xC000013A || c == 0xC000013A || c as u32 == 0xC0000409 || c == 0xC0000409 => format!("{name} was stopped abruptly."),
@@ -348,11 +399,14 @@ fn sentence(e: &Event) -> String {
                 _ => "touched",
             };
             let name = file_name(&res);
+            if e.permission.as_deref() == Some("write") && d(e, "by_agent") == Some(&Value::Bool(false)) {
+                return format!("The file {name} was {verb} before the agent was started, so it was not the agent (probably you or AgentWarden).");
+            }
             if e.permission.as_deref() == Some("read") || d(e, "by_agent") == Some(&Value::Bool(false)) {
                 return format!("The file {name} was {verb} in a folder the agent may only read, so it was not the agent (probably you or another program).");
             }
             let place = match e.permission.as_deref() {
-                Some("write") if res.to_ascii_lowercase().contains("\\workspace") => " in its own workspace",
+                Some("write") if res.to_ascii_lowercase().replace('/', "\\").contains("\\workspace") => " in its own workspace",
                 Some("write") => " in a folder you allowed it to change",
                 _ => "",
             };
@@ -365,32 +419,32 @@ fn sentence(e: &Event) -> String {
             format!("The agent printed: \"{}\"", line.trim().chars().take(240).collect::<String>())
         }
         // ---- network
+        "dns.resolve" if e.result == "error" => format!("No internet address was found for {host}, so the agent could not connect."),
         "dns.resolve" => format!("Looked up the internet address of {host} for the agent."),
-        "network.connect" => {
-            let how = match reason.as_deref() {
-                Some(r) if r.contains("approved") => "you approved it".to_string(),
-                Some(r) if r.contains("rule") => "it is on your allowed list".to_string(),
+        "network.connect" | "network.http" if e.result == "error" => format!("The agent could not connect to {host}: it did not answer."),
+        "network.connect" | "network.http" => {
+            let how = match ds(e, "policy").or(reason).as_deref() {
+                Some(r) if r.contains("approved") => "you allowed it".to_string(),
+                Some(r) if r.contains("allowed by rule") => "it is on your allowed list".to_string(),
+                Some(r) if r.contains("not on the blocklist") => "it is not on your block list".to_string(),
                 Some(r) => r.to_string(),
                 None => "your network rules allow it".to_string(),
             };
-            format!("The agent connected to {host} ({how}).")
+            let open = if e.action == "network.http" { " without encryption" } else { "" };
+            format!("The agent connected to {host}{open} ({how}).")
         }
         "network.close" => {
             let n = e.network.as_ref();
-            let out = n.and_then(|n| n.bytes_out).unwrap_or(0);
-            let inn = n.and_then(|n| n.bytes_in).unwrap_or(0);
-            format!("The agent finished talking to {host}: it sent {} and received {}.", bytes(out), bytes(inn))
+            let out = bytes(n.and_then(|n| n.bytes_out).unwrap_or(0));
+            let inn = bytes(n.and_then(|n| n.bytes_in).unwrap_or(0));
+            if d(e, "cut_by_disconnect") == Some(&Value::Bool(true)) {
+                format!("The connection of the agent to {host} was cut. Until then it had sent {out} and received {inn}.")
+            } else {
+                format!("The agent finished talking to {host}: it sent {out} and received {inn}.")
+            }
         }
         "network.blocked" => {
-            let why = match reason.as_deref() {
-                Some(r) if r.contains("rule") => "it is on your block list".to_string(),
-                Some(r) if r.contains("private") || r.contains("loopback") || r.contains("local") => "it points at this computer or your home network, which agents may not reach".to_string(),
-                Some(r) if r.contains("disconnect") => "you disconnected this agent from the network".to_string(),
-                Some(r) if r.contains("not in allowlist") || r.contains("allowlist") => "it is not on your allowed list".to_string(),
-                Some(r) if r.contains("denied") || r.contains("declined") => "you said no".to_string(),
-                Some(r) => r.to_string(),
-                None => "your network rules do not allow it".to_string(),
-            };
+            let why = reason.as_deref().map_or("your network rules do not allow it", why_blocked);
             let sus = if d(e, "suspicious_domain").map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false) {
                 " This site is often used to leak stolen data."
             } else {
@@ -399,11 +453,12 @@ fn sentence(e: &Event) -> String {
             if host.is_empty() {
                 format!("Blocked a network request from the agent: {why}.")
             } else {
-                format!("Blocked the agent from connecting to {host}: {why}.{sus}")
+                let others = if d(e, "other_addresses") == Some(&Value::Bool(true)) { " and other addresses" } else { "" };
+                format!("Blocked the agent from connecting to {host}{others}: {why}.{sus}")
             }
         }
         // ---- approvals
-        "approval.requested" => format!("The agent wants to connect to {host}, which is not on any list. Waiting for you to allow or block it."),
+        "approval.requested" => format!("The agent wants to connect to {host}, which is not on any list. AgentWarden asked you whether to allow it."),
         "approval.decided" => {
             let allow = d(e, "allow").and_then(Value::as_bool).unwrap_or(false);
             let rem = d(e, "remember").and_then(Value::as_bool).unwrap_or(false);
@@ -417,36 +472,54 @@ fn sentence(e: &Event) -> String {
         }
         "approval.flood" => "The agent is asking for permission too often; extra requests are refused automatically so you are not spammed.".into(),
         // ---- AI API
-        "api.request" => format!("The agent sent a request to the AI model ({}).", res.trim_start_matches("anthropic:")),
+        "api.request" if ds(e, "path").as_deref() == Some("/v1/messages/count_tokens") => format!("The agent asked how long a request to the AI model ({}) would be. That is free.", res.trim_start_matches("anthropic:")),
+        "api.request" => {
+            let short = match (du(e, "max_tokens_budget_clamped_from"), du(e, "max_tokens")) {
+                (Some(_), Some(n)) => format!(" To stay within the spending limit, the answer can have at most {n} tokens."),
+                _ => String::new(),
+            };
+            format!("The agent sent a request to the AI model ({}).{short}", res.trim_start_matches("anthropic:"))
+        }
         "api.response" => {
             let model = ds(e, "model").unwrap_or_else(|| res.trim_start_matches("anthropic:").to_string());
             let status = du(e, "status").unwrap_or(0);
+            let cost = d(e, "cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
+            if d(e, "usage_complete") == Some(&Value::Bool(false)) {
+                return format!("The answer of the AI model ({model}) broke off or did not say what it used. AgentWarden counted the most it could have cost: about ${cost:.4}.");
+            }
             if status != 0 && status != 200 {
                 return format!("The AI service ({model}) answered with an error (HTTP {status}).");
             }
-            let cost = d(e, "cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
-            format!(
-                "The AI model ({model}) replied. It read {} tokens and wrote {}; this cost about ${cost:.4}.",
-                du(e, "input_tokens").unwrap_or(0),
-                du(e, "output_tokens").unwrap_or(0)
-            )
+            // Of a long conversation nearly everything is in the AI's cache, and the provider names that apart.
+            let read = ["input_tokens", "cache_read_tokens", "cache_write_tokens"].iter().filter_map(|k| du(e, k)).fold(0, u64::saturating_add);
+            format!("The AI model ({model}) replied. It read {read} tokens and wrote {}; this cost about ${cost:.4}.", du(e, "output_tokens").unwrap_or(0))
         }
         "api.redaction" => {
             let what = match d(e, "redacted") {
-                Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string).or_else(|| v.get("kind").and_then(Value::as_str).map(str::to_string))).collect::<Vec<_>>().join(", "),
-                Some(Value::Object(o)) => o.keys().cloned().collect::<Vec<_>>().join(", "),
+                Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().or_else(|| v.get("kind").and_then(Value::as_str))).map(key_name).collect::<Vec<_>>().join(", "),
+                Some(Value::Object(o)) => o.keys().map(|k| key_name(k)).collect::<Vec<_>>().join(", "),
                 Some(v) => v.to_string(),
                 None => String::new(),
             };
             let what = if what.is_empty() { String::new() } else { format!(" ({what})") };
-            format!("The agent tried to send secrets{what} to the AI model. AgentWarden removed them before anything left this computer.")
+            format!("The agent tried to send a key or password{what} to the AI. AgentWarden took it out before anything left this PC.")
         }
-        "api.blocked" => format!("The AI gateway refused a request from the agent.{}", because(&reason)),
-        "api.auth_failed" => "Something inside the sandbox tried to use the AI gateway without the right key; it was refused.".into(),
+        "api.blocked" => {
+            let why = match reason.as_deref() {
+                Some("no provider API key configured") => ": no API key is set".to_string(),
+                Some(r) if r.starts_with("budget of ") => format!(": the spending limit of {} is reached", r["budget of ".len()..].split(' ').next().unwrap_or("this sandbox")),
+                Some(r) => format!(": {r}"),
+                None => String::new(),
+            };
+            format!("AgentWarden refused a request of the agent to the AI{why}.")
+        }
+        "api.auth_failed" => "A program in the sandbox tried to use the AI without the key of this sandbox. It was refused.".into(),
         // ---- limits
         "policy.limit" => match ds(e, "limit").as_deref() {
-            Some("memory") => "The agent hit its memory limit, so Windows stopped it from using more.".into(),
-            Some("max_processes") => "The agent tried to start more programs than allowed; Windows refused.".into(),
+            Some("memory") if on_windows => "The agent hit its memory limit, so Windows stopped it from using more.".into(),
+            Some("max_processes") if on_windows => "The agent tried to start more programs than allowed; Windows refused.".into(),
+            Some("memory") => "The agent hit its memory limit, so it was stopped from using more.".into(),
+            Some("max_processes") => "The agent tried to start more programs than allowed, so it was stopped from running more.".into(),
             _ => format!("The agent hit a resource limit.{}", because(&reason)),
         },
         "policy.update" => "Permissions or rules for this agent were changed.".into(),
@@ -455,22 +528,39 @@ fn sentence(e: &Event) -> String {
             Some(n) => format!("{who} created the sandbox \"{n}\"."),
             None => format!("{who} created a new sandbox."),
         },
-        "sandbox.start" => format!("{who} started the agent inside its sandbox (no network, no access to your files unless granted)."),
+        "sandbox.start" => format!("{who} started the agent in its sandbox. It reaches no website and none of your files unless you allow it."),
         "sandbox.exited" => "The agent's program ended.".into(),
-        "sandbox.pause" => format!("{who} paused the agent; it is frozen until resumed.{}", because(&reason)),
+        "sandbox.start_failed" => format!("The agent could not start. {}", full_sentence(reason.as_deref().unwrap_or("The reason is not known"))),
+        // The alert watcher names itself in the reason it sends: the sentence already says who.
+        "sandbox.pause" => format!("{who} paused the agent. It does nothing until you resume it.{}", because(&reason.map(|r| r.trim_start_matches("AgentWarden analyzer: ").to_string()))),
         "sandbox.resume" => format!("{who} resumed the agent."),
+        "sandbox.terminate" if e.result == "error" => format!("{who} tried to stop the agent, but some of its programs still run."),
         "sandbox.terminate" => format!("{who} stopped the agent and all of its programs."),
-        "sandbox.network" => {
+        "sandbox.network" | "network.disconnect" | "network.reconnect" => {
             if d(e, "connected").and_then(Value::as_bool).unwrap_or(true) {
-                format!("{who} reconnected the agent to the network checkpoint.")
+                format!("{who} let the agent use the network again. AgentWarden checks every website.")
             } else {
                 format!("{who} cut the agent off from the network, including open connections.")
             }
         }
+        "sandbox.revoke" if e.result == "error" => format!("{who} cut the agent off from the network and the AI, but some of its folder permissions could not be taken back."),
+        // The rules of a sandbox that runs cannot be changed there.
+        "sandbox.revoke" if e.os == "macos" => format!("{who} took back all of the agent's folder and network permissions. An agent that is still running keeps its folders until it stops."),
         "sandbox.revoke" => format!("{who} took back all of the agent's folder and network permissions."),
         "sandbox.snapshot" => format!("{who} saved a snapshot of the agent's workspace."),
         "sandbox.restore" => format!("{who} restored the agent's workspace from a snapshot."),
-        "sandbox.destroy" => format!("{who} deleted the sandbox and removed all of its permissions."),
+        "sandbox.destroy" => {
+            let some = |k: &str| d(e, k).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+            if some("revoke_errors") {
+                format!("{who} deleted the sandbox, but some of its folder permissions could not be removed.")
+            } else if some("cleanup_errors") {
+                format!("{who} deleted the sandbox and removed all of its permissions, but some of its files could not be deleted.")
+            } else if e.result == "error" {
+                format!("{who} tried to delete the sandbox, but its agent could not be stopped. Nothing was deleted.")
+            } else {
+                format!("{who} deleted the sandbox and removed all of its permissions.")
+            }
+        }
         "sandbox.tamper" => format!(
             "AgentWarden did not start the agent: {} was replaced by a link to another place, which could be used to reach folders this sandbox was never given. Nothing was done through the link. Remove the link or delete the sandbox.",
             if res.is_empty() { "a folder of this sandbox".to_string() } else { short_path(&res) }
@@ -481,22 +571,28 @@ fn sentence(e: &Event) -> String {
             let done = ds(e, "action_taken").filter(|a| a != "none").map(|a| format!(" Action taken: {a}.")).unwrap_or_default();
             format!("Security alert: {title}.{done}")
         }
-        "analyzer.online" => "The independent security analyst is watching.".into(),
-        "analyzer.config" => format!("{who} changed how the security analyst responds."),
+        "analyzer.online" => "The alert watcher is connected and watches the sandboxes.".into(),
+        "analyzer.config" => format!("{who} changed what the alert watcher does."),
         // ---- daemon / audit / settings
         "daemon.start" => "AgentWarden started.".into(),
         "daemon.stop" => "AgentWarden stopped.".into(),
         "settings.api_key" => {
             if d(e, "stored").and_then(Value::as_bool).unwrap_or(false) {
-                "Your AI API key was saved, encrypted for your Windows account. Agents never see it.".into()
+                match e.os.as_str() {
+                    "macos" => "Your AI API key was saved in your login keychain. Agents never see it.".into(),
+                    "linux" => "Your AI API key was saved in a file that only you can read. Agents in a sandbox never see it.".into(),
+                    _ => "Your AI API key was saved, encrypted for your Windows account. Agents never see it.".into(),
+                }
             } else {
                 "Your AI API key was removed.".into()
             }
         }
-        "audit.export" => format!("{who} exported the activity log."),
-        "audit.recovered" | "audit.write_recovered" => "The activity log recovered from an interrupted write; the damaged part was set aside.".into(),
-        "audit.write_failed" => "WARNING: AgentWarden could not write to the activity log.".into(),
-        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity log does not match its last saved checkpoint; it may have been cut short or replaced.".into(),
+        "audit.export" => format!("{who} exported the activity record."),
+        "audit.recovered" | "audit.write_recovered" => "The activity record recovered from an interrupted write; the damaged part was set aside.".into(),
+        "audit.write_failed" => "WARNING: AgentWarden could not write to the activity record.".into(),
+        "audit.head_mismatch" | "audit.head_missing" => "WARNING: the activity record does not match what AgentWarden had noted about its end. Entries may be missing. A power cut can cause that, and so can somebody who removes entries.".into(),
+        "audit.file_replaced" => format!("WARNING: a file of the activity record was deleted, moved or replaced while AgentWarden was running. AgentWarden wrote it again.{}",
+            if d(e, "complete").and_then(|c| c.as_bool()) == Some(false) { " Entries are missing: a part of it had been removed before." } else { " No entry is missing." }),
         "monitor.error" => format!("A monitor had a problem.{}", because(&ds(e, "error"))),
         _ => {
             let words = e.action.replace(['.', '_'], " ");
@@ -557,11 +653,203 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_says_what_really_happened() {
+        let net = |action: &str, result: &str, details: Value| {
+            let mut e = ev(action);
+            e.network = Some(NetInfo { host: "example.com".into(), port: 443, ip: None, protocol: "https-connect".into(), bytes_out: Some(1024), bytes_in: Some(2048) });
+            e.result = result.into();
+            e.details = details;
+            describe(&e).summary
+        };
+        // Why it was allowed is in "policy".
+        assert_eq!(net("network.connect", "ok", json!({"policy": "allowed by rule 'example.com': example.com (and its subdomains)"})), "The agent connected to example.com (it is on your allowed list).");
+        assert_eq!(net("network.connect", "ok", json!({"policy": "approved by user"})), "The agent connected to example.com (you allowed it).");
+        assert_eq!(net("network.connect", "ok", json!({"policy": "not on the blocklist"})), "The agent connected to example.com (it is not on your block list).");
+        assert_eq!(net("network.http", "ok", json!({"policy": "approved by user"})), "The agent connected to example.com without encryption (you allowed it).");
+        // One that failed did not connect.
+        assert_eq!(net("network.connect", "error", json!({"reason": "connect failed"})), "The agent could not connect to example.com: it did not answer.");
+        let mut e = ev("dns.resolve");
+        e.resource = Some("exmaple.com".into());
+        assert_eq!(describe(&e).summary, "Looked up the internet address of exmaple.com for the agent.");
+        e.result = "error".into();
+        assert_eq!(describe(&e).summary, "No internet address was found for exmaple.com, so the agent could not connect.");
+        assert_eq!(net("network.close", "ok", json!({"cut_by_disconnect": false})), "The agent finished talking to example.com: it sent 1.0 KB and received 2.0 KB.");
+        assert_eq!(net("network.close", "blocked", json!({"cut_by_disconnect": true})), "The connection of the agent to example.com was cut. Until then it had sent 1.0 KB and received 2.0 KB.");
+        // Every reason the proxy and the question write. "You said no" only where the person did.
+        for (reason, said) in [
+            ("denied by user", "you said no"),
+            ("no answer within 120 s; denied by default", "nobody answered the question in time"),
+            ("denied by user (or approval timed out / sandbox disconnected)", "you said no, or nobody answered in time"),
+            ("too many requests waiting for approval (8); denied", "too many questions were waiting for an answer already"),
+            ("lockdown is on; request denied", "lockdown is on"),
+            ("lockdown is on: every waiting question was answered \"no\"", "lockdown is on"),
+            ("the agent was stopped", "the agent was stopped"),
+            ("the agent's permissions were taken back", "the agent's permissions were taken back"),
+            ("lockdown is on: network access is cut for every sandbox", "lockdown is on"),
+            ("sandbox network was disconnected; request denied", "you disconnected this agent from the network"),
+            ("sandbox networking was disconnected while the request waited for approval", "you disconnected this agent from the network"),
+            ("not on the allowlist", "it is not on your allowed list"),
+            ("blocked by rule 'example.com': example.com (and its subdomains)", "it is on your block list"),
+            ("destination is one of this computer's own addresses (host services are always off-limits)", "it points at this PC or your home network, which agents may not reach"),
+            ("destination resolves to a private/reserved address (local network services are off-limits)", "it points at this PC or your home network, which agents may not reach"),
+            ("missing or invalid proxy credential on the loopback proxy port", "it did not carry the key of this sandbox"),
+        ] {
+            assert_eq!(net("network.blocked", "blocked", json!({"reason": reason})), format!("Blocked the agent from connecting to example.com: {said}."), "{reason}");
+        }
+        let many = json!({"reason": "not on the allowlist", "repeated": 300, "other_addresses": true});
+        assert_eq!(net("network.blocked", "blocked", many), "Blocked the agent from connecting to example.com and other addresses: it is not on your allowed list. (300 times within 10 seconds)");
+    }
+
+    #[test]
+    fn what_was_done_to_a_sandbox() {
+        let said = |action: &str, source: &str, result: &str, details: Value| {
+            let mut e = ev(action);
+            (e.source, e.result, e.details) = (source.into(), result.into(), details);
+            describe(&e).summary
+        };
+        assert_eq!(said("network.disconnect", "user", "ok", json!({ "connected": false, "message": "x" })), "You cut the agent off from the network, including open connections.");
+        assert_eq!(said("network.reconnect", "user", "ok", json!({ "connected": true })), "You let the agent use the network again. AgentWarden checks every website.");
+        assert_eq!(said("sandbox.resume", "daemon", "ok", json!({})), "AgentWarden resumed the agent.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({ "reason": "Windows did not find the program C:\\nope\\agent.exe." })), "The agent could not start. Windows did not find the program C:\\nope\\agent.exe.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({ "reason": "folder not found: C:\\shop" })), "The agent could not start. Folder not found: C:\\shop.");
+        assert_eq!(said("sandbox.start_failed", "daemon", "error", json!({})), "The agent could not start. The reason is not known.");
+    }
+
+    #[test]
+    fn requests_to_the_ai() {
+        let api = |action: &str, details: Value| {
+            let mut e = ev(action);
+            e.details = details;
+            describe(&e).summary
+        };
+        assert_eq!(api("api.redaction", json!({"redacted": {"aws_access_key": 1}})), "The agent tried to send a key or password (AWS access key) to the AI. AgentWarden took it out before anything left this PC.");
+        assert_eq!(api("api.blocked", json!({"reason": "no provider API key configured"})), "AgentWarden refused a request of the agent to the AI: no API key is set.");
+        assert_eq!(api("api.blocked", json!({"reason": "request names no model", "repeated": 37})), "AgentWarden refused a request of the agent to the AI: request names no model. (37 times within 10 seconds)");
+        assert!(api("api.request", json!({"path": "/v1/messages/count_tokens"})).starts_with("The agent asked how long a request to the AI model"));
+        let asked = |more: Value| api("api.request", json!({"path": "/v1/messages", "max_tokens": 3_513, "max_tokens_budget_clamped_from": more}));
+        assert!(asked(json!(null)).ends_with("AI model ()."), "{}", asked(json!(null)));
+        assert!(asked(json!(32_000)).ends_with(" To stay within the spending limit, the answer can have at most 3513 tokens."), "{}", asked(json!(32_000)));
+        // What the AI's cache held of the prompt is named apart from the rest, and was read all the same.
+        let answered = |status: u16, complete: bool| {
+            api("api.response", json!({"model": "claude-opus-5-6", "status": status, "input_tokens": 4, "cache_write_tokens": 5_200, "cache_read_tokens": 24_800, "output_tokens": 812, "cost_usd": 0.0472, "usage_complete": complete}))
+        };
+        assert_eq!(answered(200, true), "The AI model (claude-opus-5-6) replied. It read 30004 tokens and wrote 812; this cost about $0.0472.");
+        for status in [200, 502, 504] {
+            assert_eq!(answered(status, false), "The answer of the AI model (claude-opus-5-6) broke off or did not say what it used. AgentWarden counted the most it could have cost: about $0.0472.");
+        }
+        assert_eq!(api("api.response", json!({"model": "claude-opus-5-6", "status": 529, "error": {}})), "The AI service (claude-opus-5-6) answered with an error (HTTP 529).");
+        assert_eq!(api("api.blocked", json!({"reason": "budget of $5.00 reached ($5.0123 spent); further requests will be refused"})), "AgentWarden refused a request of the agent to the AI: the spending limit of $5.00 is reached.");
+        assert_eq!(api("api.blocked", json!({"reason": "request names no model"})), "AgentWarden refused a request of the agent to the AI: request names no model.");
+    }
+
+    #[test]
+    fn whose_file_it_was() {
+        let file = |permission: &str, by_agent: bool| {
+            let mut e = ev("file.create");
+            e.resource = Some("C:\\data\\sandboxes\\ab\\workspace\\notes.md".into());
+            e.permission = Some(permission.into());
+            e.details = json!({ "by_agent": by_agent });
+            describe(&e).summary
+        };
+        assert_eq!(file("write", true), "The agent created the file notes.md in its own workspace.");
+        // Nothing can be the agent's before its first start, and nothing in a folder it may only read.
+        assert_eq!(file("write", false), "The file notes.md was created before the agent was started, so it was not the agent (probably you or AgentWarden).");
+        assert_eq!(file("read", false), "The file notes.md was created in a folder the agent may only read, so it was not the agent (probably you or another program).");
+        let mut e = ev("file.create");
+        e.os = "linux".into();
+        e.resource = Some("/home/me/.local/share/agentwarden/sandboxes/ab/workspace/notes.md".into());
+        e.permission = Some("write".into());
+        assert_eq!(describe(&e).summary, "The agent created the file notes.md in its own workspace.");
+    }
+
+    /// The sentence of an event on each system: Windows, Linux, macOS.
+    fn on_each(action: &str, source: &str, result: &str, details: Value) -> [String; 3] {
+        ["windows", "linux", "macos"].map(|os| {
+            let mut e = ev(action);
+            (e.os, e.source, e.result, e.details) = (os.into(), source.into(), result.into(), details.clone());
+            describe(&e).summary
+        })
+    }
+
+    #[test]
+    fn a_limit_names_the_system_it_was_reached_on() {
+        let [win, linux, mac] = on_each("policy.limit", "os-monitor", "blocked", json!({ "limit": "memory" }));
+        assert_eq!(win, "The agent hit its memory limit, so Windows stopped it from using more.");
+        assert_eq!(linux, "The agent hit its memory limit, so it was stopped from using more.");
+        assert_eq!(mac, linux);
+        let [win, linux, mac] = on_each("policy.limit", "os-monitor", "blocked", json!({ "limit": "max_processes" }));
+        assert_eq!(win, "The agent tried to start more programs than allowed; Windows refused.");
+        assert_eq!(linux, "The agent tried to start more programs than allowed, so it was stopped from running more.");
+        assert_eq!(mac, linux);
+    }
+
+    #[test]
+    fn exit_code_5_is_a_refusal_on_windows_only() {
+        let code = |os: &str| {
+            let mut e = ev("process.exit");
+            e.os = os.into();
+            e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("/usr/bin/curl".into()), cmdline: None });
+            e.details = json!({ "exit_code": 5 });
+            describe(&e).summary
+        };
+        assert!(code("windows").ends_with("Windows denied it access."), "{}", code("windows"));
+        for os in ["linux", "macos"] {
+            assert!(code(os).ends_with("finished with error code 5."), "{}", code(os));
+        }
+    }
+
+    #[test]
+    fn a_stop_that_failed_is_not_told_as_done() {
+        let stop = |result: &str| on_each("sandbox.terminate", "user", result, json!({ "reason": "you asked" }))[0].clone();
+        assert_eq!(stop("ok"), "You stopped the agent and all of its programs.");
+        assert_eq!(stop("error"), "You tried to stop the agent, but some of its programs still run.");
+    }
+
+    #[test]
+    fn a_delete_says_what_is_left() {
+        let gone = |result: &str, details: Value| on_each("sandbox.destroy", "user", result, details)[0].clone();
+        assert_eq!(gone("ok", json!({ "revoke_errors": [], "cleanup_errors": [] })), "You deleted the sandbox and removed all of its permissions.");
+        assert_eq!(gone("error", json!({ "error": "2 of its programs still run" })), "You tried to delete the sandbox, but its agent could not be stopped. Nothing was deleted.");
+        assert_eq!(gone("error", json!({ "revoke_errors": ["C:\\x: refused"], "cleanup_errors": ["y"] })), "You deleted the sandbox, but some of its folder permissions could not be removed.");
+        assert_eq!(gone("error", json!({ "revoke_errors": [], "cleanup_errors": ["y"] })), "You deleted the sandbox and removed all of its permissions, but some of its files could not be deleted.");
+    }
+
+    #[test]
+    fn taking_back_permissions_says_what_the_system_can_do() {
+        let [win, linux, mac] = on_each("sandbox.revoke", "user", "ok", json!({}));
+        assert_eq!(win, "You took back all of the agent's folder and network permissions.");
+        assert_eq!(linux, win);
+        assert_eq!(mac, format!("{win} An agent that is still running keeps its folders until it stops."));
+        for s in on_each("sandbox.revoke", "user", "error", json!({ "errors": ["x"] })) {
+            assert_eq!(s, "You cut the agent off from the network and the AI, but some of its folder permissions could not be taken back.");
+        }
+    }
+
+    #[test]
+    fn where_the_ai_key_is_kept() {
+        let [win, linux, mac] = on_each("settings.api_key", "user", "ok", json!({ "stored": true }));
+        assert_eq!(win, "Your AI API key was saved, encrypted for your Windows account. Agents never see it.");
+        assert_eq!(linux, "Your AI API key was saved in a file that only you can read. Agents in a sandbox never see it.");
+        assert_eq!(mac, "Your AI API key was saved in your login keychain. Agents never see it.");
+    }
+
+    #[test]
     fn left_the_group() {
         let mut e = ev("process.left_group");
         e.process = Some(ProcInfo { pid: 1, ppid: None, image: Some("/usr/bin/perl".into()), cmdline: None });
         e.severity = Severity::Medium;
         assert!(describe(&e).summary.contains("left the agent") && describe(&e).summary.contains("still pause and stop it"), "{}", describe(&e).summary);
+    }
+
+    #[test]
+    fn a_pause_by_the_alert_watcher() {
+        let mut e = ev("sandbox.pause");
+        e.source = "analyzer".into();
+        e.details = json!({"reason": "AgentWarden analyzer: Command refers to sensitive files"});
+        assert_eq!(describe(&e).summary, "The alert watcher paused the agent. It does nothing until you resume it. Reason: Command refers to sensitive files.");
+        e.source = "user".into();
+        e.details = json!({});
+        assert_eq!(describe(&e).summary, "You paused the agent. It does nothing until you resume it.");
     }
 
     #[test]

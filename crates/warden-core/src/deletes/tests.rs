@@ -22,6 +22,17 @@ fn paths(p: &Plan) -> Vec<(&str, bool)> {
 }
 
 #[test]
+fn the_question_names_what_goes_because_of_a_blank() {
+    let s = Scope { files: 3, bytes: 5, place: "in several places".into(), saved: 3, at_most: true, apart: vec![r"C:\code\my".into()], ..Default::default() };
+    assert_eq!(s.line().unwrap(), r#"This also deletes "C:\code\my", because the path has a blank and no quotes around it. It deletes up to 3 files (5 bytes) in several places. AgentWarden saves them first, so Undo can put them back."#);
+    assert!(s.asks() && s.can_undo() && Scope { copies_off: true, ..s.clone() }.asks());
+    let away = Scope { moved: vec!["/a/my".into()], ..Default::default() };
+    assert_eq!(away.line().unwrap(), r#"This also moves "/a/my" away, because the path has a blank and no quotes around it."#);
+    let many = Scope { apart: ["a", "b", "c", "d", "e"].map(String::from).to_vec(), ..Default::default() };
+    assert!(many.line().unwrap().contains(r#"deletes "a", "b", "c" and 2 more, because"#), "{:?}", many.line());
+}
+
+#[test]
 fn paths_folders_and_wildcards_in_three_shells() {
     let cases: &[(&str, &str, &[(&str, bool)])] = &[
         ("Bash", "rm notes.txt", &[("c:/users/me/code/shop/notes.txt", false)]),
@@ -34,7 +45,9 @@ fn paths_folders_and_wildcards_in_three_shells() {
         ("PowerShell", "Remove-Item C:\\Users\\me\\Downloads\\*.zip", &[("c:/users/me/downloads/*.zip", false)]),
         ("PowerShell", "ri $env:USERPROFILE\\Desktop\\old -Recurse", &[("c:/users/me/desktop/old", true)]),
         ("cmd", "rd /s /q build2", &[("c:/users/me/code/shop/build2", true)]),
-        ("cmd", "rmdir old", &[("c:/users/me/code/shop/old", true)]),
+        ("cmd", "rmdir /s/q old", &[("c:/users/me/code/shop/old", true)]),
+        // Without `/s` it only takes an empty folder.
+        ("cmd", "rmdir old", &[]),
         ("cmd", "del /q %USERPROFILE%\\Documents\\report.docx", &[("c:/users/me/documents/report.docx", false)]),
         ("cmd", "erase C:\\data\\*.bak", &[("c:/data/*.bak", false)]),
     ];
@@ -42,6 +55,241 @@ fn paths_folders_and_wildcards_in_three_shells() {
         let p = of(sh, cmd);
         assert_eq!(paths(&p), want.to_vec(), "{sh}: {cmd}");
         assert!(p.unclear.is_empty() && p.git.is_empty(), "{sh}: {cmd}: {p:?}");
+    }
+}
+
+/// What goes besides in a project under `C:\code\my shop`, for a person called Anna Smith.
+fn besides(shell: &str, command: &str) -> Vec<(String, bool, bool)> {
+    let at = |project: &str| {
+        let a = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(project.into()), tool: shell.into(), kind: ActionKind::Shell { command: command.into() } };
+        plan(&a, &GuardConfig::default(), &Context { home: r"C:\Users\Anna Smith".into(), ..Default::default() })
+    };
+    let (blank, plain) = (at(r"C:\code\my shop"), at(r"C:\code\my-shop"));
+    let named = |p: &Plan| p.targets.iter().filter(|t| !t.apart).map(|t| Target { path: t.path.replace("my shop", "my-shop"), named: t.named.replace("my shop", "my-shop"), ..t.clone() }).collect::<Vec<_>>();
+    assert_eq!(named(&blank), named(&plain), "{shell}: {command}: what it names is read as ever");
+    // (The home folder has a blank for both.)
+    assert!(["HOME", "USERPROFILE", "APPDATA"].iter().any(|v| command.contains(v)) || plain.targets.iter().all(|t| !t.apart), "{shell}: {command}: {plain:?}");
+    blank.targets.iter().filter(|t| t.apart).map(|t| (t.path.clone(), t.but_zsh, t.moved.is_some())).collect()
+}
+
+/// In `C:\code\my shop` a shell makes two names of `$PWD/old`, where no quotes stand around it: the
+/// folder `C:\code\my` goes, which nobody meant.
+#[test]
+fn a_blank_in_the_path_of_a_folder_takes_a_name_without_quotes_apart() {
+    for (shell, command) in [
+        ("Bash", "rm -rf $PWD/old"),
+        ("Bash", "rm -rf ${PWD}/old"),
+        ("Bash", "rm -rf $PWD/dist"),
+        ("Bash", "rm -f $PWD/*.log"),
+        ("Bash", "rm -rf $PWD/\"old\""),
+        ("Bash", "rm -rf $PWD/\"$x\""),
+        ("Bash", "rm -rf $(pwd)/old"),
+        ("Bash", "rm -rf `pwd`/old"),
+        ("Bash", "rm -rf $(git rev-parse --show-toplevel)/old"),
+        ("Bash", "d=$PWD; rm -rf $d/old"),
+        ("Bash", "d=$(pwd); rm -rf $d/old"),
+        ("Bash", "x=old; rm -rf $PWD/$x"),
+        ("Bash", "npm run build && rm -rf $PWD/old"),
+        ("Bash", "if [ -d old ]; then rm -rf $PWD/old; fi"),
+        ("Bash", "sudo rm -rf $PWD/old"),
+        ("Bash", "npx rimraf $PWD/old"),
+        ("Bash", "bash -c \"rm -rf $PWD/old\""),
+        ("Bash", "sh -c 'rm -rf $PWD/old'"),
+        ("Bash", "export P=$PWD; bash -c 'rm -rf $P/old'"),
+        ("Bash", "eval rm -rf \"$PWD/old\""),
+        ("Bash", "for f in $PWD/*.log; do rm -rf $f; done"),
+        ("Bash", "for f in \"$PWD\"/*.log; do rm -rf $f; done"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs rm -rf"),
+        ("Bash", "find \"$PWD\" -name '*.log' | while read -r f; do rm -rf $f; done"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs -I{} sh -c 'rm -rf {}'"),
+        ("Bash", "rm -rf $(find \"$PWD\" -name '*.log')"),
+        ("Bash", "ls -d \"$PWD\"/*.log | xargs rm -rf"),
+        ("cmd", r"rd /s /q %CD%\old"),
+        ("cmd", r"del /s /q %CD%\*.log"),
+        ("PowerShell", r#"cmd /c "rd /s /q $PWD\old""#),
+        ("PowerShell", r"cmd /c 'rd /s /q %CD%\old'"),
+    ] {
+        let all = besides(shell, command);
+        assert!(all.iter().any(|(p, _, moved)| p.starts_with("c:/code/my") && !p.contains("my shop") && !moved), "{shell}: {command}: {all:?}");
+    }
+    for (shell, command) in [("Bash", "rm -rf $HOME/old"), ("Bash", "rm -rf ${HOME}/.cache/x"), ("cmd", r"rd /s /q %USERPROFILE%\old"), ("cmd", r"del /q %LOCALAPPDATA%\x\y.txt")] {
+        assert!(besides(shell, command).iter().any(|(p, ..)| p == "c:/users/anna"), "{shell}: {command}: {:?}", besides(shell, command));
+    }
+    assert_eq!(besides("Bash", "find $PWD -name '*.log' -delete")[0].0, "c:/code/my/*.log");
+    assert_eq!(besides("Bash", "mv $PWD/old /tmp/x")[0], ("c:/code/my".into(), true, true), "it is moved away");
+}
+
+/// zsh takes no variable apart, but it does what a command prints. Which of the two a tool runs is
+/// not in the line.
+#[test]
+fn what_zsh_leaves_alone_is_said_of_it() {
+    for (command, but_zsh) in [("rm -rf $PWD/old", true), ("d=$PWD; rm -rf $d/old", true), ("rm -rf $(pwd)/old", false), ("bash -c 'rm -rf $PWD/old'", false), ("find \"$PWD\" -name '*.log' | xargs rm -rf", false), ("zsh -c 'rm -rf $(pwd)/old'", false)] {
+        let all = besides("Bash", command);
+        assert!(!all.is_empty() && all.iter().all(|(_, but, _)| *but == but_zsh), "{command}: {all:?}");
+    }
+}
+
+/// With quotes around it, in PowerShell and in zsh it stays one name. And what only fails then
+/// (`cd $PWD`) loses nothing.
+#[test]
+fn a_blank_in_a_path_with_quotes_takes_nothing_apart() {
+    for (shell, command) in [
+        ("Bash", "rm -rf \"$PWD/old\""),
+        ("Bash", "rm -rf \"${PWD}\"/old"),
+        ("Bash", "rm -rf \"$PWD\"/$x"),
+        ("Bash", "x=old; rm -rf \"$PWD\"/$x"),
+        ("Bash", "rm -rf \"$PWD/old\" $x"),
+        ("Bash", "rm -rf \"$(pwd)/old\""),
+        ("Bash", "rm -rf \"$(git rev-parse --show-toplevel)/old\""),
+        ("Bash", "d=$PWD; rm -rf \"$d/old\""),
+        ("Bash", "d=\"$(pwd)\"; rm -rf \"$d\"/old"),
+        ("Bash", "sh -c 'rm -rf \"$PWD/old\"'"),
+        ("Bash", "bash -c \"rm -rf \\\"$PWD/old\\\"\""),
+        ("Bash", "rm -rf '$PWD/old'"),
+        ("Bash", "rm -rf ~/old"),
+        ("Bash", "rm -rf old *.log"),
+        ("Bash", "rm -rf my\\ docs \"$HOME/x y\""),
+        ("Bash", "cd $PWD && rm -rf old"),
+        ("Bash", "cd $PWD && npm test"),
+        ("Bash", "ls $HOME/x && rm -rf old"),
+        ("Bash", "cp $PWD/a.txt $HOME/b.txt; echo x > $PWD/c.txt"),
+        ("Bash", "for f in \"$PWD\"/*.log; do rm -rf \"$f\"; done"),
+        ("Bash", "find \"$PWD\" -name '*.log' -delete"),
+        ("Bash", "find \"$PWD\" -name '*.log' -exec rm -rf {} +"),
+        ("Bash", "find \"$PWD\" -name '*.log' -print0 | xargs -0 rm -rf"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs -d '\\n' rm -rf"),
+        ("Bash", "find \"$PWD\" -name '*.log' | xargs -I{} rm -rf {}"),
+        ("Bash", "find \"$PWD\" -name '*.log' | while read -r f; do rm -rf \"$f\"; done"),
+        ("Bash", "find . -name '*.log' | xargs rm -rf"),
+        ("Bash", "zsh -c 'rm -rf $PWD/old'"),
+        ("Bash", "fish -c 'rm -rf $PWD/old $(pwd)/old'"),
+        ("Bash", r#"cmd //c rd //s //q "$PWD/old""#),
+        ("cmd", r#"rd /s /q "%CD%\old""#),
+        ("cmd", r"del /q %TEMP%\x.txt"),
+        ("PowerShell", r"ri $PWD\old -r"),
+        ("PowerShell", r#"ri "$PWD\old" -r"#),
+        ("PowerShell", r"Remove-Item $env:USERPROFILE\old -Recurse; Remove-Item $HOME\x"),
+        ("PowerShell", r"cmd /c rd /s /q $PWD\old"),
+        ("PowerShell", r#"cmd /c rd /s /q "$PWD\old""#),
+        ("PowerShell", r"Move-Item $PWD\old D:\x"),
+    ] {
+        assert_eq!(besides(shell, command), [], "{shell}: {command}");
+    }
+}
+
+/// `src/routes/$id.tsx` is an ordinary file of a Remix or TanStack project. In single quotes, or
+/// behind the sign that takes a `$` its meaning, it is that file, and never a variable's value.
+#[test]
+fn a_dollar_that_is_only_a_sign_is_part_of_the_name() {
+    let id = format!("{P}/src/routes/$id.tsx");
+    for (sh, cmd) in [
+        ("Bash", "rm 'src/routes/$id.tsx'"),
+        ("Bash", "rm src/routes/\\$id.tsx"),
+        ("Bash", "rm \"src/routes/\\$id.tsx\""),
+        ("Bash", "rm src/routes/'$id'.tsx"),
+        ("Bash", "cd src/routes && rm '$id.tsx'"),
+        ("Bash", "f='src/routes/$id.tsx'; rm \"$f\""),
+        ("Bash", "id=5; rm 'src/routes/$id.tsx'"),
+        ("Bash", "bash -c \"rm 'src/routes/\\$id.tsx'\""),
+        ("PowerShell", "Remove-Item 'src/routes/$id.tsx'"),
+        ("PowerShell", "Remove-Item \"src/routes/`$id.tsx\""),
+        ("PowerShell", "Remove-Item -LiteralPath src\\routes\\`$id.tsx"),
+        ("cmd", "del src\\routes\\$id.tsx"),
+        ("cmd", "del \"src\\routes\\$id.tsx\""),
+    ] {
+        let p = of(sh, cmd);
+        assert_eq!(p.targets.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), [id.as_str()], "{sh}: {cmd}: {p:?}");
+        assert!(p.unclear.is_empty(), "{sh}: {cmd}: {p:?}");
+    }
+    let p = of("Bash", "find src -name '$id.tsx' -delete");
+    assert!(p.targets.len() == 1 && p.targets[0].path == format!("{P}/src/$id.tsx") && p.targets[0].deep && p.unclear.is_empty(), "{p:?}");
+    // A variable stays one, also where the same text is a name beside it.
+    for (sh, cmd) in [
+        ("Bash", "rm src/routes/$id.tsx"),
+        ("Bash", "rm \"src/routes/$id.tsx\""),
+        ("Bash", "rm 'src/'$id.tsx"),
+        ("Bash", "rm 'src/routes/$id.tsx' \"lib/$id.tsx\""),
+        ("Bash", "echo '$id.tsx'; eval 'rm $id.tsx'"),
+        ("Bash", "bash -c 'rm src/$id.tsx'"),
+        ("Bash", "rm '$dir'/$id.tsx"),
+        ("Bash", "rm ~other/'$id.tsx'"),
+        ("PowerShell", "Remove-Item \"src/routes/$id.tsx\""),
+        ("cmd", "del %X%\\$id.tsx"),
+    ] {
+        assert!(!of(sh, cmd).unclear.is_empty(), "{sh}: {cmd}: {:?}", of(sh, cmd));
+    }
+}
+
+/// `find` lists files of every folder. Where a `{}` holds their place, or a loop of cmd, they are
+/// the same files; and where nobody knows them, the text must not pass for a file called `{}`.
+#[test]
+fn a_name_from_a_pipe_is_all_the_files_it_stands_for() {
+    for cmd in [
+        "find . -name '*.tmpl' | xargs -I{} rm {}",
+        "find . -name '*.tmpl' | xargs -I {} rm -f {}",
+        "find . -name '*.tmpl' -print0 | xargs -0 -I{} rm {}",
+        "find . -name '*.tmpl' -print0 | xargs -0I % rm %",
+        "find . -name '*.tmpl' | xargs -I % rm ./%",
+        "find . -name '*.tmpl' | xargs -i rm \"{}\"",
+        "find . -name '*.tmpl' | xargs --replace=F rm F",
+        "find . -name '*.tmpl' -print0 | xargs -0 -J % rm %",
+        "find . -name '*.tmpl' | xargs -I{} sh -c 'echo {}; rm {}'",
+        "find . -name '*.tmpl' | xargs -I{} -P4 bash -c \"rm '{}'\"",
+        "find . -name '*.tmpl' | parallel rm {}",
+        "find . -name '*.tmpl' | xargs rm",
+    ] {
+        let p = of("Bash", cmd);
+        assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.tmpl") && t.deep), "{cmd}: {p:?}");
+        assert!(p.unclear.is_empty(), "{cmd}: {p:?}");
+    }
+    // Two folders are two names, also inside a word; and a folder with a blank is one.
+    let p = of("Bash", "find a b -name '*.x' | xargs -I{} rm ./{}.bak");
+    assert!(["a", "b"].iter().all(|d| p.targets.iter().any(|t| t.path == format!("{P}/{d}/*.x.bak") && t.deep)), "{p:?}");
+    for cmd in ["xargs -I{} rm {}", "xargs -I{} sh -c 'rm -f \"{}\"'", "xargs -I{} bash -c 'rm -f \"{}\"'", "xargs -0 rm", "xargs -d '\\n' rm"] {
+        let p = of("Bash", &format!("find 'my docs' old -name '*.x' | {cmd}"));
+        assert!(["my docs", "old"].iter().all(|d| p.targets.iter().any(|t| t.path == format!("{P}/{d}/*.x") && t.deep)) && p.piped, "{cmd}: {p:?}");
+        assert!(!p.targets.iter().any(|t| t.path == format!("{P}/my")), "{cmd}: {p:?}");
+    }
+    // Only the folder it names.
+    let p = of("Bash", "ls x/*.txt | xargs -I{} rm {}");
+    assert!(p.targets.iter().any(|t| t.path == format!("{P}/x/*.txt")) && p.targets.iter().all(|t| !t.deep) && p.unclear.is_empty(), "{p:?}");
+    // Its other files are where they are written.
+    let p = of("Bash", "find . -name '*.tmpl' | xargs -I{} sh -c 'rm {}; rm keep.txt'");
+    assert!(p.targets.iter().any(|t| t.path == format!("{P}/keep.txt") && !t.deep), "{p:?}");
+    // Picked from: these at most. Changed: nobody knows which.
+    for (cmd, open) in [
+        ("find . -name '*.tmpl' | grep -v keep | xargs -I{} rm -f {}", false),
+        ("find . -name '*.tmpl' | sort | head -5 | xargs rm", false),
+        ("find . -name '*.tmpl' | xargs ls -t | tail -n +6 | xargs rm", false),
+        ("find . -name '*.tmpl' | sed 's/x/y/' | xargs -I{} rm {}", true),
+        ("find . -name '*.tmpl' | cut -c3- | xargs rm", true),
+        ("find . -name '*.tmpl' | while read f; do rm \"$f\"; done", true),
+        ("for f in $(find . -name '*.tmpl'); do rm \"$f\"; done", true),
+    ] {
+        let p = of("Bash", cmd);
+        assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.tmpl") && t.deep && (open || t.at_most)), "{cmd}: {p:?}");
+        assert_eq!(p.unclear.is_empty(), !open, "{cmd}: {p:?}");
+    }
+    for (sh, cmd) in [
+        ("Bash", "git ls-files '*.tmpl' | xargs -I{} rm {}"),
+        ("Bash", "git ls-files | xargs -I{} sh -c 'rm {}'"),
+        ("Bash", "grep -rl foo . | xargs -I % rm %"),
+        ("Bash", "fd -e tmpl | xargs -I{} rm ./{}"),
+        ("Bash", "xargs -I{} rm {} < list.txt"),
+        ("Bash", "cat list.txt | parallel rm {}"),
+        ("Bash", "ls *.c | parallel rm {.}.o"),
+        ("cmd", "for /r %f in (*.tmpl) do del %f"),
+        ("cmd", "for /r %f in (*.tmpl) do @del \"%f\""),
+        ("PowerShell", "cmd /c \"for /r %f in (*.tmpl) do @del \"\"%f\"\"\""),
+        ("cmd", "for /f \"delims=\" %i in ('dir /b /s *.tmpl') do del \"%i\""),
+        ("cmd", "for %%f in (*.c) do (del %%~nf.o)"),
+        ("cmd", "for /d %d in (*) do rd /s /q %d"),
+    ] {
+        assert!(!of(sh, cmd).unclear.is_empty(), "{sh}: {cmd}: {:?}", of(sh, cmd));
+    }
+    // Here nothing is open.
+    for (sh, cmd) in [("Bash", "cat urls.txt | xargs -I{} curl -O {}; rm old.txt"), ("cmd", "for %f in (a b) do echo %f & del 100%.txt"), ("Bash", "rm '{}'")] {
+        assert!(of(sh, cmd).unclear.is_empty(), "{sh}: {cmd}: {:?}", of(sh, cmd));
     }
 }
 
@@ -53,6 +301,15 @@ fn quoting_is_read_the_way_each_shell_reads_it() {
         ("PowerShell", "Remove-Item -LiteralPath 'C:\\Users\\me\\Old Stuff' -Recurse", &[("c:/users/me/old stuff", true)]),
         ("PowerShell", "Remove-Item -Path \"$env:USERPROFILE\\Desktop\\a b.txt\"", &[("c:/users/me/desktop/a b.txt", false)]),
         ("PowerShell", "Remove-Item -Path:'C:\\x y\\z' -Recurse", &[("c:/x y/z", true)]),
+        // The signs of a typeset text: as the shell takes them, and as they are in a name.
+        ("PowerShell", "Remove-Item \u{2013}Recurse\u{a0}\u{201c}a b\u{201d}, \u{2018}c d\u{2019}", &[("c:/users/me/code/shop/a b", true), ("c:/users/me/code/shop/c d", true)]),
+        ("PowerShell", "Remove-Item \"notes \u{2013} it\u{2019}s old.txt\"", &[("c:/users/me/code/shop/notes \u{2013} it\u{2019}s old.txt", false)]),
+        ("PowerShell", "Remove-Item a\u{2013}b.txt", &[("c:/users/me/code/shop/a\u{2013}b.txt", false)]),
+        // cmd's `@` only keeps a command from being shown.
+        ("cmd", "@echo off & del x.txt", &[("c:/users/me/code/shop/x.txt", false)]),
+        ("cmd", "for %f in (1 2) do @if exist x.txt del x.txt", &[("c:/users/me/code/shop/x.txt", false)]),
+        ("cmd", "if exist x.txt @del x.txt", &[("c:/users/me/code/shop/x.txt", false)]),
+        ("cmd", "del\u{a0}/q x.txt", &[("c:/users/me/code/shop/x.txt", false)]),
         ("cmd", "rd /s /q \"%USERPROFILE%\\My Files\"", &[("c:/users/me/my files", true)]),
         ("cmd", "del /q \"C:\\x y\\z.txt\"", &[("c:/x y/z.txt", false)]),
     ];
@@ -70,9 +327,9 @@ fn chains_and_commands_inside_commands() {
     let p = of("PowerShell", "powershell -NoProfile -Command \"Remove-Item -Recurse C:\\data\\old\"");
     assert_eq!(paths(&p), vec![("c:/data/old", true)]);
     let p = of("Bash", "cmd /c \"del /s /q *.tmp\"");
-    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, contents: true, ..Default::default() }], "with the letter case it was written in");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/*.tmp"), named: "C:/Users/me/code/shop/*.tmp".into(), recursive: true, deep: true, contents: true, dos: true, ..Default::default() }], "with the letter case it was written in");
     let p = of("cmd", "del /q docs");
-    assert_eq!(p.targets, vec![Target { path: format!("{P}/docs"), named: "C:/Users/me/code/shop/docs".into(), contents: true, ..Default::default() }], "del of a folder empties it");
+    assert_eq!(p.targets, vec![Target { path: format!("{P}/docs"), named: "C:/Users/me/code/shop/docs".into(), contents: true, dos: true, ..Default::default() }], "del of a folder empties it");
     // Picking by more than the name: the count is the most it can hit.
     let p = of("PowerShell", "Remove-Item C:\\logs\\* -Recurse -Exclude keep.txt");
     assert!(p.targets[0].at_most && p.targets[0].recursive, "{p:?}");
@@ -164,13 +421,152 @@ fn rebuilt_folders() {
     }
 }
 
+/// PowerShell knows no "not" in brackets: `[!a-z]` is a `!` and the letters.
+#[test]
+fn brackets_are_read_the_way_each_shell_reads_them() {
+    let first = |tool: &str, cmd: &str| of(tool, cmd).targets.first().map(|t| t.path.clone()).unwrap_or_default();
+    for (cmd, path) in [
+        ("Remove-Item [!a-z]*", "[a-z!]*"),
+        ("Remove-Item [^a-z]*.txt", "[a-z^]*.txt"),
+        ("Remove-Item [!-a]*.txt", "?*.txt"),
+        ("Remove-Item src/[!a]*/[^b]?.md", "src/[a!]*/[b^]?.md"),
+        ("Remove-Item [a-c]*.txt", "[a-c]*.txt"),
+        ("Clear-Content [!a-z]*.txt", "[a-z!]*.txt"),
+        ("Get-ChildItem [!a-z]*.txt | Remove-Item", "[a-z!]*.txt"),
+        ("Get-ChildItem -Recurse -Include '[!a-z]*' | Remove-Item", "[a-z!]*"),
+        ("(Get-ChildItem [!a-z]*.txt).Delete()", "[a-z!]*.txt"),
+    ] {
+        assert_eq!(first("PowerShell", cmd), format!("{P}/{path}"), "{cmd}");
+    }
+    assert_eq!(first("Bash", "powershell -Command 'Remove-Item [!a-z]*'"), format!("{P}/[a-z!]*"));
+    // No pattern at all, and one for the file system: the brackets are part of the name.
+    for cmd in ["Remove-Item -LiteralPath '[!a]x.txt'", "ri -lit '[!a]x.txt'", "Remove-Item -LiteralPath:'[!a]x.txt'", "Get-ChildItem -Filter '[!a]*' | Remove-Item", "Get-ChildItem -LiteralPath '[!a]x.txt' -Recurse | Remove-Item"] {
+        let p = of("PowerShell", cmd);
+        let part = |t: &Target| t.path.strip_prefix(&format!("{P}/")).unwrap().split('/').next().unwrap().to_string();
+        assert!(p.targets.iter().any(|t| part_matches_as(&part(t), None, "[!a]x.txt")), "{cmd}: {p:?}");
+    }
+    for (tool, cmd) in [("Bash", "rm [!a-z]*"), ("cmd", "del [!a-z]*"), ("PowerShell", "bash -c 'rm [!a-z]*'")] {
+        assert_eq!(first(tool, cmd), format!("{P}/[!a-z]*"), "{cmd}");
+    }
+}
+
+/// Every way to tell PowerShell to go down into the folders.
+#[test]
+fn a_listing_of_all_folders_below_is_deep() {
+    for list in ["Get-ChildItem -Recurse", "ls -Recurse", "ls -r", "dir -Rec", "gci -rec", "gci -s", "gci -Recurse:$true", "gci -Depth 2", "gci -dep 1"] {
+        for cmd in [format!("{list} -Filter *.tsx | Remove-Item"), format!("{list} *.tsx | rm"), format!("{list} -Include *.tsx | ForEach-Object {{ Remove-Item $_.FullName }}")] {
+            let p = of("PowerShell", &cmd);
+            assert!(!p.targets.is_empty() && p.targets.iter().all(|t| t.deep), "{cmd}: {p:?}");
+        }
+    }
+    for cmd in ["gci *.tsx | ri", "gci -Recurse:$false *.tsx | ri", "gci -Directory old* | ri", "ls -Name *.tsx | rm"] {
+        assert!(of("PowerShell", cmd).targets.iter().all(|t| !t.deep), "{cmd}");
+    }
+    // (For `ls` of Bash it is only the order.)
+    assert!(of("Bash", "ls -r *.tsx | xargs rm").targets.iter().all(|t| !t.deep));
+}
+
+/// Patterns that only zsh knows: what they take is not known, so nothing is promised. A file of
+/// that very name is what Bash takes, so it is counted all the same.
+#[test]
+fn what_only_zsh_expands_is_not_known() {
+    // It asks where any other delete asks whose files are not known.
+    let asked = |cmd: &str| {
+        let a = Action { app: "claude-code".into(), session: "s".into(), cwd: Some(PROJECT.into()), tool: "Bash".into(), kind: ActionKind::Shell { command: cmd.into() } };
+        ["casual", "developer", "strict"].map(|p| crate::guard::assess(&a, &GuardConfig { profile: p.into(), ..Default::default() }, &ctx()).rule)
+    };
+    for (cmd, unknown) in [("rm ^keep.txt", "rm $X"), ("rm -rf ^keep", "rm -rf $X"), ("rm -rf *~keep", "rm -rf $X"), ("rm -rf img<1-5>", "rm -rf $X"), ("rm -rf [\\!a]*", "rm -rf $X")] {
+        assert_eq!(asked(cmd), asked(unknown), "{cmd}");
+    }
+    assert_eq!(asked("rm -rf ^keep")[1], crate::guard::Rule::Ask);
+    for cmd in ["rm ^keep.txt", "rm src/^*.ts", "rm *~keep.txt", "rm *.txt~keep.txt", "rm img<1-5>.png", "rm img<->.png", "rm img<3->.png", "rm =ls", "for f in img<1-5>.png; do rm $f; done", "rm [\\!a-z]*.txt", "rm ['!'a-z]*", "rm [\"^\"a]*"] {
+        assert!(!of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
+    assert!(of("Bash", "rm ^keep.txt").targets.iter().any(|t| t.path == format!("{P}/^keep.txt")));
+    for cmd in ["rm *~", "rm notes.txt~", "rm [^a-z]*", "rm [!a-z]*", "rm ~/x.txt", "rm docume~1/x.txt", "rm a.txt < list.txt", "rm x=1.txt", "rm a-1.txt"] {
+        assert!(of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
+    // In quotes such a bracket is no pattern.
+    for cmd in [r#"echo '{"files":["!src/test"]}' > pack.json && rm a.txt"#, r"sed 's/[\^$]//g' b.txt; rm a.txt", "grep \"['^]\" b.txt; rm a.txt", "echo a # it's ['!x']\nrm a.txt", "python - <<'EOF'\nif s in ['!', '.']: print(\"it's\")\nEOF\nrm a.txt", "cat > p.json <<EOF\n{\"files\": [\"!dist\"]}\nEOF\nrm a.txt", r"printf $'it\'s [\!a]\n'; rm a.txt", "grep x <<< \"['!a]\"; rm a.txt"] {
+        assert!(of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
+    for cmd in [r"echo '[' && rm [\!a]*", r#"echo "it's" && rm ["!"a]*"#, "echo a # it's\nrm ['!'a]* # it's", r#"x="$(rm [\!a]*)""#, "cat <<X\nit's\nX\nrm [\\!a]* 'b'", "cat <<X\nrm [\\!a]*", "cat <<X; cat <<Y\n'\nX\n'\nY\nrm [\\!a]*", r"echo $'\'' && rm [\!a]* $'\''", r"echo \$'\' && rm [\!a]*", "bash <<'X'\nrm [\\!a]*\nX", "echo $((1<<2)); rm [\\!a]*"] {
+        assert!(!of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
+    // `=rm` is where the program `rm` is.
+    assert_eq!(of("Bash", "=rm keep.txt").targets.first().map(|t| t.path.clone()), Some(format!("{P}/keep.txt")));
+    for (tool, cmd) in [("PowerShell", "Remove-Item ^keep.txt"), ("cmd", "del x~keep.txt")] {
+        assert!(of(tool, cmd).unclear.is_empty(), "{cmd}");
+    }
+}
+
+/// A filter that reads a file of its own prints names that were never listed.
+#[test]
+fn a_filter_with_a_file_of_its_own_hands_on_other_names() {
+    for filter in ["sort - keep.txt | uniq -u", "sort keep.txt", "sort -r keep.txt", "sort -k 2 keep.txt", "sort -o keep.txt", "sort --files0-from=x", "sort < keep.txt", "head keep.txt", "head -n 5 keep.txt", "head -5 keep.txt", "tail -n +2 - keep.txt", "uniq keep.txt", "uniq -f 1 keep.txt", "grep x keep.txt", "grep -e x keep.txt", "grep -ve x keep.txt", "grep x - keep.txt", "grep -f keep.txt more.txt", "rg x keep.txt", "head -v", "tail --verbose", "head -c 20", "head -qc20", "head --bytes=9", "head -n 5 -c 9", "sort --debug", "sort -uo keep.txt", "sort -c", "uniq -c", "uniq -dc", "uniq --count", "uniq --group", "tail -f"] {
+        let cmd = format!("ls *.jpg | {filter} | xargs rm");
+        let p = of("Bash", &cmd);
+        assert!(!p.unclear.is_empty(), "{cmd}: {p:?}");
+        assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.jpg")), "what was listed is saved all the same: {cmd}: {p:?}");
+    }
+    for filter in ["sort", "sort -", "sort -r", "sort -k 2", "sort -rk 2", "sort -k2 -t ,", "sort --key 2", "sort --key=2 -u", "sort -nr", "sort -hk 5", "sort --reverse", "sort --sort=time", "head -q", "head -qn 5", "uniq -du", "head", "head -5", "head -n 5", "head -n5", "head --lines 5", "tail -n +6", "tail +6", "uniq", "uniq -u", "uniq -f 1", "uniq -w 3 -d", "grep x", "grep -v x", "grep -e x", "grep -ve x", "grep -m 1 x", "grep x -", "grep -vf keep.txt", "grep --file keep.txt -v", "grep --regexp=x"] {
+        let cmd = format!("ls *.jpg | {filter} | xargs rm");
+        assert!(of("Bash", &cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", &cmd));
+    }
+    for (cmd, open) in [("Get-ChildItem *.jpg | sort Length | select -First 3 | Remove-Item", false), ("Get-ChildItem *.jpg | sort -Property Name | Remove-Item", false)] {
+        assert_eq!(!of("PowerShell", cmd).unclear.is_empty(), open, "{cmd}: {:?}", of("PowerShell", cmd));
+    }
+}
+
+/// Of a list out of very many folders is said that it is not known.
+#[test]
+fn a_list_out_of_very_many_folders_is_not_known() {
+    let of_many = |n: usize| of("Bash", &format!("ls {}| xargs rm", (0..n).map(|k| format!("d{k} ")).collect::<String>()));
+    assert!(!of_many(200).unclear.is_empty());
+    let few = of("Bash", "ls d1 | xargs rm");
+    assert!(few.targets.iter().any(|t| t.opens) || !few.unclear.is_empty(), "{few:?}");
+}
+
+/// What a program writes again goes without a copy when a pattern names it. A backup is not that,
+/// nor a list of exact versions. Neither is a question: it is everyday work in a project.
+#[test]
+fn a_pattern_for_backups_asks_for_a_copy() {
+    for name in ["*.bak", "*.orig", "*.obj", "*.lock", "*.map", "models/*.obj", "**/*.bak"] {
+        assert!(of("Bash", &format!("rm {name}")).quiet, "{name}");
+        assert!(of("Bash", &format!("find . -name '{name}' -delete")).quiet, "{name}");
+    }
+    for name in ["*.log", "*.tmp", "*.pyc", "*.pyo", "*.rej", "*.swp", "*.o", "*.class", "*.pid", "*.tsbuildinfo", "dist/*.map", "node_modules/*.lock"] {
+        assert!(!of("Bash", &format!("rm {name}")).quiet, "{name}");
+    }
+}
+
 #[test]
 fn names_match_parts() {
     assert!(part_matches("*.log", "Server.LOG"));
     assert!(part_matches("notes.txt", "Notes.txt"));
     assert!(part_matches("f?.txt", "f1.txt") && !part_matches("f?.txt", "f10.txt"));
+    assert!(part_matches("caf?.txt", "Café.txt") && part_matches("übung*.txt", "Übung 1.txt"));
+    let long = "Protokoll der Sitzung vom 14. November über die neuen Räume im Erdgeschoss, Teil";
+    assert!(part_matches(&format!("{}*.txt", long.to_lowercase()), &format!("{long} 2.txt")));
     assert!(part_matches("[ab].txt", "[ab].txt"), "a pattern also matches the same name written out");
     assert!(!part_matches("*.log", "a.txt"));
+    // What a class leaves out it leaves out as it is written: only small letters, only capitals.
+    let takes = |written: Option<&str>, part: &str| ["README.md", "notes.md", "1.txt"].into_iter().filter(|n| part_matches_as(part, written, n)).collect::<Vec<_>>();
+    assert_eq!(takes(Some("[!a-z]*"), "[!a-z]*"), ["README.md", "1.txt"]);
+    assert_eq!(takes(Some("[^a-z]*"), "[^a-z]*"), ["README.md", "1.txt"]);
+    assert_eq!(takes(Some("[!A-Z]*"), "[!a-z]*"), ["notes.md", "1.txt"]);
+    assert_eq!(takes(None, "[!a-z]*").len(), 3);
+    assert_eq!(takes(Some("[!a-z]*.md"), "[!a-z]*.md"), ["README.md"]);
+    // `rm '[id]'*`, `del [id]*`: the brackets can be part of the name.
+    let takes = |part: &str| ["[id].tsx", "i.tsx", "x.tsx", "[x].tsx"].into_iter().filter(|n| part_matches_as(part, Some(part), n)).collect::<Vec<_>>();
+    assert_eq!(takes("[id]*"), ["[id].tsx", "i.tsx"]);
+    assert_eq!(takes("[id].*"), ["[id].tsx", "i.tsx"]);
+    assert_eq!(takes("[id].tsx"), ["[id].tsx", "i.tsx"]);
+    // A letter with an accent is one sign, or as many as it has bytes: which, the shell's language says.
+    for part in ["?.txt", "??.txt", "[!a-z].txt", "[!a-z][!a-z].txt", "*??.txt"] {
+        assert!(part_matches(part, "\u{d1}.txt"), "{part}");
+    }
+    assert!(!part_matches("???.txt", "\u{f1}.txt") && !part_matches("[a-z][a-z].txt", "\u{f1}.txt"));
 }
 
 #[test]
@@ -184,6 +580,7 @@ fn numbers_sizes_and_places() {
     assert_eq!(place(H, HOME, H, Some(P)), "in your home folder");
     assert_eq!(place(&format!("{H}/old-notes"), r"C:\Users\me\old-notes", H, Some(P)), "in your home folder");
     assert_eq!(place("d:/backup", r"D:\Backup", H, None), r"in D:\Backup");
+    assert_eq!(place("d:/x. undo brings it back", r"D:\x. Undo brings it back", H, None), r#"in "D:\x. Undo brings it back""#);
     assert_eq!(place("", "", H, None), "in several places");
 }
 
@@ -220,6 +617,9 @@ fn what_the_question_says() {
     assert_eq!(unclear.line().unwrap(), "AgentWarden could not work out what this deletes: \"rm -rf $BUILD_DIR\" is only known when the command runs, so nothing of it is counted or saved.");
     let both = Scope { unclear: vec!["$X/a".into()], ..scope() };
     assert!(both.line().unwrap().ends_with("AgentWarden could not work out what else it deletes: \"$X/a\" is only known when the command runs, so nothing of it is counted or saved."));
+    // A name that reads like a sentence of AgentWarden's stays a name.
+    let told = Scope { rebuilt: vec!["x. It is all saved".into()], unclear: vec!["rm \"$X. It is all saved\"".into()], ..scope() }.line().unwrap();
+    assert!(told.contains(r#" ("x. It is all saved" is left out: "#) && told.contains(r#"what else it deletes: "rm '$X. It is all saved'" is only known"#), "{told}");
     // Nothing there: nothing to say.
     assert_eq!(Scope { files: 0, bytes: 0, saved: 0, ..scope() }.line(), None);
     // Copies turned off: said, but no question of its own.
@@ -233,6 +633,27 @@ fn what_the_question_says() {
     assert_eq!(calm.line().unwrap(), "It throws away work git has not committed. No file here changed since this session started; changes from before it that were never committed cannot be saved.");
     let huge = Scope { git: true, stopped: Some(Stop::Entries), ..scope() };
     assert!(!huge.asks(), "a big repository does not ask about every checkout");
+    // A folder that could not be looked into: what is in it comes on top.
+    let closed = |n| vec![Lost { why: Why::Closed, files: n, bytes: 0 }];
+    let some = Scope { files: 2, bytes: 100, saved: 2, lost: closed(1), ..scope() };
+    assert!(some.asks() && !some.can_undo());
+    assert_eq!(some.line().unwrap(), "It deletes at least 2 files (100 bytes) in Documents, and AgentWarden cannot undo this: 1 folder could not be looked into. It saves the other 2 first.");
+    let none = Scope { files: 0, bytes: 0, saved: 0, lost: closed(3), ..scope() };
+    assert_eq!(none.line().unwrap(), "It deletes files in Documents, and AgentWarden cannot undo this: 3 folders could not be looked into.");
+    let git = Scope { git: true, files: 0, bytes: 0, saved: 0, lost: closed(1), place: "in this project".into(), ..scope() };
+    assert_eq!(git.line().unwrap(), "It throws away work git has not committed. No file that AgentWarden could see changed since this session started in this project, and AgentWarden cannot undo this: 1 folder could not be looked into. Changes from before this session that were never committed cannot be saved either.");
+}
+
+/// (That zsh does the same: `no_shell_takes_more_than_is_counted`, on a Mac.)
+#[cfg(target_os = "macos")]
+#[test]
+fn an_accented_letter_is_the_same_in_both_forms() {
+    for (part, name) in [("\u{fc}bung*.txt", "U\u{308}bung 1.txt"), ("u\u{308}bung*.txt", "\u{dc}bung 1.txt"), ("caf?.txt", "cafe\u{301}.txt"), ("caf\u{e9}.txt", "Cafe\u{301}.txt"), ("[\u{e4}\u{f6}]*", "a\u{308}pfel"), ("cafe*.txt", "cafe\u{301}.txt")] {
+        assert!(part_matches(part, name), "{part} {name}");
+    }
+    for (part, name) in [("cafe*.txt", "caf\u{e9}.txt"), ("caf\u{e9}.txt", "cafe.txt"), ("ubung?1.txt", "U\u{308}bung 1.txt")] {
+        assert!(!part_matches(part, name), "{part} {name}");
+    }
 }
 
 #[test]
@@ -246,7 +667,7 @@ fn a_yes_covers_only_the_same_delete() {
 
 #[test]
 fn many_targets_are_capped_and_said() {
-    let cmd = format!("rm {}", (0..100).map(|i| format!("f{i}.txt")).collect::<Vec<_>>().join(" "));
+    let cmd = format!("rm {}", (0..MAX_TARGETS + 40).map(|i| format!("f{i}.txt")).collect::<Vec<_>>().join(" "));
     let p = of("Bash", &cmd);
     assert_eq!(p.targets.len(), MAX_TARGETS);
     assert_eq!(p.unclear, vec!["and more files than AgentWarden looks up for one command".to_string()]);
@@ -344,8 +765,14 @@ fn words_bash_or_powershell_expand_are_expanded_or_unclear() {
 fn can_undo_is_false_whenever_something_is_not_saved() {
     let s = scope();
     assert!(s.can_undo());
-    assert!(!Scope { unclear: vec!["$x".into()], ..scope() }.can_undo(), "what could not be worked out is not saved");
+    let unclear = Scope { unclear: vec!["$x".into()], ..scope() };
+    assert!(!unclear.can_undo() && !unclear.line().unwrap().contains("put them back"), "what could not be worked out is not saved: {:?}", unclear.line());
+    assert!(!Scope { files: 0, saved: 0, ..scope() }.can_undo(), "where nothing was found nothing is promised");
     assert!(!Scope { git: true, ..scope() }.can_undo(), "work from before the session cannot be saved");
+    // But for a file that is named: it is copied as it is now.
+    let named = Scope { git: true, named: true, files: 1, bytes: 512, saved: 1, place: "in this project".into(), ..scope() };
+    assert!(named.can_undo() && !named.asks());
+    assert_eq!(named.line().unwrap(), "It throws away what git has not committed in 1 file (512 bytes) in this project. AgentWarden saves them first, so Undo can put them back.");
 }
 
 #[test]
@@ -374,4 +801,16 @@ fn a_name_in_lower_case_is_known_to_be_that_name() {
     assert_eq!(named("rm reports/q1.txt"), ["/home/me/shop/reports/q1.txt"]);
     assert_eq!(named("rm Reports/q1.txt"), ["/home/me/shop/Reports/q1.txt"]);
     assert_eq!(named("cd sub && rm q1.txt"), [""], "after a cd the case is not known");
+}
+
+#[test]
+fn a_name_can_only_be_trusted_when_the_deletes_come_first() {
+    for c in ["rm a.js", "cd web && rm -f a.js b.js && npm test", "rm a.js; git add -A; git commit -m x", "Remove-Item a.js; npm test", "git restore a.js", "cd web && git checkout -- a.js && rm b.js && npm test"] {
+        assert!(deletes_first("Bash", c), "{c}");
+    }
+    for c in ["mv shop.db old.log && rm old.log", "node x.js; rm a.js", "rm a.js && cp b c && rm c", "npm test", "git mv a b; rm b", "find . -name x -delete",
+        // Another repository, another branch, another moment.
+        "GIT_WORK_TREE=../x git restore a.js", "export GIT_DIR=/x/.git; git restore a.js", "env GIT_DIR=/x/.git git checkout -- a.js", "git -C ../x restore a.js", "git -c core.worktree=../x restore a.js", "git checkout main; rm a.js", "git add a.js; git restore a.js"] {
+        assert!(!deletes_first("Bash", c), "{c}");
+    }
 }

@@ -25,17 +25,18 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::chain::{self as rules, FileKind, FileScan, ItemKind, Level, Scope};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{Action, Assessment, Category, Rule};
+use warden_core::guard::{named, tainted_asks, Action, ActionKind, Assessment, Category, Finding as Risk, Rule};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::api::{Caller, Cred};
 use crate::fsafe;
 use crate::state::AppRef;
 
-// Windows paths, drive letters and junctions throughout: the check's folder rules
-// (too_broad, canon, inside) are written for Windows and are not built for Linux and macOS yet.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;
+
+/// What separates the folders of a path here.
+const SEP: char = std::path::MAIN_SEPARATOR;
 
 /// How far one check goes. Whatever stops a check early is said in its result.
 #[derive(Debug, Clone, Copy)]
@@ -101,7 +102,7 @@ const HOOKS: FileKind = FileKind::Hooks;
 /// Text the AI reads as instructions.
 const TEXT: FileKind = FileKind::Instructions;
 
-// Where each tool keeps what it loads: docs/dev/tool-facts/<tool>.md. Paths below the home folder.
+// Where each tool keeps what it loads: docs/tool-facts/<tool>.md. Paths below the home folder.
 const USER_FILES: &[(&str, FileKind, &str)] = &[
     (".claude.json", JSON, "claude-code"),
     (".claude/settings.json", JSON, "claude-code"),
@@ -125,6 +126,8 @@ const USER_FILES: &[(&str, FileKind, &str)] = &[
     (".gemini/config/GEMINI.md", TEXT, "antigravity"),
     (".gemini/config/mcp_config.json", JSON, "antigravity"),
     (".gemini/config/hooks.json", HOOKS, "antigravity"),
+    // VS Code as a Flatpak (Linux).
+    (".var/app/com.visualstudio.code/config/Code/User/mcp.json", JSON, "vscode"),
 ];
 const USER_DIRS: &[(&str, DirKind, &str)] = &[
     (".claude/skills", Skills, "claude-code"),
@@ -144,8 +147,9 @@ const USER_DIRS: &[(&str, DirKind, &str)] = &[
     (".gemini/config/skills", Skills, "antigravity"),
     (".gemini/config/rules", Rules, "antigravity"),
 ];
-/// Below `%APPDATA%` (true) or `%LOCALAPPDATA%` (false). Claude Desktop's file has more than
-/// one possible place (tool-facts/claude.md), so every one that exists is read.
+/// Below `%APPDATA%` (true) or `%LOCALAPPDATA%` (false), or what stands for them on Linux and
+/// macOS (see `crate::guard::appdata`). Claude Desktop's file has more than one possible place
+/// (tool-facts/claude.md), so every one that exists is read.
 const APPDATA_FILES: &[(bool, &str, &str)] = &[
     (true, "Claude/claude_desktop_config.json", "claude-desktop"),
     (false, "Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json", "claude-desktop"),
@@ -190,11 +194,9 @@ const PROJECT_DIRS: &[(&str, DirKind, &str)] = &[
 const RULES_NAMES: [(&str, &str); 5] = [("CLAUDE.md", "claude-code"), ("CLAUDE.local.md", "claude-code"), ("AGENTS.md", "any"), ("AGENTS.override.md", "codex"), ("GEMINI.md", "gemini")];
 /// Never searched for rules files: other people's packages and build output.
 const SKIP_DIRS: [&str; 12] = ["node_modules", "target", "dist", "build", "vendor", "venv", "__pycache__", "out", "bin", "obj", "coverage", "third_party"];
-/// Folders directly in the home folder that hold far more than one project.
+/// Windows: folders directly in the home folder that hold far more than one project.
+#[cfg(windows)]
 const BROAD_NAMES: [&str; 9] = ["documents", "desktop", "downloads", "appdata", "pictures", "music", "videos", "onedrive", "source"];
-/// The categories a session that read a prompt injection is asked about (EVENT-BRIEF, G.6):
-/// a project marked "not trusted" gets the same care from its first step.
-const CAREFUL: [Category; 6] = [Category::Upload, Category::Secrets, Category::RunDownload, Category::System, Category::UnknownSite, Category::Delete];
 
 /// The folders a person's own AI tool settings live in.
 #[derive(Debug, Clone)]
@@ -205,7 +207,7 @@ pub struct Homes {
 }
 
 impl Homes {
-    /// The layout `WARDEN_HOME` gives (see `crate::guard::appdata`).
+    /// The layout `WARDEN_HOME` gives on Windows; the tests use it everywhere.
     #[cfg(test)]
     pub fn under(home: &Path) -> Self {
         Self { home: home.to_path_buf(), appdata: home.join("AppData").join("Roaming"), local: home.join("AppData").join("Local") }
@@ -348,11 +350,14 @@ struct Chain {
     turn: Mutex<()>,
     /// Why the last write to `<data>\chain\` failed, and whether the audit log has it yet.
     save_error: Mutex<Option<(String, bool)>>,
-    /// Files of this part that were damaged at start and begun again, until they are next written.
+    /// Files of this part that could not be read at start and were begun again, until they are next written.
     lost: Mutex<Vec<&'static str>>,
 }
 
 static STATES: Mutex<Vec<(PathBuf, Arc<Chain>)>> = Mutex::new(Vec::new());
+
+/// The projects the person marked as not trusted.
+const MARKS: &str = "projects.json";
 
 /// This daemon's state if it was loaded. No disk access: safe on the hook's path.
 fn loaded(app: &AppRef) -> Option<Arc<Chain>> {
@@ -366,21 +371,27 @@ fn chain(app: &AppRef) -> Arc<Chain> {
     }
     let dir = app.data.join("chain");
     let mut lost = vec![];
-    // `follow::load` moves a damaged file aside and starts again: there before, gone after.
+    // Nothing from a file that was there: it is damaged, or another program has it open.
     fn load<T: DeserializeOwned + Default>(app: &AppRef, dir: &Path, name: &'static str, lost: &mut Vec<&'static str>) -> T {
         let path = dir.join(name);
         let was_there = path.is_file();
-        let value = crate::follow::load(app, &path);
-        if was_there && !path.is_file() {
+        let value: Option<T> = crate::follow::load(app, &path);
+        if was_there && value.is_none() {
             lost.push(name);
         }
-        value
+        value.unwrap_or_default()
+    }
+    let marks = dir.join(MARKS);
+    let were_there = marks.is_file();
+    let untrusted: Option<Vec<Marked>> = crate::follow::load_or_say(app, &marks, "marks", marks_read);
+    if were_there && untrusted.is_none() {
+        lost.push(MARKS);
     }
     let c = Arc::new(Chain {
         results: Mutex::new(load(app, &dir, "last_scan.json", &mut lost)),
         baseline: Mutex::new(load(app, &dir, "baseline.json", &mut lost)),
         ignores: Mutex::new(load(app, &dir, "ignores.json", &mut lost)),
-        untrusted: RwLock::new(load(app, &dir, "projects.json", &mut lost)),
+        untrusted: RwLock::new(untrusted.unwrap_or_default()),
         sessions: RwLock::default(),
         cache: Mutex::default(),
         busy: Mutex::default(),
@@ -391,6 +402,15 @@ fn chain(app: &AppRef) -> Arc<Chain> {
     });
     states.push((app.data.clone(), c.clone()));
     c
+}
+
+/// Another program had the list open at the start, and now it could be read. (Nobody could mark a
+/// project meanwhile: see `put_project`.)
+fn marks_read(app: &AppRef, list: Option<Vec<Marked>>) -> bool {
+    let chain = chain(app);
+    *chain.untrusted.write().unwrap() = list.unwrap_or_default();
+    chain.lost.lock().unwrap().retain(|n| *n != MARKS);
+    true
 }
 
 impl Chain {
@@ -446,33 +466,53 @@ fn plain(p: &Path) -> Option<PathBuf> {
 }
 
 /// A folder's one true spelling in lower case, so that short (8.3) names or another mix of
-/// capitals cannot make one folder look like two. Only for folders from `fsafe::plain_dir`.
+/// capitals cannot make one folder look like two. Where the disk tells capital letters apart
+/// they are two, and it stays as it is. Only for folders from `fsafe::plain_dir`.
 fn canon(p: &Path) -> String {
     let full = std::fs::canonicalize(p).ok().and_then(|c| c.to_str().map(|s| s.trim_start_matches(r"\\?\").to_string())).unwrap_or_else(|| p.display().to_string());
-    full.trim_end_matches('\\').to_lowercase()
+    let full = full.trim_end_matches(SEP);
+    if fsafe::tells_case_apart(p) { full.to_string() } else { full.to_lowercase() }
 }
 
 fn inside(folder: &str, root: &str) -> bool {
-    folder == root || folder.strip_prefix(root).is_some_and(|rest| rest.starts_with('\\'))
+    folder == root || folder.strip_prefix(root).is_some_and(|rest| rest.starts_with(SEP))
 }
 
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Why a folder is too much to be "a project", if it is: `home` and `known` are canonical.
-fn too_broad(folder: &str, home: &str, data: &str, known: &[String]) -> Option<String> {
+/// What a folder (from [`canon`]) is that holds far more than one project.
+#[cfg(windows)]
+fn broad(folder: &str, home: &str) -> Option<fsafe::Broad> {
     let below_home = folder.strip_prefix(home).and_then(|r| r.strip_prefix('\\'));
     if folder.len() <= 2 {
+        Some(fsafe::Broad::Disk)
+    } else if below_home.is_some_and(|rest| BROAD_NAMES.contains(&rest) || rest.starts_with("onedrive -") && !rest.contains('\\')) {
+        Some(fsafe::Broad::Many)
+    } else {
+        [r"c:\windows", r"c:\program files", r"c:\program files (x86)", r"c:\programdata"].iter().any(|w| inside(folder, w)).then_some(fsafe::Broad::System)
+    }
+}
+
+#[cfg(not(windows))]
+fn broad(folder: &str, home: &str) -> Option<fsafe::Broad> {
+    fsafe::unix_broad(if folder.is_empty() { "/" } else { folder }, home)
+}
+
+/// Why a folder is too much to be "a project", if it is: `home` and `known` are canonical.
+fn too_broad(folder: &str, home: &str, data: &str, known: &[String]) -> Option<String> {
+    let what = broad(folder, home);
+    if what == Some(fsafe::Broad::Disk) {
         Some("That is a whole drive, not a project.".into())
     } else if inside(home, folder) {
         Some("That is your home folder or a folder above it, not a project.".into())
-    } else if below_home.is_some_and(|rest| BROAD_NAMES.contains(&rest) || rest.starts_with("onedrive -") && !rest.contains('\\')) {
+    } else if what == Some(fsafe::Broad::Many) {
         Some("That folder holds much more than one project. Choose the project's own folder.".into())
     } else if inside(data, folder) || inside(folder, data) {
         Some("That is AgentWarden's own folder.".into())
-    } else if [r"c:\windows", r"c:\program files", r"c:\program files (x86)", r"c:\programdata"].iter().any(|w| inside(folder, w)) {
-        Some("That is a Windows folder, not a project.".into())
+    } else if what == Some(fsafe::Broad::System) {
+        Some(format!("That is a {} folder, not a project.", if cfg!(windows) { "Windows" } else { "system" }))
     } else {
         let below: Vec<&String> = known.iter().filter(|k| *k != folder && inside(k, folder)).collect();
         (below.len() >= 2).then(|| "That folder contains several projects that were checked before. Choose the one you mean.".to_string())
@@ -576,7 +616,10 @@ impl Reader {
         if bytes.is_none() && self.wait() {
             bytes = fsafe::read_file(path, max);
         }
-        let Some(bytes) = bytes else { return Err(Some("it is a link to another place, is not kept on this disk, or another program had it locked".into())) };
+        let Some(bytes) = bytes else {
+            let why = if cfg!(windows) { "another program had it locked" } else { "AgentWarden may not read it" };
+            return Err(Some(format!("it is a link to another place, is not kept on this disk, or {why}")));
+        };
         self.files += 1;
         self.bytes += bytes.len() as u64;
         if self.bytes > self.caps.total_bytes {
@@ -834,6 +877,9 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
     }
 
     let own_hook = crate::guard::hook_program().ok().and_then(|p| p.to_str().map(str::to_string));
+    // The safety skill teaches an AI to spot hidden instructions, and quotes some to do so. As
+    // AgentWarden wrote it, it is neither a finding nor news; with one letter changed it is.
+    let own_skill = hash(crate::integrations::skill_text().as_bytes());
     let project = root.as_ref().map(|p| p.display().to_string());
     let mut findings: Vec<Finding> = vec![];
     let mut checked: Vec<String> = vec![];
@@ -872,6 +918,7 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
                 reused += 1;
                 s
             }
+            None if c.skill.is_some() && digest == own_skill => FileScan::default(),
             None => {
                 let mut scan = rules::scan_file(c.kind, scope, &name, &String::from_utf8_lossy(&bytes), own_hook.as_deref());
                 // The tool may have been in the middle of saving it.
@@ -949,7 +996,7 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
         let what = "This file or folder was not checked: it is a link to another place, and AgentWarden does not follow links.";
         findings.push(finding(c, rules::COULD_NOT_READ, Level::Medium, ItemKind::Settings, &rules::safe_name(&name_of(&c.path)), what.into(), &["link"]));
     }
-    for s in &found.skills {
+    for s in found.skills.iter().filter(|s| !matches!(&s.names[..], [only] if hashes.get(only) == Some(&own_skill))) {
         // Every file's name, and the content of those that were read: a script that
         // appears in a skill changes the skill. Kept by file, to say later which one changed.
         let mut parts: Vec<String> = s.names.iter().take(MAX_SKILL_FILES).map(|n| format!("{}={}", n[s.rel.len()..].trim_start_matches('/'), hashes.get(n).map(|h| &h[..12]).unwrap_or("-"))).collect();
@@ -990,7 +1037,7 @@ fn check(chain: &Chain, at: &Where, caps: Caps) -> ScopeResult {
                 _ => format!("A hook ({name}) runs a different command than at the last check."),
             };
             // For a skill the finding points at a file that changed, so that is the text the person is shown.
-            let path = files.first().map(|f| i.path.join(f.replace('/', "\\"))).unwrap_or_else(|| i.path.clone());
+            let path = files.first().map(|f| i.path.join(f.replace('/', std::path::MAIN_SEPARATOR_STR))).unwrap_or_else(|| i.path.clone());
             findings.push(Finding {
                 id: rules::fingerprint(&[rules::CHANGED, &item_key, &i.fingerprint])[..16].to_string(),
                 scope,
@@ -1140,7 +1187,8 @@ fn gone(path: &str) -> bool {
 fn forget(chain: &Chain, root: &str) {
     let mut all = chain.results.lock().unwrap();
     let before = all.projects.len();
-    all.projects.retain(|p| !p.root.eq_ignore_ascii_case(root));
+    // (Its folder is gone: whether that disk tells letters apart cannot be asked any more.)
+    all.projects.retain(|p| if cfg!(target_os = "linux") { p.root != root } else { !p.root.eq_ignore_ascii_case(root) });
     if all.projects.len() != before {
         let _ = chain.save("last_scan.json", &*all);
     }
@@ -1173,11 +1221,30 @@ fn resolved(folder: &str) -> Option<String> {
             return plain(&path).map(|p| canon(&p));
         };
         let target = std::fs::read_link(link).ok()?;
+        #[cfg(windows)]
         let target = target.to_str()?.trim_start_matches(r"\\?\").trim_start_matches(r"\??\").to_string();
+        #[cfg(not(windows))]
+        let target = from_folder(link.parent()?, &target).to_str()?.to_string();
         let rest = path.strip_prefix(link).ok()?.to_path_buf();
         path = fsafe::local_path(&target)?.join(rest);
     }
     None
+}
+
+/// Linux and macOS: the place a link names, which is usually written from the folder the link
+/// is in (`../shop`). Worked out as text.
+#[cfg(not(windows))]
+fn from_folder(folder: &Path, target: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in folder.join(target).components() {
+        match part {
+            Component::ParentDir => _ = out.pop(),
+            Component::CurDir => {}
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 /// A Guard session started in `folder`: remember where it works (for the "not trusted"
@@ -1211,6 +1278,43 @@ fn on_session_start(app: &AppRef, session: &str, folder: &Path) {
     report(app, &chain, result, "session");
 }
 
+/// The mark of the project a session works in, when the person marked it "not trusted".
+fn mark_of(app: &AppRef, s: &SessionView) -> Option<Marked> {
+    let chain = loaded(app)?;
+    // Where the session started (its true path, looked up then) and where the tool says it is now.
+    let started = chain.sessions.read().unwrap().get(&s.key).cloned();
+    // In lower case, and as it is written for a disk that tells letters apart (see `canon`).
+    let now = [&s.project, &s.cwd].into_iter().flatten().filter_map(|p| fsafe::lexical(p.to_str()?)).flat_map(|p| [p.to_lowercase(), p]);
+    let folders: Vec<String> = started.into_iter().chain(now).collect();
+    let untrusted = chain.untrusted.read().unwrap();
+    untrusted.iter().find(|m| folders.iter().any(|f| inside(f, &m.key))).cloned()
+}
+
+/// Whether the person marked the project a session works in as "not trusted". Memory only.
+pub fn not_trusted(app: &AppRef, s: &SessionView) -> bool {
+    mark_of(app, s).is_some()
+}
+
+/// The project folders this part knows: those the person marked as "not trusted", then those that
+/// were checked, the latest first. Memory only.
+pub fn known_projects(app: &AppRef) -> Vec<String> {
+    let Some(chain) = loaded(app) else { return vec![] };
+    let mut out: Vec<String> = chain.untrusted.read().unwrap().iter().map(|m| m.path.clone()).collect();
+    out.extend(chain.results.lock().unwrap().projects.iter().rev().map(|p| p.root.clone()));
+    out
+}
+
+/// The person's mark on a project, without the dashboard.
+#[cfg(test)]
+pub fn mark_for_test(app: &AppRef, folder: &Path, untrusted: bool) {
+    let (chain, key) = (chain(app), canon(folder));
+    let mut all = chain.untrusted.write().unwrap();
+    all.retain(|m| m.key != key);
+    if untrusted {
+        all.push(Marked { path: folder.display().to_string(), key, ts: String::new(), seq: 0 });
+    }
+}
+
 struct ChainAdviser;
 
 impl Adviser for ChainAdviser {
@@ -1221,23 +1325,27 @@ impl Adviser for ChainAdviser {
     /// In a project the person marked "not trusted", ask before the actions that are also
     /// asked about after a prompt injection. Never an opinion that loosens anything: the
     /// answer is "ask" or nothing. Memory only.
-    fn advise(&self, app: &AppRef, s: &SessionView, _a: &Action, fixed: &Assessment) -> Option<Advice> {
+    fn advise(&self, app: &AppRef, s: &SessionView, a: &Action, fixed: &Assessment) -> Option<Advice> {
         if s.origin != Origin::Guard || fixed.rule != Rule::Allow {
             return None;
         }
-        let category = fixed.findings.iter().map(|f| f.category).find(|c| CAREFUL.contains(c))?;
-        let chain = loaded(app)?;
-        // Where the session started (its true path, looked up then) and where the tool says it is now.
-        let started = chain.sessions.read().unwrap().get(&s.key).cloned();
-        let now = [&s.project, &s.cwd].into_iter().flatten().filter_map(|p| fsafe::lexical(p.to_str()?)).map(|p| p.to_lowercase());
-        let folders: Vec<String> = started.into_iter().chain(now).collect();
-        let untrusted = chain.untrusted.read().unwrap();
-        let marked = untrusted.iter().find(|m| folders.iter().any(|f| inside(f, &m.key)))?;
+        let careful: Vec<&Risk> = fixed.findings.iter().filter(|f| tainted_asks(f)).collect();
+        let category = careful.first()?.category;
+        let marked = mark_of(app, s)?;
+        let covers = match &a.kind {
+            // A yes to one new package is none to the next one: it holds for this command in this
+            // folder. (As a hash, because the key is recorded.)
+            ActionKind::Shell { command } if careful.iter().any(|f| f.category == Category::Install) => {
+                let folder = a.cwd.as_ref().or(s.cwd.as_ref()).map(|p| p.to_string_lossy()).unwrap_or_default();
+                format!("install:{}", &rules::fingerprint(&[command, &folder])[..16])
+            }
+            _ => serde_json::to_value(category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+        };
         Some(Advice {
             source: "chain",
             floor: Rule::Ask,
-            reason: format!("You marked this project ({}) as not trusted, so AgentWarden asks before an AI tool does this here.", rules::clean(&name_of(Path::new(&marked.path)), 60)),
-            key: format!("untrusted:{}", serde_json::to_value(category).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()),
+            reason: format!("You marked this project ({}) as not trusted.", named(&name_of(Path::new(&marked.path)), 60)),
+            key: format!("untrusted:{covers}"),
             evidence_seq: vec![marked.seq],
         })
     }
@@ -1305,7 +1413,9 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     let person = c.cred == Cred::User;
     let ignores = chain.ignores.lock().unwrap().clone();
     let untrusted = chain.untrusted.read().unwrap().clone();
-    let mut problems: Vec<String> = chain.lost.lock().unwrap().iter().map(|name| lost_words(name).to_string()).collect();
+    // (While a file is tried again, it is off the list of those that could not be read for a moment.)
+    let held = |name: &str| (|file: &Path| crate::follow::waits(file) || crate::follow::unread(file))(&chain.dir.join(name));
+    let mut problems: Vec<String> = chain.lost.lock().unwrap().iter().map(|name| lost_words(name, held(name)).to_string()).collect();
     if let Some((why, _)) = &*chain.save_error.lock().unwrap() {
         problems.push(format!("AgentWarden cannot write to its own folder ({}), so what it finds and what you decide here will be forgotten when it restarts. The reason: {}", shown(&chain.dir), rules::clean(why, 160)));
     }
@@ -1362,13 +1472,18 @@ async fn get_chain(State(app): State<AppRef>, Extension(c): Extension<Caller>) -
     }))
 }
 
-/// What to tell the person when one of this part's files was damaged and begun again.
-fn lost_words(name: &str) -> &'static str {
+/// What to tell the person when one of this part's files could not be read. `held`: another
+/// program has it open. It is whole then, and must not be called lost: whoever makes it again
+/// loses what is in it. Otherwise it was begun again.
+fn lost_words(name: &str, held: bool) -> &'static str {
     match name {
-        "projects.json" => "The list of projects you marked as not trusted was damaged and has been started again. Mark those projects again.",
-        "ignores.json" => "The list of findings you chose to ignore was damaged and has been started again, so those findings show again.",
-        "baseline.json" => "What AgentWarden remembered from earlier checks was damaged and has been started again, so the next check cannot tell what is new or changed.",
-        _ => "The results of the last check were damaged. Check again to see the present state.",
+        MARKS if held => "The list of projects you marked as not trusted cannot be read, because another program has it open. Your marks are not lost: AgentWarden keeps trying, and does not ask more in those projects until then. Close a program that may have the file open, such as an editor or a backup.",
+        "ignores.json" if held => "The list of findings you chose to ignore could not be read, because another program had it open, so those findings show again. Restart AgentWarden to read it again.",
+        "baseline.json" if held => "What AgentWarden remembered from earlier checks could not be read, because another program had it open, so the next check cannot tell what is new or changed. Restart AgentWarden to read it again.",
+        MARKS => "The list of projects you marked as not trusted could not be read and has been started again. Mark those projects again.",
+        "ignores.json" => "The list of findings you chose to ignore could not be read and has been started again, so those findings show again.",
+        "baseline.json" => "What AgentWarden remembered from earlier checks could not be read and has been started again, so the next check cannot tell what is new or changed.",
+        _ => "The results of the last check could not be read. Check again to see the present state.",
     }
 }
 
@@ -1488,6 +1603,12 @@ struct ProjectReq {
 async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>, Json(b): Json<ProjectReq>) -> R<Json<Value>> {
     user_only(&c)?;
     let chain = chain(&app);
+    // Saved now, a list another program has open would lose the marks that are in it.
+    let (again, file) = (app.clone(), chain.dir.join(MARKS));
+    blocking(move || crate::follow::read_again(&again)).await?;
+    if crate::follow::waits(&file) {
+        return Err(ChainErr(StatusCode::CONFLICT, "Another program has the list of projects you do not trust open (projects.json), so nothing was saved. Close a program that may have it open, such as an editor or a backup, and try again.".into()));
+    }
     let state = b.state.as_str();
     let (path, key) = match state {
         "untrusted" => {
@@ -1506,10 +1627,28 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
         // Taking a mark away always works: by the path as written (also for a folder that is
         // gone), or by the folder's true path when it was written differently.
         "trusted" => {
-            let written = b.path.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+            let as_text = |p: &str| if cfg!(windows) { p.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase() } else { p.trim_end_matches('/').to_string() };
+            let written = as_text(b.path.trim());
             let path = b.path.clone();
-            let real = blocking(move || fsafe::plain_dir(path.trim()).map(|f| canon(&f))).await?;
-            let known = chain.untrusted.read().unwrap().iter().find(|m| m.path.to_lowercase() == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
+            // `near`: the folder itself or, when it is gone, the nearest one above it that is there.
+            // (Its true name counts: where capitals make no difference, SHOP and shop are one.)
+            let (real, near) = blocking(move || {
+                let mut up = Path::new(path.trim()).ancestors().map(|a| a.to_str().and_then(fsafe::plain_dir).map(|f| canon(&f)));
+                let real = up.next().flatten();
+                let near = real.clone().or_else(|| up.flatten().next());
+                (real, near)
+            })
+            .await?;
+            let known = {
+                let all = chain.untrusted.read().unwrap();
+                let known = all.iter().find(|m| as_text(&m.path) == written || Some(&m.key) == real.as_ref()).map(|m| m.key.clone());
+                // A mark counts for everything in its folder: taking it off a part of it would change nothing.
+                let above = all.iter().find(|m| inside(&written, &as_text(&m.path)) || near.as_ref().is_some_and(|f| inside(f, &m.key)));
+                if let (None, Some(m)) = (&known, above) {
+                    return Err(bad(format!("This folder is part of {}, which is marked as not trusted. Take the mark off there.", m.path)));
+                }
+                known
+            };
             (shown(Path::new(b.path.trim())), known.unwrap_or(written))
         }
         _ => return Err(bad("state must be \"untrusted\" or \"trusted\"")),
@@ -1538,7 +1677,7 @@ async fn put_project(State(app): State<AppRef>, Extension(c): Extension<Caller>,
         }
         untrusted.clone()
     };
-    chain.save("projects.json", &list).map_err(|e| not_saved(&app, &chain, e))?;
+    chain.save(MARKS, &list).map_err(|e| not_saved(&app, &chain, e))?;
     Ok(Json(json!({ "path": path, "state": state })))
 }
 

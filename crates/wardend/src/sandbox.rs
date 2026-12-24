@@ -1,7 +1,7 @@
 //! Sandbox orchestration: create / start / pause / terminate / snapshot /
 //! restore / revoke / destroy, plus the per-sandbox services (proxy, gateway,
 //! filesystem monitor).
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -15,7 +15,7 @@ use warden_core::event::{Draft, Severity};
 use warden_core::platform::{Access, AclReport, Limits, LaunchSpec, PauseFailed, RunningAgent, Sink};
 use warden_core::policy::{GatewayPolicy, NetworkPolicy, PathGrant};
 
-use crate::state::{AgentSpec, AppRef, Sandbox, SandboxMeta, SnapInfo};
+use crate::state::{AgentSpec, AppRef, DamagedSandbox, Sandbox, SandboxMeta, SnapInfo};
 
 #[derive(Debug, Deserialize)]
 pub struct CreateReq {
@@ -96,7 +96,12 @@ fn strip_unc(p: PathBuf) -> PathBuf {
     }
 }
 
-pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
+pub fn create(app: &AppRef, req: CreateReq) -> Result<Arc<Sandbox>> {
+    create_by(app, req, "user")
+}
+
+/// `by`: who the record says made it ("daemon" for the security test's own sandbox).
+pub fn create_by(app: &AppRef, mut req: CreateReq, by: &str) -> Result<Arc<Sandbox>> {
     if let Some(n) = req.network.as_mut() {
         n.normalize_rules().map_err(|e| anyhow!("invalid network rule: {e}"))?;
     }
@@ -131,7 +136,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
         app.iso.grant(&identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
     }
     if kind == "reference" {
-        app.iso.grant(&identity, &app.agent_dir, Access::Read).context("granting the reference agent folder")?;
+        app.iso.grant(&identity, &app.agent_dir, Access::Read).context("granting the built-in agent's folder")?;
     }
     crate::agents::grant_runtime(app, &identity, &req.agent)?;
     if let Some(mp) = req.mcp.as_ref() {
@@ -139,7 +144,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
     }
     let mut agent = req.agent.clone();
     if agent.model.is_empty() {
-        agent.model = "claude-opus-5-5".into();
+        agent.model = warden_core::pricing::DEFAULT_MODEL.into();
     }
     let meta = SandboxMeta {
         id: id.clone(),
@@ -155,6 +160,7 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
         gateway_token: format!("aw-sbx-{}{}", warden_core::short_id(), warden_core::short_id()),
         snapshots: vec![],
         usage: Default::default(),
+        ended_alone: false,
         ext: crate::state::SandboxExt {
             tools: req.tools.unwrap_or_default(),
             mcp: req.mcp.unwrap_or_default(),
@@ -163,10 +169,11 @@ pub fn create(app: &AppRef, mut req: CreateReq) -> Result<Arc<Sandbox>> {
             profile: req.profile.unwrap_or_default(),
         },
     };
+    NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
     let sb = install(app, dir, meta)?;
     sb.save();
     let m = sb.meta.read().unwrap().clone();
-    app.record(Draft::new("sandbox", "sandbox.create", "user").sandbox(&id).resource(m.workspace.display().to_string()).permission("appcontainer")
+    app.record(Draft::new("sandbox", "sandbox.create", by).sandbox(&id).resource(m.workspace.display().to_string()).permission(if cfg!(windows) { "appcontainer" } else { ISOLATION_LABEL })
         .details(json!({ "name": m.name, "agent": m.agent.kind, "sid": m.identity.sid, "grants": m.grants, "network": m.network, "gateway": m.gateway, "limits": m.limits })));
     Ok(sb)
 }
@@ -192,20 +199,105 @@ pub fn install(app: &AppRef, dir: PathBuf, meta: SandboxMeta) -> Result<Arc<Sand
     Ok(sb)
 }
 
+/// Opens the sandboxes of earlier runs. One that cannot be opened is not left out in silence:
+/// it is listed with the reason, and its folder stays as it is.
 pub fn load_all(app: &AppRef) {
     let root = app.data.join("sandboxes");
     let Ok(rd) = std::fs::read_dir(&root) else { return };
+    let mut damaged = vec![];
     for e in rd.flatten() {
-        let p = e.path().join("sandbox.json");
-        let Ok(s) = std::fs::read_to_string(&p) else { continue };
-        match serde_json::from_str::<SandboxMeta>(&s) {
-            Ok(meta) => match install(app, e.path(), meta) {
-                Ok(sb) => sb.set_status("stopped"),
-                Err(err) => eprintln!("could not restore sandbox {}: {err:#}", e.path().display()),
-            },
-            Err(err) => eprintln!("bad sandbox file {}: {err}", p.display()),
+        if let Err((name, reason)) = load_one(app, &e.path()) {
+            let folder = e.path().display().to_string();
+            eprintln!("could not open the sandbox in {folder}: {reason}");
+            damaged.push(DamagedSandbox { id: e.file_name().to_string_lossy().into_owned(), name, folder, reason, ts: warden_core::now_rfc3339() });
         }
     }
+    *app.damaged_sandboxes.write().unwrap() = damaged;
+}
+
+/// Opens the sandbox in `dir`, if there is one. Otherwise: its name, as far as that can still
+/// be read, and what is wrong.
+fn load_one(app: &AppRef, dir: &Path) -> std::result::Result<(), (String, String)> {
+    const KEPT: &str = "sandbox.json.bad";
+    let file = dir.join("sandbox.json");
+    let bytes = match read_patiently(&file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Set aside at an earlier start. With neither file it is no sandbox: making one
+            // was broken off before there was anything in it.
+            let Ok(b) = std::fs::read(dir.join(KEPT)) else { return Ok(()) };
+            let what = serde_json::from_slice::<SandboxMeta>(&b).err().map_or("Its settings file was set aside.".into(), |e| what_is_wrong(&b, &e));
+            return Err((name_in(&b), format!("{what} It is kept as {KEPT}.")));
+        }
+        Err(e) => return Err((String::new(), format!("Its settings file could not be read: {e}."))),
+    };
+    let e = match serde_json::from_slice::<SandboxMeta>(&bytes) {
+        Ok(meta) => {
+            let name = meta.name.clone();
+            // Every start saves a checkpoint, or notes that it could not.
+            let ran = !meta.ext.changes.checkpoints.is_empty();
+            let end = if meta.ended_alone { "exited" } else { "stopped" };
+            if !ran {
+                NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(meta.id.clone());
+            }
+            let sb = install(app, dir.to_path_buf(), meta).map_err(|e| (name, format!("Its settings file is fine, but AgentWarden could not set the sandbox up: {e:#}.")))?;
+            if ran {
+                sb.set_status(end);
+            }
+            return Ok(());
+        }
+        Err(e) => e,
+    };
+    let name = name_in(&bytes);
+    // A whole file that still names this sandbox was not cut short by a crash. Another version
+    // wrote it, or somebody changed it by hand: it stays in place for them.
+    if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v["id"].as_str().is_some_and(|id| dir.ends_with(id))) {
+        return Err((name, format!("This version of AgentWarden cannot use its settings file: {e}.")));
+    }
+    let mut kept = KEPT.to_string();
+    if dir.join(&kept).exists() {
+        kept += &chrono::Utc::now().format("-%Y%m%d-%H%M%S").to_string();
+    }
+    let moved = std::fs::rename(&file, dir.join(&kept)).is_ok();
+    app.record(Draft::new("health", "health.file_damaged", "daemon").resource("sandbox.json").severity(Severity::Medium)
+        .details(json!({ "file": "sandbox.json", "error": e.to_string(), "kept_as": moved.then_some(&kept), "folder": dir, "name": name })));
+    let what = what_is_wrong(&bytes, &e);
+    Err((name, if moved { format!("{what} It is kept as {kept}.") } else { what }))
+}
+
+#[cfg(test)]
+mod load_tests;
+
+/// Reads a file that another program may hold for a moment (a backup, a virus scanner).
+fn read_patiently(file: &Path) -> std::io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn what_is_wrong(bytes: &[u8], e: &serde_json::Error) -> String {
+    // After a power cut, a file can have its length and hold nothing but zeros.
+    if bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace()) {
+        "Its settings file is empty.".into()
+    } else if e.is_eof() {
+        "Its settings file ends in the middle.".into()
+    } else {
+        format!("Its settings file is damaged in line {}.", e.line())
+    }
+}
+
+/// The sandbox's name, as far as a damaged file still says it.
+fn name_in(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let after = text.split_once("\"name\"").and_then(|(_, rest)| rest.trim_start().strip_prefix(':'));
+    after.and_then(|rest| serde_json::Deserializer::from_str(rest).into_iter::<String>().next()?.ok()).unwrap_or_default()
 }
 
 fn find_in_path(exe: &str) -> Option<PathBuf> {
@@ -280,6 +372,16 @@ const ISOLATION_LABEL: &str = "macos:seatbelt";
 #[cfg(all(not(windows), not(target_os = "macos")))]
 const ISOLATION_LABEL: &str = "linux:namespaces+seccomp";
 
+/// Where Windows PowerShell looks for its commands in a sandbox: in its own folder first, then in
+/// the one for all other modules. By itself it looks the other way round. What it knows about
+/// modules from earlier is closed to a sandbox, so with many of them it read them all again for
+/// every command, for 16 to 42 seconds, and in the end did not even find `Write-Output`.
+#[cfg(windows)]
+pub fn powershell_modules(sysroot: &str) -> (String, String) {
+    let programs = std::env::var("ProgramFiles").unwrap_or_else(|_| format!(r"{}\Program Files", sysroot.chars().take(2).collect::<String>()));
+    ("PSModulePath".into(), format!(r"{sysroot}\System32\WindowsPowerShell\v1.0\Modules;{programs}\WindowsPowerShell\Modules"))
+}
+
 /// The operating system's part of the agent's environment, and the Node.js to use.
 #[cfg(windows)]
 fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Option<PathBuf>) {
@@ -296,6 +398,7 @@ fn os_env(app: &AppRef, ws: &Path, home: &Path) -> (Vec<(String, String)>, Optio
         ("ComSpec".into(), format!(r"{sysroot}\System32\cmd.exe")),
         ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC;.PS1".into()),
         ("PATH".into(), path.join(";")),
+        powershell_modules(&sysroot),
         ("USERPROFILE".into(), home.display().to_string()),
         ("HOME".into(), home.display().to_string()),
         ("TEMP".into(), ws.join("tmp").display().to_string()),
@@ -362,20 +465,68 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
             m.agent.task = t;
         }
+        m.ended_alone = false;
         m.clone()
     };
     sb.save();
+    let (pid, cmdline) = launch(app, sb, &m).map_err(|e| {
+        // What did not start leaves a trace too, with the reason.
+        let mut why = json!(format!("{e:#}"));
+        crate::gateway::redact(&mut why, &mut Default::default());
+        app.record(Draft::new("sandbox", "sandbox.start_failed", "daemon").sandbox(&sb.id).result("error").severity(Severity::Low).details(json!({ "reason": why, "agent": m.agent.kind })));
+        e
+    })?;
+    // [lockdown] The emergency stop may have been pressed while this agent was being set
+    // up: it found nothing to freeze here then. Stop the agent before it does anything.
+    if crate::lockdown::runs_again(app, sb) {
+        if terminate(app, sb, "lockdown was started while this agent was starting", "user").is_err() {
+            let _ = pause(app, sb, "emergency lockdown", "user");
+        }
+        bail!("Lockdown is on: the agent was stopped again before it could do anything. End lockdown first, then start it");
+    }
+    // The same for a daemon that began to stop meanwhile (see `stop_all_agents`).
+    if app.stopping.load(Ordering::SeqCst) {
+        let _ = terminate(app, sb, "AgentWarden was stopping while this agent was starting", "daemon");
+        bail!("AgentWarden is stopping: the agent was stopped again");
+    }
+    // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
+    let mut logged = serde_json::Value::String(cmdline);
+    crate::gateway::redact(&mut logged, &mut Default::default());
+    let mut cmdline = logged.as_str().unwrap_or_default().to_string();
+    if m.gateway_token.len() >= 8 {
+        cmdline = cmdline.replace(&m.gateway_token, "[REDACTED:sandbox_token]");
+    }
+    app.record(Draft::new("sandbox", "sandbox.start", by_whom(&sb.id)).sandbox(&m.id).resource(cmdline).permission(ISOLATION_LABEL)
+        .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
+    Ok(())
+}
+
+/// Who starts, resumes or deletes this sandbox. The security test does that with its own.
+fn by_whom(id: &str) -> &'static str {
+    if crate::testlab::is_lab(id) { "daemon" } else { "user" }
+}
+
+/// The agent's program ended by itself. The sandbox's file keeps that: after a restart of
+/// AgentWarden the list would call it "stopped" otherwise.
+pub fn ended_alone(sb: &Sandbox) {
+    sb.set_status("exited");
+    sb.meta.write().unwrap().ended_alone = true;
+    sb.save();
+}
+
+/// Sets the sandbox up for `m` and starts the agent in it: its process id and the command line.
+fn launch(app: &AppRef, sb: &Arc<Sandbox>, m: &SandboxMeta) -> Result<(u32, String)> {
     let ws = &m.workspace;
     // No agent process is running now, so nothing can swap these paths between this
     // check and AgentWarden's own work on them below.
-    refuse_links(app, sb, &m)?;
+    refuse_links(app, sb, m)?;
     crate::agents::revoke_legacy_node_grant(app, &m.identity, &m.agent);
     // Re-apply the sandbox's own grants before every start. SET_ACCESS replaces
     // the ACE, so sandboxes created by older builds (FILE_ALL_ACCESS, which
     // includes WRITE_DAC/WRITE_OWNER) are downgraded to the current rights.
     app.iso.grant(&m.identity, ws, Access::Write).context("granting the workspace")?;
     if m.agent.kind == "reference" {
-        app.iso.grant(&m.identity, &app.agent_dir, Access::Read).context("granting the reference agent folder")?;
+        app.iso.grant(&m.identity, &app.agent_dir, Access::Read).context("granting the built-in agent's folder")?;
     }
     for g in m.grants.iter().filter(|g| g.path.exists()) {
         app.iso.grant(&m.identity, &g.path, g.access).with_context(|| format!("granting {}", g.path.display()))?;
@@ -387,6 +538,20 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
     let gp = sb.gateway_port.load(Ordering::Relaxed);
     let home = ws.join("home");
     let (mut env, node) = os_env(app, ws, &home);
+    // Claude Code and command-line agents get theirs in `prepare_launch`.
+    #[cfg(not(windows))]
+    let node = match node {
+        Some(n) if !crate::agents::BRIDGED_KINDS.contains(&m.agent.kind.as_str()) => match crate::agents::node_for_sandbox(app, &m.identity, &n, &mut env) {
+            Ok(n) => Some(n),
+            Err(e) if m.agent.kind == "reference" => return Err(e.context("Node.js could not be prepared for this sandbox")),
+            Err(e) => {
+                app.record(Draft::new("tool", "tool.setup_warning", "daemon").sandbox(&m.id).severity(Severity::Low)
+                    .details(json!({ "message": format!("Node.js could not be prepared for this sandbox, so node will not work inside it: {e:#}") })));
+                None
+            }
+        },
+        n => n,
+    };
     env.extend::<Vec<(String, String)>>(vec![
         ("WARDEN_SANDBOX_ID".into(), m.id.clone()),
         ("WARDEN_WORKSPACE".into(), ws.display().to_string()),
@@ -402,9 +567,15 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         // refuses; clients must reach it directly.
         ("NO_PROXY".into(), NO_PROXY.into()),
     ]);
+    // Node looks at every folder above a script unless told to keep paths as written, and the sandbox
+    // may not even look at C:\: without this a plain "node my-agent.js" ends at once with EPERM.
+    #[cfg(windows)]
+    if m.agent.kind == "command" {
+        env.push(("NODE_OPTIONS".into(), "--preserve-symlinks --preserve-symlinks-main".into()));
+    }
     let cmdline = match m.agent.kind.as_str() {
         "reference" => {
-            let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the reference agent"))?;
+            let node = node.ok_or_else(|| anyhow!("Node.js was not found; install Node.js to run the built-in agent"))?;
             // --preserve-symlinks*: Node otherwise realpath()s every path component,
             // and the AppContainer may not even read attributes of C:\.
             #[cfg(windows)]
@@ -415,11 +586,13 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
             let line = format!("{} --preserve-symlinks --preserve-symlinks-main {}", crate::agents::quote_arg(&node.display().to_string()), crate::agents::quote_arg(&app.agent_dir.join("agent.mjs").display().to_string()));
             line
         }
+        #[cfg(not(windows))]
+        "command" => node.as_ref().map_or_else(|| m.agent.command.clone(), |n| crate::agents::with_node(app, &m.agent.command, n)),
         _ => m.agent.command.clone(),
     };
     let mut cmdline = cmdline;
     let mut cwd = ws.clone();
-    crate::agents::prepare_launch(app, sb, &m, &mut cmdline, &mut cwd, &mut env)?;
+    crate::agents::prepare_launch(app, sb, m, &mut cmdline, &mut cwd, &mut env)?;
     // From here on a failure must not leave the project drive of prepare_launch behind.
     let undo = |e: anyhow::Error| {
         crate::agents::agent_exited(&m.id);
@@ -443,40 +616,23 @@ pub fn start(app: &AppRef, sb: &Arc<Sandbox>, task: Option<String>) -> Result<()
         let ev = app2.record(d);
         if ev.action == "sandbox.exited" {
             crate::agents::agent_exited(&sid); // [feature A] removes the project drive letter
-            if let Some(sb) = app2.sandbox(&sid) {
-                if sb.status() != "destroyed" {
-                    sb.set_status("exited");
+            // Unless the agent runs again by now: this is about the run before.
+            if let Some(sb) = app2.sandbox(&sid).filter(|sb| !sb.running_agent().is_some_and(|a| a.alive())) {
+                // It was stopped, or its sandbox is gone: that stays the last word.
+                if !matches!(sb.status().as_str(), "destroyed" | "stopped") {
+                    ended_alone(&sb);
                 }
+                drop_questions(&app2, &sb, "the agent ended");
             }
         }
     });
+    // From here on a change in its folders can be the agent's.
+    NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&sb.id);
     let agent = app.iso.launch(&m.identity, LaunchSpec { sandbox_id: m.id.clone(), cmdline: cmdline.clone(), cwd, env, limits: m.limits.clone() }, sink).map_err(undo)?;
     let pid = agent.pid();
     *sb.agent.lock().unwrap() = Some(agent);
     sb.set_status("running");
-    // [lockdown] The emergency stop may have been pressed while this agent was being set
-    // up: it found nothing to freeze here then. Stop the agent before it does anything.
-    if crate::lockdown::runs_again(app, sb) {
-        if terminate(app, sb, "lockdown was started while this agent was starting", "user").is_err() {
-            let _ = pause(app, sb, "emergency lockdown", "user");
-        }
-        bail!("Lockdown is on: the agent was stopped again before it could do anything. End lockdown first, then start it");
-    }
-    // The same for a daemon that began to stop meanwhile (see `stop_all_agents`).
-    if app.stopping.load(Ordering::SeqCst) {
-        let _ = terminate(app, sb, "AgentWarden was stopping while this agent was starting", "daemon");
-        bail!("AgentWarden is stopping: the agent was stopped again");
-    }
-    // [mcp] the audit log is permanent: known secret formats in the command line are removed first.
-    let mut logged = serde_json::Value::String(cmdline);
-    crate::gateway::redact(&mut logged, &mut Default::default());
-    let mut cmdline = logged.as_str().unwrap_or_default().to_string();
-    if m.gateway_token.len() >= 8 {
-        cmdline = cmdline.replace(&m.gateway_token, "[REDACTED:sandbox_token]");
-    }
-    app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox(&m.id).resource(cmdline).permission(ISOLATION_LABEL)
-        .details(json!({ "pid": pid, "agent": m.agent.kind, "model": m.agent.model, "task": m.agent.task.chars().take(2000).collect::<String>() })));
-    Ok(())
+    Ok((pid, cmdline))
 }
 
 /// Pauses the agent. If the platform could not suspend every process it has
@@ -529,7 +685,7 @@ pub fn resume(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
         bail!("Lockdown is on: end it first, then resume this agent");
     }
     notify_network_watchers(sb);
-    app.record(Draft::new("control", "sandbox.resume", "user").sandbox(&sb.id));
+    app.record(Draft::new("control", "sandbox.resume", by_whom(&sb.id)).sandbox(&sb.id));
     Ok(())
 }
 
@@ -541,6 +697,38 @@ fn notify_network_watchers(sb: &Arc<Sandbox>) {
     let _ = sb.connected.send(connected);
 }
 
+/// How long AgentWarden waits for an agent's programs to be gone after it has ended them.
+const GONE_WITHIN: Duration = Duration::from_secs(2);
+
+/// Ends every program of the agent and waits until they are gone. The kill itself returns a
+/// moment earlier (on Linux up to 0.1 s), and undo, restore, a new start and the removal of the
+/// sandbox all ask whether the agent still runs: nothing may say "stopped" before that is true.
+fn end_agent(sb: &Sandbox) -> Result<()> {
+    let Some(a) = sb.running_agent().filter(|a| a.alive()) else { return Ok(()) };
+    a.terminate()?;
+    let wait = || {
+        let until = Instant::now() + GONE_WITHIN;
+        while a.alive() {
+            if Instant::now() >= until {
+                // Counted before it is said: the notice that the last one ended can get lost.
+                return a.stats().active_processes == 0;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    };
+    // The API's "stop" runs on a thread that answers requests. What else waits for that thread
+    // goes on on another one meanwhile.
+    let gone = match tokio::runtime::Handle::try_current() {
+        Ok(h) if a.alive() && h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(wait),
+        _ => wait(),
+    };
+    if !gone {
+        bail!("{} of its programs still run {} seconds after AgentWarden ended them. Try again in a moment", a.stats().active_processes, GONE_WITHIN.as_secs());
+    }
+    Ok(())
+}
+
 /// Audit details for an AclReport (empty object when there is nothing to say).
 fn acl_details(path: &Path, r: &AclReport) -> serde_json::Value {
     json!({ "path": path, "repaired": r.repaired, "repaired_count": r.repaired_count, "warnings": r.warnings })
@@ -550,14 +738,30 @@ fn acl_noteworthy(r: &AclReport) -> bool {
     r.repaired_count > 0 || !r.warnings.is_empty()
 }
 
+/// Takes back the open questions of an agent that is stopped or cut off, or has ended. They must
+/// not stay on the screen, and a yes that comes later must not count, least of all "always".
+fn drop_questions(app: &AppRef, sb: &Sandbox, why: &str) {
+    crate::asks::cancel_for(app, &sb.id, why);
+    crate::approvals::cancel_for(app, &sb.id, why);
+}
+
 pub fn terminate(app: &AppRef, sb: &Arc<Sandbox>, reason: &str, by: &str) -> Result<()> {
-    crate::asks::cancel_for(app, &sb.id, "the sandbox was terminated");
-    if let Some(a) = sb.running_agent() {
-        if a.alive() {
-            a.terminate()?;
+    const WHY: &str = "the agent was stopped";
+    drop_questions(app, sb, WHY);
+    let ran = sb.running_agent().is_some_and(|a| a.alive());
+    if let Err(e) = end_agent(sb) {
+        app.record(Draft::new("control", "sandbox.terminate", by).sandbox(&sb.id).result("error").severity(Severity::Critical)
+            .details(json!({ "reason": format!("{reason}, but the agent could not be stopped; it may still be running"), "error": format!("{e:#}") })));
+        return Err(e);
+    }
+    // One that had ended by itself before this was not stopped: that stays the last word.
+    if ran || sb.status() != "exited" {
+        sb.set_status("stopped");
+        if std::mem::take(&mut sb.meta.write().unwrap().ended_alone) {
+            sb.save();
         }
     }
-    sb.set_status("stopped");
+    drop_questions(app, sb, WHY); // what it asked while it was being stopped
     app.record(Draft::new("control", "sandbox.terminate", by).sandbox(&sb.id).severity(if by == "analyzer" { Severity::Critical } else { Severity::Info }).details(json!({ "reason": reason })));
     Ok(())
 }
@@ -565,20 +769,15 @@ pub fn terminate(app: &AppRef, sb: &Arc<Sandbox>, reason: &str, by: &str) -> Res
 /// Stops every running agent, each with a record, because the daemon is about to end. On macOS
 /// nothing else would: the system keeps no list of a sandbox's processes that ends with the
 /// daemon, as a Windows job or the Linux helper does, so an agent would go on unwatched. From
-/// here on no agent starts. Returns how many could not be stopped.
+/// here on no agent starts. Returns how many could not be stopped (recorded by `terminate`).
 pub fn stop_all_agents(app: &AppRef, reason: &str) -> usize {
     app.stopping.store(true, Ordering::SeqCst);
     let running: Vec<Arc<Sandbox>> = app.sandboxes.read().unwrap().values().filter(|sb| sb.running_agent().is_some_and(|a| a.alive())).cloned().collect();
     // All at once: whoever stops the daemon does not wait long for it.
-    let failed = std::thread::scope(|s| {
-        let each: Vec<_> = running.iter().map(|sb| s.spawn(move || terminate(app, sb, reason, "daemon").map_err(|e| (sb, e)))).collect();
-        each.into_iter().filter_map(|t| t.join().ok()?.err()).collect::<Vec<_>>()
-    });
-    for (sb, e) in &failed {
-        app.record(Draft::new("control", "sandbox.terminate", "daemon").sandbox(&sb.id).result("error").severity(Severity::Critical)
-            .details(json!({ "reason": format!("{reason}, but the agent could not be stopped; it may still be running"), "error": format!("{e:#}") })));
-    }
-    failed.len()
+    std::thread::scope(|s| {
+        let each: Vec<_> = running.iter().map(|sb| s.spawn(move || terminate(app, sb, reason, "daemon").is_err())).collect();
+        each.into_iter().map(|t| t.join().unwrap_or(true)).filter(|failed| *failed).count()
+    })
 }
 
 pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
@@ -589,8 +788,16 @@ pub fn set_connected(app: &AppRef, sb: &Arc<Sandbox>, connected: bool) {
         .severity(Severity::Info).details(json!({ "connected": connected, "message": if connected { "network access restored (policy still applies)" } else { "all sandbox network access cut, open connections closed" } })));
 }
 
+/// What taking a folder back from a running agent does, as each system does it.
+#[cfg(windows)]
+const REVOKE_NOTE: &str = "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Stop the agent for a hard stop.";
+#[cfg(target_os = "linux")]
+const REVOKE_NOTE: &str = "Linux takes the folders out of the running sandbox at once; files the agent has open stay open until it closes them. Stop the agent for a hard stop.";
+#[cfg(not(any(windows, target_os = "linux")))]
+const REVOKE_NOTE: &str = "macOS cannot change the rules of a running sandbox: an agent that runs now keeps its folders until it stops. Stop the agent for a hard stop.";
+
 pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
-    crate::asks::cancel_for(app, &sb.id, "the sandbox's permissions were revoked");
+    drop_questions(app, sb, "the agent's permissions were taken back");
     let (identity, grants) = {
         let mut m = sb.meta.write().unwrap();
         // [mcp] set first, so no MCP server is prepared or started from now on.
@@ -634,7 +841,7 @@ pub fn revoke(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
         .details(json!({ "revoked_grants": revoked, "still_granted": still_granted, "network": "disconnected", "ai_api": "disabled", "mcp_servers": "stopped and switched off", "errors": errors,
             "permissions": acl,
             "permissions_note": if tampered { "the sandbox had created files or folders with permissions of its own (see permissions.repaired); they were reset to inherit from their folder" } else { "" },
-            "note": "Windows checks access when a file is opened; handles the agent already holds stay valid until closed. Terminate the agent for a hard stop." })));
+            "note": REVOKE_NOTE })));
     start_fs_watch(app, sb);
     if !errors.is_empty() {
         bail!("network and AI access were cut and MCP servers were stopped, but some folder permissions could not be fully revoked: {}", errors.join("; "));
@@ -1084,11 +1291,16 @@ pub fn restore(app: &AppRef, sb: &Arc<Sandbox>, snap_id: &str) -> Result<()> {
 }
 
 pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
-    crate::asks::cancel_for(app, &sb.id, "the sandbox was destroyed");
-    if let Some(a) = sb.running_agent() {
-        let _ = a.terminate();
+    drop_questions(app, sb, "the sandbox was deleted");
+    // Nothing is taken back or deleted under programs that still run, and a sandbox with such
+    // programs stays in the list.
+    if let Err(e) = end_agent(sb) {
+        app.record(Draft::new("control", "sandbox.destroy", by_whom(&sb.id)).sandbox(&sb.id).result("error").severity(Severity::Critical)
+            .details(json!({ "reason": "nothing was deleted, because the agent could not be stopped; it may still be running", "error": format!("{e:#}") })));
+        bail!("nothing was deleted, because the agent could not be stopped: {e:#}");
     }
     crate::agents::sandbox_destroyed(&sb.id); // its project drive letter, if one is left
+    NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&sb.id);
     sb.set_status("destroyed");
     let _ = sb.connected.send(false);
     for t in sb.tasks.lock().unwrap().drain(..) {
@@ -1143,7 +1355,7 @@ pub fn destroy(app: &AppRef, sb: &Arc<Sandbox>) -> Result<()> {
     }
     app.sandboxes.write().unwrap().remove(&sb.id);
     let clean = revoke_errors.is_empty() && cleanup_errors.is_empty();
-    app.record(Draft::new("control", "sandbox.destroy", "user").sandbox(&sb.id)
+    app.record(Draft::new("control", "sandbox.destroy", by_whom(&sb.id)).sandbox(&sb.id)
         .result(if clean { "ok" } else { "error" })
         .severity(if !revoke_errors.is_empty() { Severity::High } else if !cleanup_errors.is_empty() { Severity::Medium } else { Severity::Info })
         .details(json!({ "name": m.name, "sid": m.identity.sid,
@@ -1162,8 +1374,37 @@ fn sensitivity(path: &str) -> Option<&'static str> {
     SENSITIVE.iter().copied().find(|s| l.contains(s))
 }
 
+/// What a notice of the file monitor is recorded as. Openings are not recorded: Linux reports each
+/// one by anybody, AgentWarden's own checkpoint and your editor included, and not by whom. (Windows
+/// and macOS report none.)
+fn change_of(kind: &notify::EventKind) -> Option<&'static str> {
+    use notify::{event::ModifyKind, EventKind};
+    match kind {
+        EventKind::Create(_) => Some("file.create"),
+        EventKind::Modify(ModifyKind::Name(_)) => Some("file.rename"),
+        EventKind::Modify(_) => Some("file.modify"),
+        EventKind::Remove(_) => Some("file.delete"),
+        EventKind::Access(_) | EventKind::Any | EventKind::Other => None,
+    }
+}
+
+/// Sandboxes whose agent was never started: a change in the workspace is not the agent's, but
+/// AgentWarden's or yours.
+static NOT_STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether nothing at all has happened to a file since then. The system keeps this time itself: a
+/// program that gives a file an old date changes it too.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn touched_before(md: &std::fs::Metadata, then: std::time::SystemTime) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(then) = then.duration_since(std::time::UNIX_EPOCH) else { return false };
+    // A disk that counts whole seconds only (HFS+): the same second may be after.
+    let exact = if md.ctime_nsec() == 0 { 0 } else { then.subsec_nanos() as i64 };
+    (md.ctime(), md.ctime_nsec()) < (then.as_secs() as i64, exact)
+}
+
 pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
-    use notify::{EventKind, RecursiveMode, Watcher};
+    use notify::{RecursiveMode, Watcher};
     let (ws, grants) = {
         let m = sb.meta.read().unwrap();
         (m.workspace.clone(), m.grants.clone())
@@ -1172,19 +1413,20 @@ pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
     let sid = sb.id.clone();
     let ws2 = ws.clone();
     let grants2 = grants.clone();
+    // macOS also tells what happened shortly before it was asked to watch, for example that
+    // AgentWarden made the workspace and its decoys. (Once an agent runs, it can be the agent's doing.)
+    #[cfg(target_os = "macos")]
+    let since = NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&sid).then(std::time::SystemTime::now);
     let last: Mutex<HashMap<(String, &'static str), Instant>> = Mutex::new(HashMap::new());
     let handler = move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
-        let action: &'static str = match ev.kind {
-            EventKind::Create(_) => "file.create",
-            EventKind::Modify(notify::event::ModifyKind::Name(_)) => "file.rename",
-            EventKind::Modify(_) => "file.modify",
-            EventKind::Remove(_) => "file.delete",
-            EventKind::Access(_) => "file.access",
-            _ => return,
-        };
+        let Some(action) = change_of(&ev.kind) else { return };
         for p in &ev.paths {
             let ps = p.display().to_string();
+            #[cfg(target_os = "macos")]
+            if since.is_some_and(|then| std::fs::symlink_metadata(p).is_ok_and(|md| touched_before(&md, then))) {
+                continue;
+            }
             if action == "file.modify" {
                 // Windows reports permission and attribute changes (including the
                 // ACLs AgentWarden itself applies) and "a child changed" on folders
@@ -1222,9 +1464,10 @@ pub fn start_fs_watch(app: &AppRef, sb: &Arc<Sandbox>) {
             };
             let sens = sensitivity(&ps);
             // In a read-only grant the agent cannot write: the change came from someone else.
-            let by_agent = perm == "write";
+            let waiting = NOT_STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&sid);
+            let by_agent = perm == "write" && !waiting;
             let sev = if !by_agent { Severity::Info } else if sens.is_some() && scope != "workspace" { Severity::High } else if sens.is_some() { Severity::Medium } else { Severity::Info };
-            let attribution = if by_agent { "change observed in a folder only this sandbox (and you) can write" } else { "the sandbox can only read this folder, so the change was made by someone else (you or another program)" };
+            let attribution = if by_agent { "change observed in a folder only this sandbox (and you) can write" } else if perm == "write" { "the agent had not been started yet, so the change was made by someone else (AgentWarden, you or another program)" } else { "the sandbox can only read this folder, so the change was made by someone else (you or another program)" };
             app2.record(Draft::new("filesystem", action, "fs-monitor").sandbox(&sid).resource(ps).permission(perm).severity(sev)
                 .details(json!({ "scope": scope, "sensitive": sens, "by_agent": by_agent, "attribution": attribution })));
         }
@@ -1281,6 +1524,16 @@ mod tests {
         assert_eq!(proxy_url("aw-sbx-0123456789abcdef0123", 8123), "http://warden:aw-sbx-0123456789abcdef0123@127.0.0.1:8123");
         // anything outside the unreserved set is percent-encoded
         assert_eq!(proxy_url("a b@c:d", 1), "http://warden:a%20b%40c%3Ad@127.0.0.1:1");
+    }
+
+    /// Both folders have to be named, in this order: PowerShell puts a missing second one in front.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_looks_in_its_own_folder_first() {
+        let (name, value) = powershell_modules(r"C:\Windows");
+        let folders: Vec<&str> = value.split(';').collect();
+        assert_eq!((name.as_str(), folders.len(), folders[0]), ("PSModulePath", 2, r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules"));
+        assert!(folders[1].ends_with(r"Program Files\WindowsPowerShell\Modules"), "{value}");
     }
 
     #[test]
@@ -1618,6 +1871,161 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// An agent whose programs are gone `after` they were ended; `left` is how many the system counts.
+    struct Lingers {
+        ended: Mutex<Option<Instant>>,
+        after: Duration,
+        left: u32,
+    }
+    impl RunningAgent for Lingers {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn pause(&self) -> Result<()> {
+            Ok(())
+        }
+        fn resume(&self) -> Result<()> {
+            Ok(())
+        }
+        fn terminate(&self) -> Result<()> {
+            self.ended.lock().unwrap().get_or_insert_with(Instant::now);
+            Ok(())
+        }
+        fn alive(&self) -> bool {
+            !self.ended.lock().unwrap().is_some_and(|t| t.elapsed() >= self.after)
+        }
+        fn stats(&self) -> warden_core::platform::Stats {
+            warden_core::platform::Stats { active_processes: self.left, ..Default::default() }
+        }
+    }
+
+    fn lingering(app: &AppRef, id: &str, after: Duration, left: u32) -> (Arc<Sandbox>, Arc<Lingers>) {
+        let sb = crate::approvals::testutil::sandbox(app, id, Default::default());
+        let a = Arc::new(Lingers { ended: Mutex::new(None), after, left });
+        *sb.agent.lock().unwrap() = Some(a.clone());
+        (sb, a)
+    }
+
+    #[test]
+    fn stopped_is_said_when_the_programs_are_gone_and_not_before() {
+        const NEVER: Duration = Duration::from_secs(3600);
+        let app = crate::approvals::testutil::app("gone");
+        std::thread::scope(|s| {
+            // A moment later, as on Linux: then undo, a new start and a removal find it stopped.
+            s.spawn(|| {
+                let (sb, a) = lingering(&app, "gone000001", Duration::from_millis(150), 1);
+                terminate(&app, &sb, "test", "user").unwrap();
+                assert!(!a.alive() && sb.status() == "stopped");
+            });
+            // Nobody said that the last program ended, but none is left.
+            s.spawn(|| {
+                let (sb, _) = lingering(&app, "gone000002", NEVER, 0);
+                terminate(&app, &sb, "test", "user").unwrap();
+                assert_eq!(sb.status(), "stopped");
+            });
+            // Two programs stay: neither "stopped" nor deleted.
+            s.spawn(|| {
+                let (sb, _) = lingering(&app, "gone000003", NEVER, 2);
+                let err = format!("{:#}", terminate(&app, &sb, "test", "user").unwrap_err());
+                assert!(err.contains("2 of its programs still run 2 seconds"), "{err}");
+                assert_eq!(sb.status(), "running");
+            });
+            s.spawn(|| {
+                let (sb, _) = lingering(&app, "gone000004", NEVER, 1);
+                let err = format!("{:#}", destroy(&app, &sb).unwrap_err());
+                assert!(err.contains("nothing was deleted"), "{err}");
+                assert!(sb.dir.exists() && app.sandbox(&sb.id).is_some() && sb.status() == "running");
+            });
+        });
+        let mut log: Vec<_> = app.audit.query(&warden_core::audit::Filter { category: Some("control".into()), ..Default::default() }).into_iter()
+            .map(|e| (e.sandbox_id.unwrap_or_default(), e.action, e.result)).collect();
+        log.sort();
+        let want = [("gone000001", "sandbox.terminate", "ok"), ("gone000002", "sandbox.terminate", "ok"), ("gone000003", "sandbox.terminate", "error"), ("gone000004", "sandbox.destroy", "error")];
+        assert_eq!(log, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
+    }
+
+    /// One thread answers requests here: it goes on with the others while a stop waits.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_stop_that_waits_holds_up_no_other_request() {
+        let app = crate::approvals::testutil::app("gone-async");
+        let (sb, _) = lingering(&app, "gone000005", Duration::from_millis(400), 1);
+        let ticks = Arc::new(AtomicU16::new(0));
+        let others = ticks.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                others.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        tokio::spawn(async move { terminate(&app, &sb, "test", "user") }).await.unwrap().unwrap();
+        assert!(ticks.load(Ordering::SeqCst) >= 5, "{ticks:?}");
+    }
+
+    #[test]
+    fn opening_a_file_is_not_a_change() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
+        use notify::EventKind;
+        // What Linux sends for every opening, by the agent, by you or by AgentWarden itself.
+        for kind in [EventKind::Access(AccessKind::Open(AccessMode::Any)), EventKind::Access(AccessKind::Close(AccessMode::Write)), EventKind::Any, EventKind::Other] {
+            assert_eq!(change_of(&kind), None, "{kind:?}");
+        }
+        for (kind, action) in [
+            (EventKind::Create(CreateKind::File), "file.create"),
+            (EventKind::Modify(ModifyKind::Data(DataChange::Any)), "file.modify"),
+            (EventKind::Modify(ModifyKind::Name(RenameMode::Any)), "file.rename"),
+            (EventKind::Remove(RemoveKind::File), "file.delete"),
+        ] {
+            assert_eq!(change_of(&kind), Some(action));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_an_old_date_is_still_a_new_one() {
+        let dir = std::env::temp_dir().join(format!("aw-ctime-{}", warden_core::short_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = (dir.join("before"), dir.join("after"));
+        std::fs::write(&before, "x").unwrap();
+        std::thread::sleep(Duration::from_millis(1100)); // some disks count whole seconds only
+        let then = std::time::SystemTime::now();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&after, "x").unwrap();
+        std::fs::File::options().write(true).open(&after).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86400)).unwrap();
+        let old = |p: &Path| touched_before(&std::fs::metadata(p).unwrap(), then);
+        assert!(old(&before) && !old(&after));
+        std::fs::write(&before, "y").unwrap();
+        assert!(!old(&before));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What AgentWarden (or you) put into a new workspace is not told as the agent's doing.
+    #[test]
+    fn a_change_before_the_first_start_is_not_the_agents() {
+        let (app, sb, ws, base) = snap_env("before");
+        let ws = strip_unc(std::fs::canonicalize(ws).unwrap());
+        sb.meta.write().unwrap().workspace = ws.clone();
+        NOT_STARTED.lock().unwrap().insert(sb.id.clone());
+        start_fs_watch(&app, &sb);
+        let by_agent = |name: &str| {
+            let file = ws.join(name);
+            std::fs::write(&file, "x").unwrap();
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                let of_file = |e: &warden_core::event::Event| e.resource.as_deref() == Some(&*file.display().to_string());
+                if let Some(e) = app.audit.query(&warden_core::audit::Filter { category: Some("filesystem".into()), ..Default::default() }).into_iter().find(of_file) {
+                    return (e.details["by_agent"].clone(), e.permission);
+                }
+                assert!(Instant::now() < until, "no notice about {name}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert_eq!(by_agent("task.txt"), (json!(false), Some("write".into())));
+        NOT_STARTED.lock().unwrap().remove(&sb.id);
+        assert_eq!(by_agent("notes.md"), (json!(true), Some("write".into())));
+        sb.watcher.lock().unwrap().take();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// An agent that runs until it is terminated.
     struct Busy(std::sync::atomic::AtomicBool);
     impl RunningAgent for Busy {
@@ -1639,6 +2047,46 @@ mod tests {
         }
         fn stats(&self) -> warden_core::platform::Stats {
             Default::default()
+        }
+    }
+
+    /// A question that stays on the screen after its agent is gone could still be answered, and
+    /// "always allow" would then hold for the next run.
+    #[tokio::test]
+    async fn a_stopped_agent_asks_nothing_any_more() {
+        use crate::approvals::testutil;
+        type End = fn(&AppRef, &Arc<Sandbox>);
+        let ends: [(&str, End, &str, &str); 3] = [
+            ("askgone001", |app, sb| terminate(app, sb, "test", "user").unwrap(), "the agent was stopped", "stopped"),
+            ("askgone002", |app, sb| revoke(app, sb).unwrap(), "the agent's permissions were taken back", "running"),
+            ("askgone003", |app, sb| destroy(app, sb).unwrap(), "the sandbox was deleted", "destroyed"),
+        ];
+        for (id, end, why, status) in ends {
+            let app = testutil::app(id);
+            let sb = testutil::sandbox(&app, id, Default::default());
+            *sb.agent.lock().unwrap() = Some(Arc::new(Busy(std::sync::atomic::AtomicBool::new(true))));
+            let (a2, a3) = (app.clone(), app.clone());
+            let site = tokio::spawn(async move { crate::approvals::ask(&a2, id, "files.example", 443, Draft::new("approval", "approval.requested", "proxy").sandbox(id)).await });
+            let spec = crate::asks::AskSpec {
+                sandbox_id: id.into(), kind: "tool".into(), title: "run a command: npm install".into(), detail: String::new(),
+                kind_label: "test".into(), can_remember: true, timeout: Duration::from_secs(600), resource: "Bash: npm install".into(),
+            };
+            let tool = tokio::spawn(async move { crate::asks::ask(&a3, spec).await });
+            testutil::wait_pending(&app, 1).await;
+            while !crate::asks::list().iter().any(|q| q["sandbox_id"] == id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let card = crate::approvals::list(&app)[0]["id"].as_str().unwrap().to_string();
+            end(&app, &sb);
+            assert_eq!(sb.status(), status);
+            assert!(crate::approvals::list(&app).is_empty() && !crate::asks::list().iter().any(|q| q["sandbox_id"] == id), "{id}: nothing is asked any more");
+            assert!(!crate::approvals::decide(&app, &card, true, true), "{id}: a late yes finds nothing to answer");
+            assert_eq!(site.await.unwrap(), Err(why.to_string()));
+            assert_eq!(tool.await.unwrap(), crate::asks::Answer::default(), "nobody said no");
+            assert!(sb.meta.read().unwrap().network.allow.is_empty());
+            let said: Vec<_> = app.audit.query(&warden_core::audit::Filter { category: Some("approval".into()), ..Default::default() }).into_iter()
+                .filter(|e| e.action == "approval.decided").map(|e| (e.source.clone(), e.details["reason"].as_str().unwrap_or("").to_string())).collect();
+            assert_eq!(said, vec![("daemon".to_string(), why.to_string()); 2], "{id}");
         }
     }
 

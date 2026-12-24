@@ -216,6 +216,10 @@ impl Isolator for LinuxIsolator {
         "linux"
     }
 
+    fn limits_processes(&self) -> bool {
+        matches!(&self.probe().cgroup, cgroup::Mode::Systemd { controllers, .. } if controllers.pids)
+    }
+
     fn capabilities(&self) -> Vec<Capability> {
         use CapStatus::*;
         let p = self.probe();
@@ -236,7 +240,7 @@ impl Isolator for LinuxIsolator {
                         missing.push(name);
                     }
                 }
-                let detail = "Each start runs in its own transient systemd user scope (cgroup v2): memory limit (memory.max, no swap; a process that goes over it is stopped by the kernel, where Windows refuses the allocation), CPU quota (cpu.max), low-impact mode (cpu.weight and nice 10), and a task limit (pids.max). Linux counts threads as tasks, so the process limit is applied as 16 tasks per allowed process.";
+                let detail = "Each start runs in its own transient systemd user scope (cgroup v2): memory limit (memory.max, no swap; a process that goes over it is stopped by the kernel), CPU quota (cpu.max), low-impact mode (cpu.weight and nice 10), and a task limit (pids.max). Linux counts threads as tasks, so the process limit is applied as 16 tasks per allowed process.";
                 if missing.is_empty() {
                     v.push(Capability::new("isolation", "cgroup v2 limits", Working, detail));
                 } else {
@@ -266,13 +270,13 @@ impl Isolator for LinuxIsolator {
         v.push(Capability::new("filesystem", "File change monitoring", Working, "Creates, modifications, renames and deletes in the workspace and granted folders (inotify). Very large trees can exceed fs.inotify.max_user_watches; that is reported as a monitor error."));
         v.push(Capability::new("filesystem", "File read monitoring", Unsupported, "Seeing individual file reads needs fanotify with administrator rights; not in this build."));
         v.push(Capability::new("filesystem", "Denied-access logging", Partial, "The kernel refuses access outside grants (the files are simply not there), but the refusal itself is only visible when the agent reports it."));
-        v.push(Capability::new("process", "Process monitoring", Partial, "Process starts and exits in the sandbox with path, parent and full command line, read every 100 ms from its cgroup (or PID namespace) and /proc. A process that starts and ends within one interval can be missed; exit codes are known for the agent's main program only (Linux tells a process's parent, not an observer)."));
+        v.push(Capability::new("process", "Process monitoring", Partial, "Process starts (including a program replacing itself, exec) and exits in the sandbox with path, parent and full command line, read every 100 ms from its cgroup (or PID namespace) and /proc. A process that starts and ends within one interval can be missed; exit codes are known for the agent's main program only (Linux tells a process's parent, not an observer)."));
         v.push(Capability::new("process", "Terminal output capture", Working, "The agent runs on a terminal (pty) AgentWarden reads line by line; colour codes are removed."));
         v.push(Capability::new("network", "Network isolation", if ns_ok { Working } else { Unsupported }, "Own network namespace with nothing but loopback: no route to the internet, the LAN or your machine's other services."));
         v.push(Capability::new("network", "Proxy enforcement (Unix socket)", if ns_ok { Working } else { Unsupported }, "The only way out is AgentWarden's proxy and AI gateway, over Unix sockets shown read-only inside the sandbox, so the proxy cannot be bypassed."));
         v.push(Capability::new("network", "TCP proxy for third-party agents", if ns_ok { Working } else { Unsupported }, "HTTP(S)_PROXY and the AI gateway on 127.0.0.1 inside the sandbox are passed on to those sockets by the sandbox's init process; no exemption or administrator step is needed."));
         v.push(Capability::new("logging", "systemd journal mirror", if p.journald { Working } else { Unsupported }, if p.journald { "High and critical events are mirrored to the systemd journal (SYSLOG_IDENTIFIER=agentwarden; journalctl -t agentwarden)." } else { "No systemd journal on this machine; events stay in AgentWarden's own audit log." }));
-        v.push(Capability::new("secrets", "API key storage", Partial, "Stored in a file only your user can read (mode 0600, folder 0700). Unlike Windows DPAPI it is not encrypted: any program running as you can read it. Sandboxed agents cannot (the file is not in their file tree) and never receive the key."));
+        v.push(Capability::new("secrets", "API key storage", Partial, "Stored in a file only your user can read (mode 0600, folder 0700). It is not encrypted: any program running as you can read it. Sandboxed agents cannot (the file is not in their file tree) and never receive the key."));
         v.push(Capability::new("monitoring", "Screen snapshots", Unsupported, "Sandboxed agents are headless; no display socket is shown inside the sandbox."));
         v.push(Capability::new("monitoring", "Clipboard monitoring", Unsupported, "Not observable; sandboxed agents have no access to the display server and so no clipboard."));
         v.push(Capability::new("desktop", "Tray icon", Unsupported, "No Linux tray icon in this build; the dashboard runs in any browser."));

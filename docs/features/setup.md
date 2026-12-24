@@ -1,4 +1,4 @@
-# Easy setup: Protect my PC, profiles and task-based permissions
+# Easy setup: run an agent in a sandbox, profiles and task-based permissions
 
 This page is about setting up a sandbox. To install AgentWarden itself, download the
 [latest release](https://github.com/Csabika-dev/agentwarden/releases/latest) (Windows) or build it from source: see
@@ -6,7 +6,7 @@ This page is about setting up a sandbox. To install AgentWarden itself, download
 
 ## What it does
 
-**Protect my PC** sets up a sandbox for you. You do not have to know which folders or websites an agent needs.
+**Run an agent in a sandbox** sets up a sandbox for you. You do not have to know which folders or websites an agent needs.
 
 1. Choose the agent. Agents found on this PC come first, with Claude Code at the top.
 2. Describe the task in your own words, for example "Make me a website for my Minecraft server". You can also choose a project folder.
@@ -18,7 +18,7 @@ This page is about setting up a sandbox. To install AgentWarden itself, download
    - a security profile and a low-impact switch.
 
    The sentence at the top, the "never see" list and the warnings are always written by AgentWarden from the items that are ticked, never by the AI. They are rebuilt every time you tick, untick or change something.
-4. Click **Protect and start**, or **Create only**. Nothing changes on your PC until you click one of them.
+4. Click **Create and start**, or **Create only**. Nothing changes on your PC until you click one of them.
 
 For the Minecraft example, the suggestion is:
 
@@ -37,17 +37,18 @@ The flow also adds:
 
 - **Security profiles**: Casual, Developer, Strict, Research and Custom. Each is a complete set of defaults: website rules, AI spending limit, model list, and computer-use limits.
 - **Friendly folders**: Documents, Downloads, Desktop, Pictures, Music and Videos, offered by name. They are found where Windows really keeps them, including OneDrive.
-- **Native folder picker**: the Windows "choose a folder" window. You can also type a path instead.
-- **Low-impact (gaming) mode**: the agent gets at most 15% of the processor, 1.5 GB of memory and 32 programs, at *below normal* priority, so games and apps stay smooth. The New sandbox dialog has the same switch.
-- **AI agents on this PC**: a card on the welcome screen and in Settings. It lists the agents that were found, each with a one-click **Protect** button.
-- A **Protection settings** card on each sandbox's Overview tab. It shows the profile, the low-impact mode, and what you approved.
+- **Native folder picker**: the Windows "choose a folder" window. You can also type a path instead. (Linux and macOS have no such window: there the path is typed.)
+- **Low-impact (gaming) mode**: the agent gets at most 15% of the processor, 1.5 GB of memory and 32 programs, at *below normal* priority, so games and apps stay smooth. The New sandbox dialog has the same switch under **Advanced settings**.
+- **Programs you can run in a sandbox**: a card in Settings, and the list **Found on this PC** on the welcome page. It shows the agents that were found, each with a **Run in a sandbox** button. On Linux and macOS AgentWarden looks for Claude Code only.
+- A **How this sandbox was set up** card on each sandbox's Overview tab. It shows the profile, the low-impact mode, and what you approved.
 
 ## How to use it
 
-- Click **Protect my PC** at the top of the sidebar. The same button is on the welcome screen, and each agent in **AI agents on this PC** has its own **Protect** button.
-- **With an Anthropic API key** (Settings), Claude (`claude-opus-5-5`) reads the task and suggests the permissions. One suggestion costs a few cents. It is limited to 30 suggestions per hour.
+- Click **Run an agent in a sandbox** in the sidebar. The same button is on the welcome page, and each agent that was found has its own **Run in a sandbox** button.
+- **With an Anthropic API key** (Settings), Claude (`claude-opus-5-6`) reads the task and suggests the permissions. One suggestion costs a few cents. It is limited to 30 suggestions per hour.
 - **Without a key**, built-in rules suggest the permissions from the words in the task. They recognise web, Python, Rust, Go, Java, .NET, Ruby, PHP and git work, as well as research tasks, personal folders that are named, and "in the background / while I play".
 - If Claude cannot be reached, the dialog says so and uses the built-in rules.
+- If you close the dialog before the sandbox is created, for example to add your API key, nothing you typed is lost: the next time it offers **Continue where you stopped**. The New sandbox dialog does the same. The entries are kept only until the page is closed or loaded again.
 
 ## How it works
 
@@ -166,6 +167,7 @@ Only then is a normal `CreateReq` built and passed through the usual sandbox cre
 
 - **The folder picker needs a desktop session.** It opens on the desktop of the PC that runs the AgentWarden service. If AgentWarden runs as a service with no desktop, or the dashboard is opened from another PC, use the typed path.
 - **The project folder name is sent to Anthropic** when Claude makes the suggestion, together with the task and the agent's name. Your files and the folder's path are not sent.
+- **Claude Opus 5.6 needs the provider's normal data retention of 30 days.** With an agreement on zero data retention that does not include this model, the provider refuses it. The dialog then says so and uses the built-in rules, and a sandbox needs another model, for example Claude Opus 5.5.
 - **The suggestion can be wrong.** It is a starting point. You approve every item, and any other website still triggers an approval request in Ask mode.
 - **Documents and Desktop are read-only in the quick setup, not protected file by file.** The quick setup refuses "Read and change" on them (and on folders that contain them), because AgentWarden does not lock the PowerShell start-up folders or Desktop shortcuts inside a writable folder. Advanced settings still lets you give write access to any folder; if you do that for Documents or Desktop, the agent can write a PowerShell start-up script or change a Desktop shortcut, and that code runs outside the sandbox, as you. A folder inside Documents (other than the PowerShell folders) may be changed; files there run only if you open them.
 - **Any folder the agent may change can hold files that run later.** This includes the project folder: a script, a build file or a git hook the agent writes runs as you when you run it yourself outside the sandbox. Look at the Changes tab before you run things the agent changed.

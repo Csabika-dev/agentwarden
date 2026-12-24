@@ -53,7 +53,7 @@ const WAIT_FOR_READ: Duration = Duration::from_millis(1500);
 const SHOWN: usize = 3;
 /// The longest sentence one question gets (Guard mode shows up to 400 characters of a reason).
 const MAX_REASON: usize = 390;
-/// Concerns whose keys a question carries (a yes covers those).
+/// Concerns whose keys a question carries word for word; the others are in it as a fingerprint.
 const KEYED: usize = 6;
 
 /// What `.git/config` says about where code goes.
@@ -132,6 +132,15 @@ struct KnownFile {
     format: u32,
     #[serde(default)]
     projects: Vec<KnownProject>,
+    /// What was left out of an older version's list, for the Settings page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forgotten: Option<Forgotten>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Forgotten {
+    removed: usize,
+    ts: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,16 +189,16 @@ fn shared(app: &AppRef) -> Option<Arc<Shared>> {
 }
 
 /// The saved destinations, checked: a damaged or edited file never adds an address that
-/// does not look like one, nor more than the caps. Also how many were left out because an
-/// older version may have saved them after a no (see [`YES_ONLY`]).
-fn checked(mut k: KnownFile) -> (KnownFile, usize) {
+/// does not look like one, nor more than the caps. The second value says that some were left
+/// out because an older version may have saved them after a no (see [`YES_ONLY`]).
+fn checked(mut k: KnownFile) -> (KnownFile, bool) {
     k.projects.retain(|p| !p.key.is_empty() && p.key.len() <= 1000);
     k.projects.truncate(MAX_PROJECTS);
     let mut left_out = 0;
     for p in &mut k.projects {
         p.destinations.retain(|d| core::approved_addresses(&format!("dest:{}", d.address)) == [d.address.clone()]);
         p.destinations.truncate(MAX_DESTINATIONS);
-        p.folder = core::shown(&p.folder);
+        p.folder = core::folder_shown(&p.folder);
         if k.format < YES_ONLY {
             let before = p.destinations.len();
             // A sandbox's destinations were only ever saved after a yes.
@@ -199,19 +208,21 @@ fn checked(mut k: KnownFile) -> (KnownFile, usize) {
     }
     if left_out > 0 {
         k.projects.retain(|p| !p.destinations.is_empty());
+        k.forgotten = Some(Forgotten { removed: left_out, ts: warden_core::now_rfc3339() });
     }
     k.format = YES_ONLY;
-    (k, left_out)
+    (k, left_out > 0)
 }
 
 fn install(app: &AppRef) -> Arc<Shared> {
     let file = app.data.join("publish").join("known.json");
-    let (known, left_out) = checked(crate::follow::load(app, &file));
+    let (known, some_left_out) = checked(crate::follow::load(app, &file));
+    let removed = known.forgotten.as_ref().map_or(0, |f| f.removed);
     let sh = Arc::new(Shared { file, sessions: Mutex::new(Sessions { map: HashMap::new(), tests: HashSet::new(), n: 0 }), read: Condvar::new(), known: Mutex::new(known) });
     all().lock().unwrap().insert(app.data.clone(), sh.clone());
-    if left_out > 0 {
+    if some_left_out {
         save(app, &sh);
-        app.record(Draft::new("publish", "publish.asks_again", "daemon").details(json!({ "removed": left_out })));
+        app.record(Draft::new("publish", "publish.asks_again", "daemon").details(json!({ "removed": removed })));
     }
     sh
 }
@@ -226,12 +237,16 @@ pub fn start(app: &AppRef) {
 // ---- Finding the repository and reading its settings ----
 
 /// Folders that hold far more than a project: a drive, the home folder or one above it,
-/// Documents, Desktop, Downloads, OneDrive.
+/// Documents, Desktop, Downloads, OneDrive; on Linux and macOS what Guard mode takes for one.
 fn is_broad(dir: &Path) -> bool {
     let d = mem::path_key(&dir.to_string_lossy());
     // Also by its name on disk, which is how `dir` is written.
     let home = crate::guard::home();
-    let homes = [mem::path_key(&crate::guard::real_path(&home).to_string_lossy()), mem::path_key(&home.to_string_lossy())];
+    let on_disk = crate::guard::real_path(&home);
+    if !cfg!(windows) && crate::guard::too_broad(&on_disk, dir) {
+        return true;
+    }
+    let homes = [mem::path_key(&on_disk.to_string_lossy()), mem::path_key(&home.to_string_lossy())];
     let of_home = |home: &String| home.len() > 3 && (mem::inside(home, &d) || ["documents", "desktop", "downloads", "onedrive"].iter().any(|n| d == format!("{home}\\{n}")));
     dir.parent().is_none() || d.len() <= 3 || homes.iter().any(of_home)
 }
@@ -296,20 +311,20 @@ fn settings_of(text: &str) -> Settings {
         if let Some(h) = t.strip_prefix('[') {
             section = h.split(']').next().unwrap_or("").trim().to_lowercase();
             if section.starts_with("include") {
-                other.push(format!("[{}]", core::shown(&section)));
+                other.push(format!("[{}]", core::kept(&section)));
                 rewrites = true;
             }
             continue;
         }
         let Some((k, v)) = t.split_once('=') else { continue };
         let k = k.trim().to_ascii_lowercase();
-        let v = core::shown(v.trim().trim_matches('"'));
+        let v = core::kept(v.trim().trim_matches('"'));
         let rewrite = section.starts_with("include") || (section.starts_with("url") && (k == "insteadof" || k == "pushinsteadof"));
         // An ssh program that picks the host or goes through another computer.
         let ssh_elsewhere = section == "core" && (k == "sshcommand" || k == "gitproxy") && (k == "gitproxy" || ["hostname", "proxy", "-j "].iter().any(|w| v.to_ascii_lowercase().contains(w)));
         rewrites |= rewrite || ssh_elsewhere;
         if rewrite || (section.starts_with("remote") && matches!(k.as_str(), "receivepack" | "vcs")) || (section == "core" && (k == "sshcommand" || k == "gitproxy")) {
-            other.push(format!("{}.{k}={v}", core::shown(&section)));
+            other.push(format!("{}.{k}={v}", core::kept(&section)));
         }
         if (section == "remote" && k == "pushdefault") || (section.starts_with("branch") && (k == "remote" || k == "pushremote")) {
             usual.push(v);
@@ -481,7 +496,7 @@ fn same_repo(dir: &str, base: Option<&Path>, repo: Option<&Repo>) -> bool {
 /// once, after the last step it is about.
 fn joined_reasons(cs: &[Concern], n: usize) -> String {
     let mut shown: Vec<String> = cs.iter().take(n).map(|c| c.reason.clone()).collect();
-    for end in [core::CANNOT_UNSEND, core::CANNOT_UNPUBLISH, core::CANNOT_UNDO_OUTSIDE, core::CANNOT_UNDO_DATABASE] {
+    for end in [core::CANNOT_UNSEND, core::CANNOT_UNPUBLISH, core::CANNOT_TAKE_OFFLINE, core::CANNOT_UNDO_OUTSIDE, core::CANNOT_UNDO_DATABASE] {
         let last = shown.iter().rposition(|r| r.ends_with(end));
         for (i, r) in shown.iter_mut().enumerate() {
             if Some(i) != last && r.ends_with(end) {
@@ -492,7 +507,7 @@ fn joined_reasons(cs: &[Concern], n: usize) -> String {
     let mut text = shown.join(" ");
     if cs.len() > n {
         let more = cs.len() - n;
-        text.push_str(&format!(" The command has {more} more step{} like {}.", if more == 1 { "" } else { "s" }, if more == 1 { "this" } else { "these" }));
+        text.push_str(&format!(" AgentWarden has {more} more reason{} to ask about this command.", if more == 1 { "" } else { "s" }));
     }
     text
 }
@@ -512,8 +527,13 @@ fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
     }
     // A yes makes known only the addresses the person was shown: the steps that were only
     // counted are in the key (so the same command is not asked twice) under another name.
-    let key = cs.iter().take(KEYED).enumerate().map(|(i, c)| if i < n { c.key.clone() } else { format!("more-{}", c.key) }).collect::<Vec<_>>().join("+");
-    Some((reason, key))
+    let mut keys: Vec<String> = cs.iter().take(KEYED).enumerate().map(|(i, c)| if i < n { c.key.clone() } else { format!("more-{}", c.key) }).collect();
+    // A yes covers this command and not another one that only begins like it.
+    if cs.len() > KEYED {
+        let rest: Vec<&str> = cs[KEYED..].iter().map(|c| c.key.as_str()).collect();
+        keys.push(format!("rest-{}", &warden_core::memory::sha256_hex(rest.join("\n").as_bytes())[..16]));
+    }
+    Some((reason, keys.join("+")))
 }
 
 /// Whether a command may hold steps: it has some without the project's aliases, or runs git.
@@ -600,7 +620,7 @@ fn command_writes_settings(app: &AppRef, s: &SessionView, a: &Action, repo: Opti
     if !command.to_ascii_lowercase().contains("config") && !command.contains(".git") {
         return false;
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     let ctx = crate::guard::context_in(app, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     if a.cwd.is_none() {
@@ -718,7 +738,7 @@ fn on_event(app: &AppRef, ev: &Event) {
 
 fn learn(app: &AppRef, sh: &Arc<Shared>, repo: &Repo, addrs: &[String], from: &str) {
     let now = warden_core::now_rfc3339();
-    let folder = core::shown(&repo.top.to_string_lossy());
+    let folder = core::folder_shown(&repo.top.to_string_lossy());
     let mut added = vec![];
     {
         let mut k = sh.known.lock().unwrap();
@@ -761,7 +781,7 @@ fn save(app: &AppRef, sh: &Arc<Shared>) {
     let k = sh.known.lock().unwrap().clone();
     if let Err(e) = crate::follow::save(&sh.file, &k) {
         eprintln!("publish: could not save the known destinations: {e:#}");
-        app.record(Draft::new("publish", "publish.not_saved", "daemon").details(json!({ "error": core::shown(&format!("{e:#}")) })));
+        app.record(Draft::new("publish", "publish.not_saved", "daemon").details(json!({ "error": core::kept(&format!("{e:#}")) })));
     }
 }
 
@@ -778,7 +798,9 @@ pub struct SandboxNote {
 /// Sandboxed Claude Code's command: what it would send away or do outside this PC, compared
 /// with the project's settings when the sandbox was created (`created`, RFC 3339).
 pub fn in_sandbox(app: &AppRef, sandbox_id: &str, created: &str, tool: &str, command: &str) -> Option<SandboxNote> {
-    let project = crate::agents::project_drive(sandbox_id).map(|(_, p)| p);
+    // (Without a project the drive shows the sandbox's own workspace: no settings of the person there.)
+    let own = app.sandboxes.read().unwrap().get(sandbox_id).is_some_and(|s| s.meta.read().unwrap().agent.project.is_none());
+    let project = crate::agents::project_drive(sandbox_id).map(|(_, p)| p).filter(|_| !own);
     sandbox_check(app, sandbox_id, created, project, tool, command)
 }
 
@@ -833,7 +855,7 @@ fn listing(sh: &Shared) -> Value {
             "key": p.key, "folder": p.folder, "last": p.last,
             "destinations": p.destinations.iter().map(|d| json!({ "address": d.address, "shown": core::address_shown(&d.address), "added": d.added, "from": d.from })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "max_projects": MAX_PROJECTS, "max_destinations": MAX_DESTINATIONS,
+        "max_projects": MAX_PROJECTS, "max_destinations": MAX_DESTINATIONS, "forgotten": k.forgotten,
     })
 }
 
@@ -871,7 +893,7 @@ fn forget_in(app: &AppRef, sh: &Arc<Shared>, b: &ForgetReq) -> Result<usize, &'s
         return Err("That destination is not in the list.");
     }
     save(app, sh);
-    let address = b.address.as_deref().map(core::shown);
+    let address = b.address.as_deref().map(core::kept);
     app.record(Draft::new("publish", "publish.forgotten", "user").resource(folder).details(json!({ "destination": address, "removed": removed })));
     Ok(removed)
 }

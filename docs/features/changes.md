@@ -13,7 +13,7 @@ deleted, and you can:
   binary file;
 - put one file back ("Put back", "Bring back", or "Delete" for a file the agent made);
 - **Undo everything**: every folder goes back to how it was when the run started;
-- **Download patch**: all text changes in one `.patch` file in the unified diff format
+- **Download changes**: all text changes in one `.patch` file in the unified diff format
   with git-style headers (paths are `a/<folder name>/<path>`), so you can keep the
   agent's work or send it to someone. Binary files are only named in it.
 
@@ -152,8 +152,9 @@ no longer deletes the workspace first (see "How it works").
 
 - **Not covered**: the workspace's `tmp` folder; anything behind a link or junction
   (the link itself is listed); files past the 20,000 file / 1 GB limits; files that
-  could not be read (for example locked by another program); unusual file names.
-  These are listed in the tab and are never deleted by Undo.
+  could not be read (for example locked by another program); names that Windows does not allow, such as `aux.c`,
+  `notes:2026.txt` or `what?.txt`, on Linux and macOS too; and on Linux the second of two names that differ only
+  in capital letters. These are listed in the tab and are never deleted by Undo.
 - **Only content and modified time** are restored by Changes and Undo, not file
   attributes, permissions (ACLs) or alternate data streams. This includes the
   "downloaded from the internet" mark: a download put back by Undo no longer carries
