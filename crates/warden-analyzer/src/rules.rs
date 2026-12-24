@@ -701,23 +701,6 @@ impl Scope {
     fn claude_session_key(&self, p: &str) -> bool {
         static R: OnceLock<Regex> = OnceLock::new();
         let re = R.get_or_init(|| Regex::new(r"^\\home\\\.claude\\sessions\\[0-9]{1,10}\.[0-9a-f]{64}\.key(\.tmp\.[0-9a-f]{1,16})?$").unwrap());
-        self.named(p, re)
-    }
-    /// The files that Claude Code writes for itself all the time: its settings, sessions and
-    /// plugin list in its private folder in the workspace, each under a new temporary name first,
-    /// and two small ones in the workspace's `tmp` for every command. A start with a few commands
-    /// is thirty of them in three seconds. They hold nothing of the user's. Only these exact
-    /// folders and names count; the events are still recorded.
-    fn claude_scratch(&self, p: &str) -> bool {
-        static R: OnceLock<[Regex; 2]> = OnceLock::new();
-        let [private, tmp] = R.get_or_init(|| [
-            Regex::new(r"^\\home\\\.claude\\(\.claude\.json|sessions\\[0-9]{1,10}(\.[0-9a-f]{64}\.key|\.json)|plugins\\store\\[0-9a-z_.-]{1,120}\.json)(\.tmp\.([0-9]{1,10}\.)?[0-9a-f]{1,16})?$").unwrap(),
-            Regex::new(r"^\\tmp\\claude(-[0-9a-f]{4}-cwd|(-[0-9]{1,10})?\\[^\\]+\\[0-9a-f-]{36}\\tasks\\[0-9a-z]{1,32}\.output)$").unwrap(),
-        ]);
-        self.named(p, private) || self.named(p, tmp)
-    }
-    /// Whether `p` is in the workspace, and what comes after the workspace's own path fits.
-    fn named(&self, p: &str, re: &Regex) -> bool {
         !self.workspace.is_empty() && self.real(p).strip_prefix(self.workspace.as_str()).is_some_and(|rest| re.is_match(rest))
     }
     /// Whether writing, moving and deleting `p` is everyday work: it is in the sandbox's own `tmp`
