@@ -6,7 +6,8 @@
 | Linux and macOS | [Download](#linux-and-macos), or [build from source](#linux-and-macos-build-from-source) |
 
 Which parts work on which system: [PLATFORMS.md](PLATFORMS.md).
-On Windows Server, Claude Code cannot run commands in a sandbox ([why](LIMITATIONS.md#windows)); Guard mode is not affected.
+On Windows Server, Claude Code and the built-in agent cannot run commands in a sandbox ([why](LIMITATIONS.md#windows)); Guard mode is
+not affected.
 
 ## Windows: download
 
