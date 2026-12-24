@@ -17,8 +17,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: 98c94b5dba59f38e95f2232df9efa944a58f9172
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -34,7 +32,7 @@ jobs:
           export TEMP="$(cygpath -w -l "$TEMP")"; export TMP="$TEMP"
           export AW_CODEX="$(cygpath -w "$(find "$RUNNER_TEMP/codex" -name codex.exe | head -1)")"
           # Three times: is only the first start of the interactive Codex too slow for the test's 20 seconds?
-          for n in 1 2 3; do
+          for n in 1; do
             node tests/all.mjs "$RUNNER_TEMP/in/bin" --only real-codex --lanes 1 --out "$RUNNER_TEMP/logs/$n" || true
             grep -h -E 'FAIL|passed, ' "$RUNNER_TEMP/logs/$n/real-codex.log" | cut -c1-260 | sed "s/^/TOOLS time $n /"
           done
