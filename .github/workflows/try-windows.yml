@@ -1,4 +1,4 @@
-# Temporary: what the alert watcher says on Windows about ordinary commands of Claude Code. (With an ordinary user's rights.)
+# Temporary: what the alert watcher says on Windows about ordinary commands of Claude Code. (Which start is refused.)
 name: Try windows
 on:
   push:
@@ -35,26 +35,11 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.337"
           ls -la "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin"
           echo "CLAUDE_EXE=$(cygpath -w "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe")" >> "$GITHUB_ENV"
-      - name: Without the administrator's rights
-        shell: powershell
+      - name: Which start is refused
         run: |
-          $out = "$env:RUNNER_TEMP\logs\basic"
-          New-Item -ItemType Directory -Force $out | Out-Null
-          $bat = "$env:RUNNER_TEMP\basic.cmd"
-          @"
-          @echo off
-          cd /d $env:GITHUB_WORKSPACE
-          set "CLAUDE_EXE=$env:CLAUDE_EXE"
-          set "PATH=$env:PATH"
-          whoami /groups > "$out\groups.txt"
-          node tests\all.mjs target\debug --only claude-no-folder,claude-allowed,claude-first-run --lanes 1 --out "$out" > "$out\all.txt" 2>&1
-          echo done > "$out\done.txt"
-          "@ | Set-Content -Encoding ascii $bat
-          runas /machine:amd64 /trustlevel:0x20000 "cmd /c $bat"
-          for ($i = 0; $i -lt 90 -and -not (Test-Path "$out\done.txt"); $i++) { Start-Sleep 4 }
-          if (Test-Path "$out\all.txt") { Get-Content "$out\all.txt" -Tail 45 }
-          if (Test-Path "$out\groups.txt") { Select-String -Path "$out\groups.txt" -Pattern 'Mandatory|Administrators' | ForEach-Object { $_.Line } }
-          whoami /groups | Select-String 'Mandatory|Administrators' | ForEach-Object { 'the machine itself: ' + $_.Line }
+          cp tests/try-spawn.mjs tests/claude-first-run.mjs
+          node tests/all.mjs target/debug --only claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/spawn" || true
+          grep -v "warden-analyzer" "$RUNNER_TEMP/logs/spawn/claude-first-run.log" | cut -c1-300 | tail -70
       - uses: actions/upload-artifact@v7
         if: always()
         with:
