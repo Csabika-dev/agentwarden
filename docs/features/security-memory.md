@@ -59,7 +59,9 @@ continue, and that happens a second time in another session, the entry becomes
 "only mentioned": AgentWarden has understood that you know about it. Only a
 "continue" for memory's own warning counts. If the session was stopped for
 another reason (it read a hostile page later) and you cleared that, the
-session carries on, but the entry keeps asking in the next one.
+session carries on, but the entry keeps asking in the next one. One click
+answers for every session that works in the folder with this warning: it goes
+from all of them, and counts as one look.
 
 Each entry shows how many sessions it made ask. An entry with a high number
 that is not a real problem (a security text, a test file) is the one to mark as

@@ -331,14 +331,16 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with
   passwords and keys hidden. `guard.session` carries `tool_name`. `guard.trust` carries `reason`
-  (`memory` when only security memory's warning was cleared).
+  (`memory` when only security memory's warning was cleared, `same_warning` for the other sessions of the
+  folder that the same click cleared). `guard.plan` carries `ruled_out`: what the person's request says no to.
 
 API (dashboard sign-in required): `GET /api/guard/state` (`changes_noted` grows each time an action
 that may have changed files has finished: a reason to fetch the sessions again, not a count of changes; it starts at 0
 with the service. `alarm` is what the light calls out, or null: `{kind: "blocked"|"injection"|"unanswered",
 tool_name, text, session, more}`; `text` ends "it wanted to ..." or "hidden instructions in ...", or is a whole
 sentence; `session` is empty for what the hook program stopped while AgentWarden was off; `more` counts the others.
-`copies` is `{bytes, limit_bytes}` of all sessions together), `GET`/`PUT
+`copies` is `{bytes, limit_bytes}` of all sessions together; `protected`: the ids of the tools whose steps
+are checked right now; `attention`: of those that need something from you, a tool can be in both), `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,
