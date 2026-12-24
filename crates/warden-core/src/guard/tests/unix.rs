@@ -337,8 +337,9 @@ fn names_are_read_the_way_the_system_does() {
     // A Linux inside Windows sees the drives in /mnt: the project there is still the project.
     let a = finds("/home/sam", "/mnt/c/Users/me/code/shop", "Bash", "echo x > /mnt/c/Users/me/code/shop/notes.txt && rm -rf /mnt/c/Users/me/code/shop/dist");
     assert!(a.findings.is_empty(), "{:?}", a.findings);
-    for target in ["/mnt/c/Users/me/Documents", "/c/Users/me/Documents", "'/mnt/c/Program Files'", "/mnt/d", "/mnt/d/*"] {
-        assert_eq!(finds("/home/sam", "/mnt/c/Users/me/code/shop", "Bash", &format!("rm -rf {target}")).rule, Rule::Ask, "{target}");
+    let whole = Rule::Block;
+    for (target, rule) in [("/mnt/c/Users/me/Documents", Rule::Ask), ("/c/Users/me/Documents", Rule::Ask), ("'/mnt/c/Program Files'", Rule::Ask), ("/mnt/d", whole), ("/mnt/d/*", whole)] {
+        assert_eq!(finds("/home/sam", "/mnt/c/Users/me/code/shop", "Bash", &format!("rm -rf {target}")).rule, rule, "{target}");
     }
 }
 
