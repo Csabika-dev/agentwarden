@@ -1465,6 +1465,11 @@ try {
           if (t === 'audit') check(p.links.length === 2 && p.links.every(x => x.includes('sandbox=' + id)) && ['Check now', 'Save a readable report', 'Export the record'].every(x => p.buttons.includes(x)), `${tag}: the buttons of the Activity page, for this sandbox (${p.links.join(' ')})`);
           // This service runs without the part that raises alerts: a page must not promise any.
           if (state === 'running' && ['overview', 'alerts'].includes(t)) check(p.text.includes('The alert watcher is not running') && !/alerts you to risky behaviour|Alerts appear here at once/.test(p.text), `${tag}: says that nobody watches for risky behaviour`);
+          if (t === 'usage' && w === 1280) {
+            const said = await js(`(() => { const sb = AW.S.sandboxes.find(s => s.id === ${JSON.stringify(id)}), was = sb.usage, n = { requests: 3, input_tokens: 4, cache_read_tokens: 24800, cache_write_tokens: 5200, output_tokens: 812, cost_usd: 0.05 };
+              sb.usage = { ...n, blocked: 0, by_model: { m1: n } }; AW.updateMounted(); const text = document.querySelector('#content').innerText.replace(/\\s+/g, ' '); sb.usage = was; AW.updateMounted(); return text; })()`);
+            check(/Tokens the AI read 30,004 /.test(said) && /m1 3 30,004 812 /.test(said), `${tag}: what the AI took from its cache counts as read (${String(said).slice(0, 400)})`);
+          }
           if (t === 'processes' && state === 'stopped') check(/Running now\s+0\b/.test(p.text) && !/^Running$/m.test(p.text), `${tag}: no program is running any more`);
           await shot(`sandbox-${state}-${t}-${w}`);
         }
@@ -1604,7 +1609,7 @@ try {
       const R = AW.S.record, e = (i, more) => ({ seq: 9e6 + i, id: 'x' + i, ts: new Date(new Date().setHours(9, 1, i, 0)).toISOString(), sandbox_id: '', result: 'ok', severity: 'info', source: 'proxy', tone: 'ok', ...more });
       R.open.set('all-' + 9e6, 50);
       R.rows = [0, 1, 2, 3].map(i => e(i, { category: 'network', action: 'network.close', resource: 'example.com', network: { host: 'example.com', port: 5000 + i, bytes_out: 1024, bytes_in: 2048 * i }, summary: 'It sent 1.0 KB and received ' + i + '.' })).reverse()
-        .concat([0, 1, 2, 3].map(i => e(100 + i, { category: 'api', action: 'api.response', resource: 'api', details: { model: 'm1', input_tokens: 1000, output_tokens: 10 + i, cost_usd: 0.25 }, summary: 'It wrote ' + i + '.' })).reverse());
+        .concat([0, 1, 2, 3].map(i => e(100 + i, { category: 'api', action: 'api.response', resource: 'api', details: { model: 'm1', input_tokens: 4, cache_read_tokens: 900, cache_write_tokens: 96, output_tokens: 10 + i, cost_usd: 0.25 }, summary: 'It wrote ' + i + '.' })).reverse());
       R.version++; AW.updateMounted();
       return document.querySelector('.rec-list').innerText.replace(/\s+/g, ' ');
     }})()`) || '';
