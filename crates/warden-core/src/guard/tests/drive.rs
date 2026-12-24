@@ -23,7 +23,7 @@ const CUT_IN_TWO: &[&str] = &[
     r#"cmd /c "rd /s /q \"=old\"""#,
     r#"cmd /c "rd /s /q \"(old)\"""#,
     r#"cmd /c "rd /s /q \"{cache}\"""#,
-    r#"cmd /c "rd /s /q \"#old\"""#,
+    r##"cmd /c "rd /s /q \"#old\"""##,
     r#"cmd /c "rd /s /q \"€old\"""#,
 ];
 
