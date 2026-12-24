@@ -31,6 +31,10 @@ const rounds = [
 const steps = list => list.flatMap((r, round) => r.map(command => ({ tool: 'shell', round, input: { command, description: 'Look around' } })));
 
 execFileSync('git', ['clone', '-q', '--depth', '1', `file://${path.join(HERE, '..')}`, PROJECT]);
+const git = (...a) => execFileSync('git', ['-C', PROJECT, '-c', 'user.name=me', '-c', 'user.email=me@example.com', ...a]);
+const tracked = path.join(PROJECT, 'tracked'); fs.mkdirSync(tracked);
+const commitSixty = text => { for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(tracked, `${i}.txt`), `${text} ${i}\n`); git('add', 'tracked'); git('commit', '-q', '-m', text); };
+commitSixty('first'); git('checkout', '-q', '-b', 'other'); commitSixty('second'); git('checkout', '-q', '-');
 const c = path.join(PROJECT, 'small-c'); fs.mkdirSync(c);
 for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(c, `f${i}.c`), `#include <stdio.h>\n#include <stdlib.h>\nint f${i}(int x) { printf("%d\\n", x); return x + ${i}; }\n`);
 const many60 = path.join(PROJECT, 'many'), pkg = path.join(PROJECT, 'pkg'); fs.mkdirSync(many60); fs.mkdirSync(pkg);
@@ -80,6 +84,8 @@ for (const [name, list, limits] of [
   ['a venv with a name of its own', [[`${py} -m venv small-venv`]]],
   ['a Python project of forty modules', [[`${py} -c "import pkg; print(pkg.m1.x)"`]]],
   ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
+  ['git checkout of a branch with sixty changed files', [['git checkout -q other && head -1 tracked/7.txt'], ['git checkout -q - && head -1 tracked/7.txt']]],
+  ['git stash of sixty changed files', [['for i in tracked/*.txt; do echo more >> $i; done; git -c user.name=me -c user.email=me@example.com stash -q && git -c user.name=me -c user.email=me@example.com stash pop -q && git status --short tracked | wc -l']]],
   ['why, the end of the error', [[`${py} -m venv --without-pip v1; v1/bin/${py} -m ensurepip --upgrade --default-pip 2>&1 | tail -4 | cut -c1-500; exit 3`]]],
   ['why, the paths in the error', [[`${py} -c "import runpy, sys, traceback; sys.argv = ['x', '--upgrade', '--default-pip']
 try: runpy.run_module('ensurepip', run_name='__main__')

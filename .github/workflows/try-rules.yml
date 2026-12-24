@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15-intel, macos-latest]
+        os: [ubuntu-24.04]
     name: first run ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -48,17 +48,17 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.337"
           echo "CLAUDE_EXE=$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe" >> "$GITHUB_ENV"
       - name: The watcher's own tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && false }}
         run: cargo test --locked -p warden-analyzer 2>&1 | grep -E '^error|FAILED|panicked|test result' -A6 | head -60
       - name: The first run
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && false }}
         run: node tests/all.mjs target/debug --only claude-first-run --out "$RUNNER_TEMP/logs/as-it-is" || true
       - name: Several commands at once
         if: ${{ !cancelled() }}
         run: |
           cp tests/try-many.mjs tests/claude-first-run.mjs
           mkdir -p "$RUNNER_TEMP/logs/many"
-          MANY_OUT="$RUNNER_TEMP/logs/many/audit.jsonl" node tests/all.mjs target/debug --only claude-first-run --out "$RUNNER_TEMP/logs/many" || true
+          MANY_ONLY="git checkout,git stash,git add" MANY_OUT="$RUNNER_TEMP/logs/many/audit.jsonl" node tests/all.mjs target/debug --only claude-first-run --out "$RUNNER_TEMP/logs/many" || true
           grep MEASURED "$RUNNER_TEMP/logs/many/claude-first-run.log" || tail -20 "$RUNNER_TEMP/logs/many/claude-first-run.log"
           git checkout -q tests/claude-first-run.mjs
       - name: The records
