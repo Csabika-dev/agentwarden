@@ -143,8 +143,10 @@ What is new in each version, in plain words. The full list of commits is on
   other hidden script still pauses the agent.
 - Claude Code works in a sandbox without a project folder, too. Before, on Windows, it could not write a file, and its
   commands ended with "Access is denied".
-- What Claude Code starts by itself with each command no longer counts towards the alert "20 programs started within 10
-  seconds". An ordinary run could reach it.
+- An ordinary build, or a few quick commands, no longer pauses the agent. The alert for many new programs comes from 100
+  within 10 seconds (before: 20), once in a run and without a pause, and what Claude Code starts by itself does not count.
+  "Many files deleted" leaves out the sandbox's own temporary files and folders that a command makes again, such as
+  `node_modules` and `target`.
 - With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
 - An agent that you stop, or that ends, takes its open questions with it. Before, they stayed on the page, and a late
   "Always allow" still put the site on its list.

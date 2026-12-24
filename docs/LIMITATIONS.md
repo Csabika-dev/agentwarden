@@ -30,6 +30,8 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 - **Single file reads and single refusals are not visible** without administrator rights. Refusals show up in the agent's own output
   and exit codes.
 - The contents of HTTPS traffic are not looked at, by design: only site, port, bytes and time.
+- An agent that rewrites 30 or more of your files within ten seconds with a tool that renames them, such as `sed -i`, is paused:
+  ransomware looks the same. Resume it if you asked for that.
 - An agent can read the system's own folders, such as `C:\Windows`, `/usr` or `/etc`, because programs need them. Your own folders stay closed.
 - A folder you take back is closed for new file opens. A file the agent already has open stays usable until it is closed; stop the
   agent for a hard end.
@@ -71,6 +73,9 @@ most for your safety:
   (`./setup.sh --stop`, then `./setup.sh --open`). On Windows, network drives are left alone.
 - **On macOS nothing in the system ends a sandbox's programs when AgentWarden crashes or is killed:** an agent can go on
   running, still held by its Seatbelt profile but unwatched. On Windows and Linux it ends with AgentWarden.
+- On Linux and macOS the alert watcher looks at a sandbox's programs ten times a second. **What a command-line agent runs for less
+  than a tenth of a second can end unseen, and is then not reported.** Claude Code's own commands are checked for suspicious ones
+  in any case, because Claude Code reports each one before it runs (of a command longer than 4,000 characters, the start and the end).
 - On Linux the AI key is stored in a file only you can read, not encrypted.
 - Ubuntu 23.10 and later need a one-time fix by an administrator before a sandbox can start.
 
