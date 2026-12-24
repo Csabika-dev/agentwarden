@@ -3385,6 +3385,7 @@ async function stopAll() {
     h('h2', { id: 'dlgTitle' }, 'Stop all agents?'),
     h('p', { id: 'dlgBody' }, 'Sandboxes are paused and cut off. Protected AI tools are refused new commands and file changes when they ask. A command that is already running continues.'),
     byHand ? h('p', {}, h('strong', {}, byHand)) : null,
+    ...((AW.integrations && AW.integrations.apart && AW.integrations.apart()) || []).map(line => h('p', {}, h('strong', {}, line))),
     h('div', { class: 'dlg-actions' },
       h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(null) }, 'Cancel'),
       n ? h('button', { type: 'button', class: 'btn', onclick: () => close('sandboxes') }, n === 1 ? 'Only stop the sandbox' : `Only stop the ${n} sandboxes`) : null,

@@ -123,6 +123,8 @@ const guardLine = () => (AW.isDemo() ? 'The demo does not check the AI tools you
   : 'Protected AI tools can still read, but new commands and file changes are refused when they ask.');
 // What lockdown does not stop: protection is not a wall.
 const LIMITS = 'It cannot stop a command that is already running, a tool that ignores AgentWarden, or AI tools in the cloud. Close those yourself.';
+/** The same for projects whose own settings switch a tool's checks off (ui-integrations.js). */
+const apart = () => ((AW.integrations && AW.integrations.apart && AW.integrations.apart()) || []).map(line => h('p', {}, line));
 const anyPaused = () => ((st && st.sandboxes) || []).some(s => s.status === 'paused');
 
 /** For the light: what lockdown means right now. */
@@ -140,7 +142,7 @@ function more() {
     AW.guard.fold('lockdown-on', 'What still works, and what lockdown cannot stop',
       paused.length ? h('p', {}, `Paused: ${paused.join(', ')}.`) : null,
       h('p', {}, 'You can still look at everything, stop a sandbox, undo what an AI tool changed, and remove protection from a tool. Nothing can be started, resumed or changed until you end lockdown.'),
-      h('p', {}, LIMITS)));
+      h('p', {}, LIMITS), ...apart()));
 }
 
 // One notice: icon, text, buttons. On a narrow screen the buttons go below the text.
@@ -184,7 +186,7 @@ function control() {
         h('div', { class: 'gd-sub' }, none ? `Pauses every sandbox and cuts its network. ${guardLine()}` : ['Pauses every sandbox, and your protected AI tools can only read. ', AW.guard.more('lockdown', 'What it cannot stop')])),
       h('button', { type: 'button', class: 'btn btn-danger-outline', 'data-fkey': 'lk-start', disabled: !st, onclick: start }, icon('lock'), 'Lockdown: stop new actions')),
     none ? null : AW.guard.moreBody('lockdown',
-      h('p', {}, LIMITS),
+      h('p', {}, LIMITS), ...apart(),
       h('p', {}, 'It cuts the network of sandboxes too, and answers every waiting question with “no”. Protected AI tools can still read. Nothing is deleted, and you end it here.')));
 }
 
