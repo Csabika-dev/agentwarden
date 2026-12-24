@@ -443,8 +443,9 @@ pub(super) fn makes_name(w: &str) -> Makes {
 pub(super) fn hands_on(p: &str, args: &[String], sh: Sh, here: bool) -> bool {
     // With a file of its own (`sort - more.txt`, `head other.txt`) other names come out as well.
     match p {
-        "head" | "tail" => !args.iter().any(|a| a.starts_with("-c") || a.starts_with("--bytes")) && no_file(args, "n", &["--lines"]),
-        "uniq" => !letters(args).any(|c| c == 'c') && !has(args, &["--count"]) && no_file(args, "fsw", &["--skip-fields", "--skip-chars", "--check-chars"]),
+        // `head -v` prints a line of its own, and `-c` can cut a name in two.
+        "head" | "tail" => no_file(args, "n", &["--lines"], "qz", &["--quiet", "--silent", "--zero-terminated"]),
+        "uniq" => no_file(args, "fsw", &["--skip-fields", "--skip-chars", "--check-chars"], "dDuiz", &["--repeated", "--unique", "--ignore-case", "--zero-terminated"]),
         "grep" | "egrep" | "rg" => hands_on_lines(args),
         // (In PowerShell it gets a printed table.)
         "findstr" => sh != Sh::Ps && !has(args, &["/n", "/o", "/m"]) && {
@@ -453,8 +454,11 @@ pub(super) fn hands_on(p: &str, args: &[String], sh: Sh, here: bool) -> bool {
         },
         // (In PowerShell it is `Sort-Object`, and in cmd Windows' own.)
         "sort" if sh == Sh::Bash => {
-            let printed = !args.iter().any(|a| a.starts_with("--output") || a.starts_with("--files0-from") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o')));
-            printed && no_file(args, "ktST", &["--key", "--field-separator", "--buffer-size", "--temporary-directory", "--parallel", "--batch-size"])
+            const FLAGS: [&str; 14] = [
+                "--reverse", "--unique", "--stable", "--ignore-case", "--numeric-sort", "--general-numeric-sort", "--human-numeric-sort", "--version-sort", "--month-sort", "--random-sort", "--dictionary-order", "--ignore-leading-blanks", "--ignore-nonprinting",
+                "--zero-terminated",
+            ];
+            no_file(args, "ktST", &["--key", "--field-separator", "--buffer-size", "--temporary-directory", "--parallel", "--batch-size", "--sort"], "bdfghiMnRrsuVz", &FLAGS)
         }
         "sort" if sh == Sh::Cmd => args.iter().all(|a| a.starts_with('/')),
         "select" | "select-object" => hands_on_objects(args, here),
@@ -475,9 +479,11 @@ pub(super) fn makes_texts(p: &str, args: &[String]) -> bool {
     matches!(p, "select" | "select-object" | "foreach-object" | "%" | "foreach") && args.iter().any(property)
 }
 
-/// Whether a filter only reads what comes through the pipe: no word is left over beside its options.
-/// `letters`, `long`: those with a value, which can be the next word.
-fn no_file(args: &[String], letters: &str, long: &[&str]) -> bool {
+/// Whether a filter only reads what comes through the pipe, and prints lines of that as they are: no
+/// word is left over beside its options, and there is no option that is not known to leave the lines
+/// alone. `letters`, `long`: options with a value, which can be the next word. `flags`,
+/// `long_flags`: those without one.
+fn no_file(args: &[String], letters: &str, long: &[&str], flags: &str, long_flags: &[&str]) -> bool {
     let mut value = false;
     args.iter().all(|a| {
         if std::mem::take(&mut value) {
@@ -485,14 +491,16 @@ fn no_file(args: &[String], letters: &str, long: &[&str]) -> bool {
         }
         if a.starts_with("--") {
             value = long.contains(&a.as_str());
-            return true;
+            return value || long_flags.contains(&a.as_str()) || a.split_once('=').is_some_and(|(name, _)| long.contains(&name));
         }
         let Some(short) = a.strip_prefix('-') else {
             // `tail +6`
             return a.strip_prefix('+').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         };
-        value = short.find(|c| letters.contains(c)).is_some_and(|k| k + 1 == short.len());
-        true
+        let valued = short.find(|c| letters.contains(c));
+        value = valued.is_some_and(|k| k + 1 == short.len());
+        // `head -20`: the number of lines.
+        short[..valued.unwrap_or(short.len())].chars().all(|c| flags.contains(c) || c.is_ascii_digit())
     })
 }
 

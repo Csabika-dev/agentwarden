@@ -229,14 +229,16 @@ fn below(root: &Path, p: &Path) -> PathBuf {
 }
 
 fn flags_of(target: &Path) -> libc::c_ulong {
-    let c = match cpath(target) {
-        Ok(c) => c,
-        Err(_) => return 0,
-    };
+    flags_at(target).unwrap_or(0)
+}
+
+/// How the disk is mounted that `target` leads to. Err: the error's number.
+fn flags_at(target: &Path) -> Result<libc::c_ulong, i32> {
+    let c = cpath(target).map_err(|_| libc::EINVAL)?;
     // SAFETY: `st` is a valid out pointer.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return 0;
+        return Err(errno());
     }
     let mut f = 0;
     // Flags the original mount has must be kept on a remount in a user namespace (they are
@@ -246,7 +248,7 @@ fn flags_of(target: &Path) -> libc::c_ulong {
             f |= ms;
         }
     }
-    f
+    Ok(f)
 }
 
 /// Everything that is mounted below `dir` for this process.
@@ -299,8 +301,12 @@ fn bind(src: &Path, target: &Path, write: bool, dev: bool, optional: bool, whole
                 None => e,
             });
         }
+        const CLOSED: libc::c_ulong = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
+        let mut refused = vec![];
         for inner in if whole { mounts_below(target)? } else { vec![] } {
-            mount(None, &inner, None, libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | flags_of(&inner), None)?;
+            if let Err(e) = mount(None, &inner, None, libc::MS_REMOUNT | libc::MS_BIND | CLOSED | flags_of(&inner), None) {
+                refused.push((inner, e));
+            }
         }
         let mut fl = libc::MS_REMOUNT | libc::MS_BIND | libc::MS_NOSUID | flags_of(target);
         if !dev {
@@ -311,7 +317,17 @@ fn bind(src: &Path, target: &Path, write: bool, dev: bool, optional: bool, whole
         if !write {
             fl |= libc::MS_RDONLY;
         }
-        mount(None, target, None, fl, None)
+        mount(None, target, None, fl, None)?;
+        // A disk that another one hides cannot be changed, and nobody gets to it either: its place
+        // is not there, or it belongs to the one above, which is closed by now.
+        for (inner, e) in refused {
+            match flags_at(&inner) {
+                Err(libc::ENOENT | libc::ENOTDIR | libc::EACCES) => {}
+                Ok(f) if f & CLOSED == CLOSED => {}
+                _ => return Err(e),
+            }
+        }
+        Ok(())
     })();
     // SAFETY: closing the descriptor opened above.
     unsafe { libc::close(fd) };
@@ -321,7 +337,8 @@ fn bind(src: &Path, target: &Path, write: bool, dev: bool, optional: bool, whole
 fn build_root(cfg: &InitConfig) -> R<()> {
     // Nothing done here may reach the real system's mount table.
     mount(None, Path::new("/"), None, libc::MS_REC | libc::MS_PRIVATE, None)?;
-    let root = &cfg.root;
+    // Without links in it: the kernel names what is mounted by such a path (see `mounts_below`).
+    let root = &std::fs::canonicalize(&cfg.root).map_err(|e| format!("finding {}: {e}", cfg.root.display()))?;
     let tmpfs = cstr("tmpfs");
     mount(Some(&tmpfs), root, Some(&tmpfs), libc::MS_NOSUID | libc::MS_NODEV, Some(&cstr("mode=0755,size=16m")))?;
     for m in &cfg.mounts {

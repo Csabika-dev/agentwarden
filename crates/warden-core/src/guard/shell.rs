@@ -160,6 +160,9 @@ struct Split {
     inner: Vec<String>,
     /// Here-documents: the command they are fed to (its index) and their text.
     docs: Vec<(usize, String)>,
+    /// Where the texts of here-documents stand in the line, counted in letters, and whether the end
+    /// of each was found.
+    texts: Vec<(usize, usize, bool)>,
     /// What its lists in braces may still become.
     room: Room,
     /// The command, when the line is only one.
@@ -789,12 +792,14 @@ fn split(cmd: &str, sh: Sh) -> Split {
                         }
                         match marker.document(&c, i + 1, !open.is_empty()) {
                             Ok((text, next)) => {
+                                out.texts.push((i + 1, next, marker.known));
                                 out.docs.push((number, marker.given(text, &mut out.inner)));
                                 i = next - 1;
                             }
                             // The shell takes all the rest for its text. If it is only this reader
                             // that found no end, there are commands in it.
                             Err(text) => {
+                                out.texts.push((i + 1, c.len(), false));
                                 if out.room.takes(text.len()) {
                                     out.docs.push((number, marker.given(text, &mut out.inner)));
                                 }
@@ -1393,34 +1398,48 @@ fn of_zsh(w: &str) -> bool {
 /// Whether a line for Bash or zsh holds a pattern that is not worked out here: zsh's `img<1-5>.png`
 /// (read as a file to read from), and a bracket whose first sign is in quotes (`[\!a]`), so that
 /// it is one of the letters.
-fn odd_pattern(cmd: &str, segs: &[Seg]) -> bool {
+fn odd_pattern(cmd: &str, segs: &[Seg], texts: &[(usize, usize, bool)]) -> bool {
     let numbers = |f: &String| f.matches('-').count() == 1 && f.bytes().all(|c| c.is_ascii_digit() || c == b'-');
-    segs.iter().any(|s| s.ins.iter().any(numbers)) || odd_bracket(cmd)
+    segs.iter().any(|s| s.ins.iter().any(numbers)) || odd_bracket(cmd, texts)
 }
 
-/// The bracket of [`odd_pattern`]. In quotes it is no pattern (`echo '["!x"]'`, `sed 's/[\^$]//'`).
-fn odd_bracket(cmd: &str) -> bool {
+/// The bracket of [`odd_pattern`]. In quotes it is no pattern (`echo '["!x"]'`, `sed 's/[\^$]//'`),
+/// and neither in the text of a here-document (`texts`: where they stand).
+fn odd_bracket(cmd: &str, texts: &[(usize, usize, bool)]) -> bool {
     let odd = |rest: &str| ["[\\!", "[\\^", "['!", "['^", "[\"!", "[\"^"].iter().any(|q| rest.starts_with(q));
     if !cmd.match_indices('[').any(|(at, _)| odd(&cmd[at..])) {
         return false;
     }
-    // Where quotes are not simply opened and closed, every such bracket counts.
-    if cmd.contains("<<") || cmd.contains("$'") {
+    // `$$'x'` is a number and ordinary quotes; that is not told apart from `$'x'` here.
+    if cmd.contains("$$'") {
         return true;
     }
-    let (mut quote, mut escaped, mut comment, mut before) = (None, false, false, ' ');
-    for (at, c) in cmd.char_indices() {
+    let mut texts = texts.iter().peekable();
+    // `ansi`: the open quotes are `$'...'`, in which a backslash counts.
+    let (mut quote, mut ansi, mut escaped, mut comment, mut before) = (None, false, false, false, ' ');
+    for (n, (at, c)) in cmd.char_indices().enumerate() {
+        while texts.next_if(|(_, end, _)| *end <= n).is_some() {}
+        if let Some((_, _, ended)) = texts.peek().filter(|(start, _, _)| *start <= n) {
+            // Without an end there may be commands in it, and every such bracket counts.
+            if !ended && c == '[' && odd(&cmd[at..]) {
+                return true;
+            }
+            (quote, escaped, comment, before) = (None, false, false, '\n');
+            continue;
+        }
         if comment {
             comment = c != '\n';
         } else if std::mem::take(&mut escaped) {
-        } else if c == '\\' && quote != Some('\'') {
+            before = '\\';
+            continue;
+        } else if c == '\\' && (quote != Some('\'') || ansi) {
             escaped = true;
         } else if quote.is_some() {
             if quote == Some(c) {
                 quote = None;
             }
         } else if matches!(c, '\'' | '"') {
-            quote = Some(c);
+            (quote, ansi) = (Some(c), c == '\'' && before == '$');
         } else if c == '#' && (before.is_whitespace() || matches!(before, ';' | '&' | '|' | '(')) {
             comment = true;
         } else if c == '[' && odd(&cmd[at..]) {
@@ -3384,7 +3403,7 @@ impl Look<'_> {
         let cmd: String = cmd.chars().take(MAX_COMMAND).collect();
         let lower = cmd.to_ascii_lowercase();
         let mut sp = read_line(&cmd, sh);
-        self.not_worked_out |= sh == Sh::Bash && odd_pattern(&cmd, &sp.segs);
+        self.not_worked_out |= sh == Sh::Bash && odd_pattern(&cmd, &sp.segs, &sp.texts);
         for (part, sign) in sp.dollars.drain(..) {
             if sign { &mut self.signs } else { &mut self.variables }.insert(part);
         }

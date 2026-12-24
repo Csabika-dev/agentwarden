@@ -50,6 +50,10 @@ jobs:
           sudo mkdir -p "/usr/local/aw mounted"
           sudo mount -t tmpfs -o mode=1777 tmpfs "/usr/local/aw mounted"
           echo there > "/usr/local/aw mounted/note.txt"
+          # One that another disk hides: nobody can get to it, and it must not be in the way.
+          sudo mkdir -p /usr/local/aw-over/a
+          sudo mount -t tmpfs tmpfs /usr/local/aw-over/a
+          sudo mount -t tmpfs tmpfs /usr/local/aw-over
 
       # A systemd user manager for the runner user, so sandboxes get their own cgroup
       # (freeze, kill, limits). Lingering starts user@<uid>.service without a login.
