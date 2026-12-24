@@ -72,6 +72,12 @@ fn holds(c: &Check, covers: &[(String, String)]) -> &'static str {
     }
 }
 
+/// What stays allowed after a yes: what the person was shown, or nothing where the button says
+/// "Allow once".
+pub fn kept(c: &Check) -> Vec<(String, String)> {
+    if holds(c, &c.shown) == "once" { vec![] } else { c.shown.clone() }
+}
+
 /// The question as the dashboard gets it.
 pub fn card(c: &Check, q: &Question) -> Value {
     json!({

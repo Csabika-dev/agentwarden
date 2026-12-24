@@ -181,6 +181,10 @@ What is new in each version, in plain words. The full list of commits is on
 - AI add-ons no longer lists AgentWarden's own safety skill as something to look at.
 - Rules that you changed and did not save are kept while the page is open, also when a website is allowed meanwhile, and
   "Save changes" stays in view.
+- After an AI tool has read hidden instructions, every question in that session says so first. Before, the question right
+  after them did not mention it. In Claude Code, one line names the place where they were.
+- While AgentWarden is closed, Cursor gets a clear "go on". Before, it got an empty answer, which by Cursor's
+  documentation stops a step.
 - The incident report can be read in a narrow window.
 - When you sign out of Windows or shut it down, AgentWarden writes its last entry first. Before, the record ended in the
   middle, as if something had stopped it.
@@ -192,7 +196,8 @@ What is new in each version, in plain words. The full list of commits is on
   lockdown it says that first: until then, nothing in it is asked, or allowed.
 - A question that you did not see in time says so in the AI tool's window ("You were asked on the AgentWarden page and did
   not answer in time"). Before, it read as if you had said no.
-- A question says "for the rest of this task" only where a yes really counts that long.
+- "Allow once" means once. Before, that yes also let later steps of the same kind go ahead in the same task. A question says
+  "for the rest of this task" only where the yes counts that long.
 - A full disk no longer leaves empty files behind in AgentWarden's folder. Old ones are removed at the next start.
 - Taking a key out of a conversation no longer changes Claude's own sealed notes. The newest models refuse to go on when
   a note was changed.

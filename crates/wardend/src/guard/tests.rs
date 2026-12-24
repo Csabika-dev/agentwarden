@@ -294,7 +294,7 @@ async fn a_question_says_how_long_a_yes_holds() {
     assert!(silent(&hook(&app, "PreToolUse", msg).await), "and so it is");
     // The rules ask about this one every time, and it is outside the plan, too. A yes is for this
     // once, so nothing in the question says that it holds for the task, and the next one asks
-    // again (by the rules alone: the plan has it now).
+    // again, for both reasons.
     let mut msg = message("s1", &proj, "Bash", json!({ "command": "rm -rf ~/Documents/old-notes" }));
     msg["permission_mode"] = json!("bypassPermissions");
     for round in 0..2 {
@@ -306,9 +306,11 @@ async fn a_question_says_how_long_a_yes_holds() {
         let listed = crate::asks::list().into_iter().find(|a| a["id"] == shown.as_str()).unwrap();
         let detail = listed["detail"].as_str().unwrap();
         assert!(listed["scope"] == "once" && !detail.contains("If you say yes"), "{round}: {listed}");
-        assert_eq!(detail.contains("is not part of what you asked for"), round == 0, "{listed}");
+        assert!(detail.contains("is not part of what you asked for"), "{round}: {listed}");
         assert!(crate::asks::decide(&app, &shown, true, false));
         waiting.await.unwrap();
+        let yes = last_check(&app, &key_of(&app, "s1"));
+        assert!(yes["decided_by"] == "you" && yes["rule"] == "allow" && yes["advice"] == json!([]), "it keeps nothing: {yes}");
     }
 }
 

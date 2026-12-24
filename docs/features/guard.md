@@ -347,7 +347,8 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   are told what it did. A *yes* the person gives is remembered for that session
   by each adviser's own key and passed back, so the same reason is not asked
   again; a *block* is never quieted. A yes covers only the reasons the question
-  showed (not the ones behind "and N more"), is taken in only once the files
+  showed (not the ones behind "and N more"), keeps nothing where it counts once
+  (`scope` is `once`, the button says "Allow once"), is taken in only when the files
   were copied, and is forgotten when the session ends and is resumed. A
   session without an id keeps no yes. Calls that arrive together at the start
   of a session all wait until every adviser was told the session started. Security memory's start look-up runs in the
@@ -399,7 +400,7 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   took longer than the tool waits), `copy_failed` (you said yes to a delete that can be undone, and then
   its files could not be saved), `format` (the step cannot be checked in the form the tool sent it, such as
   several web addresses at once, or a message that cannot be read). `guard.check` also carries `cwd`, `categories`, `tainted`,
-  `advice` (source and key of each adviser's opinion), `lab` when true, and `again` when
+  `advice` (source and key of each adviser's opinion; on a yes, only those it keeps), `lab` when true, and `again` when
   AgentWarden protected itself from the same edit in this session before.
   `guard.injection` carries `source` (`file`, `web`, `search` or the action
   kind), `path` or `url`, `kinds`, `written_by_session` and an excerpt with

@@ -98,7 +98,8 @@ refused; the publish guard never lets through what another rule stops.
    destination: the next push there asks. After each step AgentWarden also looks at whether the file
    changed and takes in where its remotes lead now; that can only add questions.
 3. **Destinations you said yes to.** When you say yes to a question about a new address, that address is
-   known for this project from then on, also in later sessions. **Settings → Where your projects are sent**
+   known for this project from then on, also in later sessions. (Not where a yes counts once, because your
+   settings ask about such a step every time.) **Settings → Where your projects are sent**
    lists them per project; **Ask again** forgets one. A no teaches nothing: the next push there asks again.
    (Up to version 0.2.1 a no in Guard mode was saved like a yes. The first start after the update forgets
    the addresses saved that way, and each is asked about once more.) A yes to a forced push, a publish, a

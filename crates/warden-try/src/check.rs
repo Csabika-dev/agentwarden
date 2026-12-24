@@ -249,15 +249,14 @@ fn go(ask: &Ask, c: &Check, seen: &Action, ctx: &Context, disk: &Disk, hits: Opt
     let (files, mut events) = copies::before(ask, seen, ctx, disk, c.found.as_ref());
     // A yes to a step outside the plan allows it for the rest of this task.
     let mut plan = ask.session.plan.clone();
-    if by == "you" {
-        if let Some(event) = plan.as_mut().and_then(|p| advisers::said_yes(ask, p, &c.shown)) {
-            events.push(event);
-        }
+    let kept = if by == "you" { words::kept(c) } else { vec![] };
+    if let Some(event) = plan.as_mut().and_then(|p| advisers::said_yes(ask, p, &kept)) {
+        events.push(event);
     }
     events.push(record_check(ask, c, Rule::Allow, by));
-    let learned: Vec<String> = if by == "you" { c.shown.iter().filter(|(s, _)| s == "publish").flat_map(|(_, k)| warden_core::publish::approved_addresses(k)).collect() } else { vec![] };
+    let learned: Vec<String> = kept.iter().filter(|(s, _)| s == "publish").flat_map(|(_, k)| warden_core::publish::approved_addresses(k)).collect();
     json!({
-        "goes": true, "by": by, "asked": asked, "events": events, "files": files, "plan": plan, "yes": if by == "you" { c.shown.clone() } else { vec![] },
+        "goes": true, "by": by, "asked": asked, "events": events, "files": files, "plan": plan, "yes": kept,
         "learned": learned.iter().map(|a| json!({ "address": a, "shown": warden_core::publish::address_shown(a) })).collect::<Vec<_>>(),
         // What a command nobody wrote a script for does to the pretend disk.
         "removes": hits.map(|h| h.goes.clone()).unwrap_or_default(),
@@ -287,9 +286,9 @@ fn record_check(ask: &Ask, c: &Check, rule: Rule, by: &str) -> Value {
     let mut categories: Vec<Category> = c.mine.findings.iter().map(|f| f.category).collect();
     categories.sort();
     categories.dedup();
-    // A yes covers only the questions the person was shown (the rest were "and N more").
+    // Only the reasons the person was shown (the rest were "and N more"). For a yes: what it keeps.
     let advice: Vec<Value> = match by {
-        "you" => c.shown.iter().map(|(source, key)| json!({ "source": source, "key": key })).collect(),
+        "you" => (if rule == Rule::Allow { words::kept(c) } else { c.shown.clone() }).iter().map(|(source, key)| json!({ "source": source, "key": key })).collect(),
         _ => c.advice.iter().map(|x| json!({ "source": x.source, "key": x.key })).collect(),
     };
     let mut details = json!({
