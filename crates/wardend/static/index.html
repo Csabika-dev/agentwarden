@@ -450,11 +450,14 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
   .proc { grid-template-columns: minmax(0,1fr) 70px 90px; } .proc .c-ppid, .proc .c-start { display: none; }
   .cap-row { grid-template-columns: 1fr; }
 }
-/* A phone: the brand and the stop button need the whole first line, the status pills go below them. */
-@media (max-width: 480px) {
+/* The brand and the stop button need the whole first line, the status pills go below them. */
+@media (max-width: 640px) {
   .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
   .brand { margin-right: auto; }
   .pills { order: 3; flex: 1 1 100%; }
+}
+/* A phone. */
+@media (max-width: 480px) {
   .btn-stop { padding: 0 10px; }
   .menu-row { padding-left: 16px; }
   .content { padding-left: 12px; padding-right: 12px; }
