@@ -5,13 +5,13 @@
 //! no shell in between, so the program's folder needs no quoting.
 use std::path::{Path, PathBuf};
 
-use anyhow::{ensure, Result};
-use serde_json::Value;
+use anyhow::{bail, Result};
 
 use super::hookfile::{group, Layout};
 use super::jsonedit::{arr, J};
 use super::places::{self, Traces};
-use super::{settings, Env, Problem, Tool};
+use super::projects::{self, Off};
+use super::{claudefile, Env, Problem, Tool};
 use crate::guard::{HOOK_TIMEOUT_SECS, OLD_TIMEOUT_SECS};
 
 pub struct ClaudeCode;
@@ -57,18 +57,18 @@ fn shown(v: Version) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
 }
 
+/// Often a forgotten second copy, so the message says where it is.
+fn too_old(oldest: Option<&(Version, PathBuf)>) -> Option<String> {
+    let (v, folder) = oldest.filter(|(v, _)| *v < EXEC_FORM)?;
+    Some(format!("Claude Code {} is too old for AgentWarden's check, which needs version 2.1.139 or newer. That copy is in {}.", shown(*v), folder.display()))
+}
+
 /// The entries for the installed version. `limit`: how long Claude Code waits before an action,
 /// and whether the entry says so to the check program too. (AgentWarden up to 0.2.1 did not.)
 fn entries_with(env: &Env, program: &Path, limit: u64, named: bool) -> Result<Vec<(&'static str, J)>> {
     let oldest = version(env);
-    if let Some((v, folder)) = &oldest {
-        // Often a forgotten second copy, so the message says where it is.
-        ensure!(
-            *v >= EXEC_FORM,
-            "Claude Code {} is too old for AgentWarden's check, which needs version 2.1.139 or newer. That copy is in {}. Update it, or remove it if you no longer use it, then click Protect again.",
-            shown(*v),
-            folder.display()
-        );
+    if let Some(why) = too_old(oldest.as_ref()) {
+        bail!("{why} Update it, or remove it if you no longer use it, then click Protect again.");
     }
     let version = oldest.map(|(v, _)| v);
     // Claude Code goes on without the check when the check itself fails. Only the Strict
@@ -154,14 +154,26 @@ impl Tool for ClaudeCode {
         Some((entries, "Where Claude Code cannot ask you itself, AgentWarden's question waits 20 seconds for your answer. Update the check, and it waits 2 minutes."))
     }
 
+    fn text_of(&self, bytes: Vec<u8>) -> Option<String> {
+        Some(claudefile::text(bytes))
+    }
+
     fn problems(&self, env: &Env) -> Vec<Problem> {
-        let off = settings(&self.hook_file(env)).is_some_and(|s| s.get("disableAllHooks") == Some(&Value::Bool(true)));
-        off.then(|| Problem::broken(
-            "Claude Code's settings switch all hooks off (\"disableAllHooks\": true), so AgentWarden's check does not run.",
-            format!("Open {} and remove the line \"disableAllHooks\": true, or set it to false.", self.hook_file(env).display()),
-        ))
-        .into_iter()
-        .collect()
+        let file = self.hook_file(env);
+        let why = super::read_as(&file, |bytes| self.text_of(bytes)).ok().flatten().and_then(|text| claudefile::silent(&text));
+        let said = |why: claudefile::Why| {
+            let what = format!("Claude Code works without AgentWarden: {}.", why.what);
+            Problem { said: true, ..Problem::broken(what, format!("Open {} and {}.", file.display(), why.todo)) }
+        };
+        why.map(said).into_iter().collect()
+    }
+
+    fn unchecked(&self, env: &Env) -> Vec<Off> {
+        projects::switched_off(env)
+    }
+
+    fn too_old(&self, env: &Env) -> Option<String> {
+        too_old(version(env).as_ref()).map(|why| format!("{why} Update it, or remove it if you no longer use it, then click Protect."))
     }
 
     fn notes(&self, env: &Env) -> Vec<String> {
@@ -176,8 +188,11 @@ impl Tool for ClaudeCode {
         vec![
             "A file you mention with @ goes into the conversation without a check.",
             "In a folder you have not marked as trusted in Claude Code, Claude Code runs no checks at all.",
-            "A project's own settings can switch all hooks off, and so does starting Claude Code with --bare.",
+            "A project's own settings can switch all checks off. The light says so once AgentWarden knows the project: after a first start in a new folder that can take a moment.",
+            "One wrong value in its settings file makes Claude Code ignore the whole file, with AgentWarden's check in it. AgentWarden notices the usual mistakes, but not every one.",
+            "Started with --bare or --safe-mode, Claude Code works without AgentWarden. Other start options that leave your own settings out, and an organization's settings, can do the same.",
             "If the check itself fails or takes too long, Claude Code goes on without it (the Strict profile makes it stop instead).",
+            "If AgentWarden is not running, Claude Code goes on without the check, unless you chose to block risky steps then. It tells you so when a session starts.",
             "An installed mod can approve a step that AgentWarden refused.",
             "Sessions that run in Anthropic's cloud, and ordinary chats in the Claude desktop app, are not covered.",
             "If you moved Claude Code's settings folder (CLAUDE_CONFIG_DIR), AgentWarden does not find it.",
@@ -204,7 +219,7 @@ mod tests {
     use super::*;
     use crate::integrations::jsonedit;
     use crate::integrations::tests::{scratch, Scratch, SPACED};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn with_version(s: &Scratch, v: &str) {
         let dir = s.env.home.join(".local/share/claude/versions");
@@ -264,7 +279,7 @@ mod tests {
             hook("SessionEnd", "", 5),
             hook("PreSkillShellCommand", r#""matcher": "Bash|PowerShell", "#, 30),
         ];
-        format!("{{\n  // mine\n  \"model\": \"opus\",\n  \"hooks\": {{\n{}\n  }}\n}}\n", entries.join(",\n"))
+        format!("{{\n  \"model\": \"opus\",\n  \"hooks\": {{\n{}\n  }}\n}}\n", entries.join(",\n"))
     }
 
     #[cfg(windows)]
@@ -302,7 +317,7 @@ mod tests {
         std::fs::write(&file, &old).unwrap();
         unprotect(&app, &s.env, Some(&program), ID, false, "user").ok().unwrap();
         let left = std::fs::read_to_string(&file).unwrap();
-        assert!(!left.contains("warden-guard") && left.contains("// mine") && left.contains("\"model\": \"opus\""), "{left}");
+        assert!(!left.contains("warden-guard") && left.contains("\"model\": \"opus\""), "{left}");
         assert_eq!(look(&s.env).0["status"], "off");
 
         // "Update the check": the new entries and nothing of the old ones, the rest as it was.
@@ -316,7 +331,7 @@ mod tests {
             let hook = &doc["hooks"][event][0]["hooks"][0];
             assert_eq!((hook["timeout"].as_u64(), hook["args"].get(4)), (Some(seconds), (seconds == 150).then_some(&json!("150"))), "{event}");
         }
-        assert!(new.contains("// mine") && doc["model"] == "opus");
+        assert!(doc["model"] == "opus");
         unprotect(&app, &s.env, Some(&program), ID, false, "user").ok().unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), left, "both forms are taken out completely");
     }
@@ -346,6 +361,10 @@ mod tests {
         let err = ClaudeCode.entries(&s.env, Path::new(r"C:\AW\warden-guard.exe")).unwrap_err().to_string();
         // The message names the copy, which is not the one the person thinks of first.
         assert!(err.contains("Claude Code 2.0.76 is too old") && err.contains(&npm.display().to_string()) && err.contains("2.1.139"), "{err}");
+        // The same is said in the tool's row, before anybody clicks Protect.
+        let row = super::super::entry(&ClaudeCode, &s.env, None).0;
+        assert_eq!(row["status"], "off", "{row}");
+        assert!(row["next_step"].as_str().is_some_and(|n| n == row["too_old"] && n.contains("Claude Code 2.0.76 is too old") && n.ends_with("then click Protect.")), "{row}");
     }
 
     /// (Every place there is: places.rs. Here: the version that counts.)
@@ -388,9 +407,9 @@ mod tests {
         std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
         assert!(ClaudeCode.installed(&s.env));
         assert!(ClaudeCode.problems(&s.env).is_empty());
-        std::fs::write(ClaudeCode.hook_file(&s.env), "{\n  // mine\n  \"disableAllHooks\": true,\n}\n").unwrap();
+        std::fs::write(ClaudeCode.hook_file(&s.env), "{\n  \"disableAllHooks\": true\n}\n").unwrap();
         let problems = ClaudeCode.problems(&s.env);
-        assert!(problems[0].broken && problems[0].what.contains("disableAllHooks"));
+        assert!(problems[0].broken && !problems[0].checks && problems[0].next_step.contains("remove \"disableAllHooks\" (line 2)"));
         std::fs::write(ClaudeCode.hook_file(&s.env), "{ \"disableAllHooks\": false }").unwrap();
         assert!(ClaudeCode.problems(&s.env).is_empty());
     }

@@ -181,12 +181,12 @@ lockdown). `ui-lockdown.js` puts the banner above every other page itself.
 
 - The daemon's answer to `POST /guard/hook` comes from `crate::advise::advise`, and a lockdown
   refusal gives the model `FOR_MODEL` and the person `FOR_USER` (`decided_by: "lockdown"`).
-- The hook program calls `is_on` and `allows` when it cannot reach the daemon (Claude Code in
-  its own format, Gemini CLI with a short answer of its own; other tools get exit code 2 with
-  `FOR_MODEL`).
+- The hook program calls `is_on` and `allows` when it cannot reach the daemon (each tool is
+  refused in its own format, with `FOR_MODEL`).
 - `GET /api/guard/state` has `protected` (an array of tool ids) and `lockdown`. While
   `protected` is empty the dashboard says "No AI tool is protected yet, so lockdown stops sandboxes
-  only."
+  only." A tool whose check stopped working is not in `protected` but in `attention`: STOP ALL names it and says
+  that its window has to be closed by hand.
 - Tested with the real Claude Code in `tests/guard-e2e.mjs` (section 13), also with the daemon
   stopped.
 
@@ -237,7 +237,9 @@ server wrote nothing more, and a new connection started no server).
   before you pressed the button, AgentWarden cannot stop it. Close the tool, or end the command
   yourself.
 - **A tool that ignores AgentWarden's checks is not stopped.** Guard mode is cooperation, not a
-  wall. So are AI tools without AgentWarden's protection, and AI tools that run in the cloud.
+  wall. Neither are AI tools without AgentWarden's protection, projects whose own settings switch
+  Claude Code's checks off, and AI tools that run in the cloud. STOP ALL and *What it cannot stop*
+  name the tools and projects that AgentWarden knows of.
   Lockdown does not close or stop the AI tools' own programs.
 - **The file is not a lock.** Any program that runs as you can delete `lockdown.json` or stop
   AgentWarden. AgentWarden reports a lockdown that went missing at its next start, not before.

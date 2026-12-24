@@ -167,11 +167,13 @@ fn current() -> Option<Arc<Watch>> {
     WATCH.read().unwrap().clone()
 }
 
-/// The strict profile and the trusted sites, as Guard core uses them. Settings it could not
-/// use are an error, and the caller keeps what it had: a damaged file must not quietly
-/// switch the strict profile off.
+/// The strict profile and the trusted sites, as Guard core uses them. An error while nobody knows
+/// what the person chose: the caller keeps what it had, or is strict as Guard core is then.
 fn guard_settings(app: &AppRef) -> Result<(bool, Vec<String>), String> {
-    let cfg = crate::guard::settings(app)?;
+    if crate::guard::settings_lost(app) {
+        return Err("guard.json cannot be used, and there are no earlier settings".into());
+    }
+    let cfg = crate::guard::settings(app);
     Ok((cfg.profile == "strict", cfg.trusted_sites))
 }
 
@@ -189,7 +191,7 @@ impl Watch {
         let own_dir = crate::guard::own_program().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().to_ascii_lowercase())).unwrap_or_default();
         let settings = guard_settings(app);
         let status = Status { settings_error: settings.clone().err(), ..Default::default() };
-        let (strict, trusted) = settings.unwrap_or_default();
+        let (strict, trusted) = settings.unwrap_or((true, vec![]));
         let inner = Inner { book, dirty: false, last_save: None, settings: Settings { strict, trusted, own_ports: vec![] }, live: core::Live::new(), names: Names::default(), status, hour: (Instant::now(), HashMap::new()) };
         let ask_cache = dnscache::AVAILABLE.then(|| Box::new(dnscache::names_for) as AskCache);
         Watch { file, me: std::process::id(), own_dir, ask_cache, inner: Mutex::new(inner) }
@@ -386,9 +388,14 @@ impl Watch {
             return;
         }
         let Some(sandbox) = ev.sandbox_id.as_deref().filter(|id| !crate::testlab::is_lab(id)) else { return };
+        // One record can stand for many refusals. If they went to different addresses, it names
+        // the last one, and the others are counted without a name.
+        let times = ev.details.get("repeated").and_then(Value::as_u64).unwrap_or(1).max(1);
+        let unnamed = if ev.details.get("other_addresses") == Some(&Value::Bool(true)) { times - 1 } else { 0 };
+        let why = || ev.details.get("reason").and_then(Value::as_str).unwrap_or("refused by the sandbox's network rules").to_string();
         let what = match (ev.action.as_str(), ev.result.as_str()) {
             ("network.connect" | "network.http", "ok") => What::Connected,
-            ("network.blocked", _) => What::Refused(ev.details.get("reason").and_then(Value::as_str).unwrap_or("refused by the sandbox's network rules").to_string()),
+            ("network.blocked", _) => What::Refused(why(), times - unnamed),
             _ => return,
         };
         let (host, port) = match &ev.network {
@@ -405,7 +412,11 @@ impl Watch {
         }
         // A name with unusual characters is counted without the name, so that nothing the
         // proxy carried or refused is missing from the sandbox's numbers.
-        g.book.note(AgentKind::Sandbox, sandbox, Sight { seen: Seen::Proxy, host: core::clean_host(&host), ip: None, port, program: None, flag: None, what }, &ev.ts);
+        let sight = |host, port, what| Sight { seen: Seen::Proxy, host, ip: None, port, program: None, flag: None, what };
+        g.book.note(AgentKind::Sandbox, sandbox, sight(core::clean_host(&host), port, what), &ev.ts);
+        if unnamed > 0 {
+            g.book.note(AgentKind::Sandbox, sandbox, sight(None, None, What::Refused(why(), unnamed)), &ev.ts);
+        }
         g.book.seq = ev.seq;
         g.dirty = true;
     }
@@ -522,7 +533,7 @@ impl Watch {
         // What the person should know while the page still shows a list: plain sentences.
         let mut problems: Vec<String> = s.problems.iter().map(|p| format!("Part of this computer's list of connections could not be read ({p}). Some connections are not seen.")).collect();
         if let Some(e) = &s.settings_error {
-            problems.push(format!("The protection settings could not be read ({e}). AgentWarden keeps using the last settings it could read."));
+            problems.push(format!("The protection settings could not be read ({e}). Until you save them again, AgentWarden also asks about devices in your own network, as with the Strict level."));
         }
         if let Some(e) = &s.save_error {
             problems.push(format!("This list could not be saved ({e}). What is new in it would be lost if AgentWarden stopped now."));
@@ -791,13 +802,14 @@ mod tests {
         set(r#"{"profile":"developer"}"#);
         assert_eq!(watch.before_now(&app, "claude-code", &router, Mention::Contact, true), None);
 
-        // Settings Guard core could not use are said, and the defaults apply until they are saved.
+        // Settings Guard core could not use are said, and it is strict until they are saved.
         let damaged = crate::api::test_app_for("netwatch-damaged");
         std::fs::write(damaged.data.join("guard.json"), "{ not json").unwrap();
         let w = Watch::load(&damaged);
         assert!(w.status()["guard_settings_error"].is_string());
         let problems = w.agents(&damaged)["problems"].to_string();
         assert!(problems.contains("The protection settings could not be read"), "{problems}");
+        assert!(w.before("claude-code", &router, Mention::Contact, true).is_some(), "a strict level that was lost is not a casual one");
         crate::guard::set_config_for_test(&damaged, serde_json::from_str(r#"{"profile":"strict"}"#).unwrap());
         w.look(&damaged);
         assert!(w.status()["guard_settings_error"].is_null() && !w.agents(&damaged)["problems"].to_string().contains("settings"));
@@ -883,6 +895,28 @@ mod tests {
         crate::testlab::mark_lab_for_test("sbnetlab01");
         watch.sandbox_event(&app.record(Draft::new("network", "network.connect", "proxy").sandbox("sbnetlab01").resource("example.com:443").network(net("example.com", 443))));
         assert_eq!(sandboxes(&watch), 2);
+        let _ = std::fs::remove_dir_all(&app.data);
+    }
+
+    /// Of refusals that come in a crowd the proxy records their number.
+    #[test]
+    fn a_record_that_stands_for_many_refusals_counts_as_many() {
+        let app = crate::api::test_app_for("netwatch-many");
+        let watch = Watch::load(&app);
+        for (host, details) in [
+            ("a.example", json!({ "reason": "x" })),
+            ("a.example", json!({ "reason": "x", "repeated": 40 })),
+            ("b.example", json!({ "reason": "x", "repeated": 100, "other_addresses": true })),
+        ] {
+            watch.sandbox_event(&app.record(Draft::new("network", "network.blocked", "proxy").sandbox("sbnet00001").resource(format!("{host}:443")).result("blocked").details(details)));
+        }
+        let v = watch.agents(&app);
+        let sb = agent(&v, "sandbox", "sbnet00001");
+        assert_eq!(sb["totals"]["refused"], 141);
+        // The record names only the last one of different addresses: that is no reason to say that
+        // all of them went there.
+        let of = |host: Value| sb["hosts"].as_array().unwrap().iter().find(|h| h["host"] == host).unwrap()["refused"].as_u64();
+        assert_eq!((of(json!("a.example")), of(json!("b.example")), of(Value::Null)), (Some(41), Some(1), Some(99)));
         let _ = std::fs::remove_dir_all(&app.data);
     }
 

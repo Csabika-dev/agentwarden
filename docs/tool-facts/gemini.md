@@ -369,6 +369,8 @@ Block a prompt in BeforeAgent: {"decision":"deny","reason":"..."}
 
 SessionStart cannot block. Notification cannot grant or refuse permission.
 
+SEEN with the real program (0.74.1, 2026-12-23, `tests/gemini-real-e2e.mjs`): {"systemMessage":"..."} from SessionStart is shown in the window as Gemini CLI starts, with the hook's name in brackets, and again after /clear. `gemini -p` writes it to stderr, where a line of its own log repeats it ("Hook system message: ..."); its answer on stdout stays as it is, also with --output-format json.
+
 **fail_behaviour:**
 
 FAIL OPEN, same runner as the tool hooks.

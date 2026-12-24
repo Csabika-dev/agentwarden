@@ -22,7 +22,7 @@ pub fn scratch(name: &str) -> Scratch {
     let _ = std::fs::remove_dir_all(&dir);
     let home = dir.join("home");
     let (appdata, local_appdata) = (home.join(crate::guard::SETTINGS), home.join(crate::guard::LOCAL_SETTINGS));
-    let env = Env { appdata, local_appdata, prefixes: vec![dir.join("usr")], apps: vec![dir.join("Applications")], home, data: dir.join("data"), strict: false };
+    let env = Env { appdata, local_appdata, prefixes: vec![dir.join("usr")], apps: vec![dir.join("Applications")], home, data: dir.join("data"), strict: false, projects: vec![] };
     for folder in [&env.appdata, &env.local_appdata] {
         std::fs::create_dir_all(folder).unwrap();
     }
@@ -208,7 +208,11 @@ fn every_tool_can_be_protected_and_put_back() {
         let checks: Vec<&str> = entry["checks"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(checks.contains(&"Built from the tool's documentation; not yet tested with the real program."), !tried);
         assert_eq!(checks.iter().any(|c| c.starts_with("Tested with the real program on Windows") && c.ends_with(&format!("not yet on {SYSTEM}."))), tried && !tool.tested_on().contains(&SYSTEM), "{checks:?}");
-        assert!(!entry["limits"].as_array().unwrap().is_empty());
+        // Every row says what happens while AgentWarden is off, and whether the tool tells the
+        // person (`tells_the_person` in the hook program).
+        let off: Vec<&str> = entry["limits"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|l| l.starts_with("If AgentWarden is not running, ")).collect();
+        let tells = ["claude-code", "codex", "gemini"].contains(&tool.id());
+        assert!(matches!(off[..], [l] if l.contains(if tells { " tells you so when " } else { ", and nothing in " })), "{}: {off:?}", tool.id());
         // What was written is what the dialect of that tool is registered for.
         let found = hooks_in(tool, &tool.hook_file(&s.env));
         assert!(!found.is_empty() && found.iter().all(|o| same_file(&o.program, &program)), "{}", tool.id());
@@ -282,8 +286,34 @@ fn notices_when_protection_stops_working() {
     stand_in(&moved);
     protect(&app, &s.env, &moved, "gemini", false, "user").ok().unwrap();
     assert_eq!(status(Some(&moved)).0, "protected");
-    assert!(status(Some(&program)).2.contains("another copy of AgentWarden"));
-    assert!(list_with(&s.env, Some(&program)).1.is_empty(), "the other copy still checks: nothing broke");
+    let look = || {
+        let (list, broken) = list_with(&s.env, Some(&program));
+        let e = list.iter().find(|e| e["id"] == "gemini").unwrap();
+        assert!(e["status"] == "needs_attention" && e["level"] == "none" && e["next_step"] == "Click Protect to point it at this copy.", "{e}");
+        assert!(checked_and_waiting(&list).0.is_empty(), "this AgentWarden does not check it");
+        (e["checks"].to_string(), e["why"].as_str().unwrap().to_string(), broken.len())
+    };
+    let (checks, why, broken) = look();
+    assert!(checks.contains("starts another copy of AgentWarden (") && checks.contains("that is not running, so nothing is checked."), "{checks}");
+    assert_eq!((why.as_str(), broken), ("Its check starts another copy of AgentWarden that is not running, so nothing is checked.", 1), "it was protected here");
+    // Never protected here: something to know about, and nothing that broke.
+    remember(&s.env.data, "gemini", false).unwrap();
+    assert_eq!(look().2, 0);
+    remember(&s.env.data, "gemini", true).unwrap();
+    // The small file next to that program says whom it asks: a copy that runs, or this very one
+    // by another name.
+    let theirs = s.dir.join("their data");
+    let names = |data: &Path| std::fs::write(moved.with_file_name("warden-guard.json"), json!({ "data": data, "port": crate::guard::own_port(), "pid": std::process::id() }).to_string()).unwrap();
+    names(&theirs);
+    assert!(look().1.ends_with("that is not running, so nothing is checked."), "its process is there, and its data folder is not in use");
+    let running = crate::state::lock_data_dir(&theirs).unwrap();
+    let (checks, why, _) = look();
+    assert!(checks.contains("That copy decides what Gemini CLI may do, not this one."), "{checks}");
+    assert_eq!(why, "Another copy of AgentWarden checks this tool, not this one.");
+    drop(running);
+    names(&s.env.data);
+    assert_eq!(status(Some(&program)).0, "protected", "it asks this one");
+    std::fs::remove_file(moved.with_file_name("warden-guard.json")).unwrap();
     std::fs::remove_file(&moved).unwrap();
     let (state, _, checks) = status(Some(&program));
     assert_eq!(state, "needs_attention");
@@ -404,7 +434,12 @@ fn a_change_of_profile_shows_until_protect_is_clicked_again() {
         assert_eq!(entry["level"], tool.level(), "{id}: the check still runs");
         assert!(entry["checks"].to_string().contains("before you chose the Strict profile"), "{id}: {}", entry["checks"]);
         assert_eq!(entry["next_step"], "Click Protect to apply the Strict profile.");
-        assert!(list_with(&strict, Some(&program)).1.is_empty(), "{id}: out of date, not broken");
+        assert_eq!(entry["why"], OTHER_LEVEL, "{id}");
+        let (list, broken) = list_with(&strict, Some(&program));
+        assert!(broken.is_empty(), "{id}: out of date, not broken");
+        // STOP ALL reaches it, and the light says that something is left to do.
+        let (checked, waiting) = checked_and_waiting(&list);
+        assert!(checked.contains(&&json!(id)) && waiting.contains(&&json!(id)), "{id}: {checked:?} {waiting:?}");
 
         assert_eq!(protect(&app, &strict, &program, id, false, "user").ok().unwrap()["status"], "protected", "{id}");
         // And back again.
@@ -574,6 +609,38 @@ fn a_file_saved_by_someone_else_in_between_is_not_overwritten() {
     assert!(text.contains("\"sonnet\"") && text.contains(crate::guard::PROGRAM));
 }
 
+/// False: Windows lets only administrators and Developer Mode make links.
+fn link_file(real: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(real, link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(real, link);
+    made.inspect_err(|e| eprintln!("skipped: no link could be made here ({e})")).is_ok()
+}
+
+/// AgentWarden made the file, and the person has put it with their other settings since and linked
+/// it (`stow --adopt`). Were only the link removed, the entries would come back with the next one.
+#[test]
+fn a_file_of_its_own_that_is_a_link_now_loses_the_entries_not_the_link() {
+    let s = scratch("adopted");
+    let (app, program) = (s.app(), s.program());
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    let real = s.dir.join("dotfiles").join("claude-settings.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
+    std::fs::rename(&file, &real).unwrap();
+    if !link_file(&real, &file) {
+        return;
+    }
+    unprotect(&app, &s.env, Some(&program), "claude-code", false, "user").ok().unwrap();
+    assert!(std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()), "the link is the person's");
+    let left = std::fs::read_to_string(&real).unwrap();
+    assert!(!left.contains(crate::guard::PROGRAM), "{left}");
+    assert!(serde_json::from_str::<Value>(&left).is_ok(), "{left}");
+    assert_eq!(entry_of(&s.env, Some(&program), "claude-code")["status"], "off");
+}
+
 #[test]
 fn a_settings_file_that_is_a_link_stays_a_link() {
     let s = scratch("link");
@@ -583,13 +650,7 @@ fn a_settings_file_that_is_a_link_stays_a_link() {
     let real = s.dir.join("dotfiles").join("claude-settings.json");
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
     std::fs::write(&real, CLAUDE_SETTINGS).unwrap();
-    #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(&real, &file);
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(&real, &file);
-    if let Err(e) = made {
-        // Windows lets only administrators and Developer Mode make links.
-        eprintln!("skipped: no link could be made here ({e})");
+    if !link_file(&real, &file) {
         return;
     }
     protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
@@ -696,6 +757,164 @@ fn the_backup_just_made_is_never_thrown_away() {
     let fresh: Vec<&PathBuf> = all.iter().filter(|d| d.join("0-settings.json").is_file()).collect();
     assert_eq!(fresh.len(), 1, "the backup of this change is there");
     assert_eq!(std::fs::read_to_string(fresh[0].join("0-settings.json")).unwrap(), CLAUDE_SETTINGS);
+}
+
+/// The dashboard's request to a service whose AI tools are in `s`'s home folder.
+async fn ask(app: &AppRef, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    use tower::ServiceExt;
+    let req = axum::http::Request::builder().method(method).uri(uri).header("host", "127.0.0.1:7878").header("x-warden", "1").header("authorization", format!("Bearer {}", app.tokens.user));
+    let res = crate::api::router(app.clone()).oneshot(req.body(axum::body::Body::from(if body.is_null() { String::new() } else { body.to_string() })).unwrap()).await.unwrap();
+    let status = res.status();
+    let body = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// Claude Code, protected, in a home folder of its own.
+fn protected_claude(name: &str) -> (Scratch, AppRef, PathBuf) {
+    let s = scratch(name);
+    let (app, program) = (s.app(), s.program());
+    std::fs::create_dir_all(s.env.home.join(".claude")).unwrap();
+    crate::guard::use_home(&app, &s.env.home);
+    protect(&app, &s.env, &program, "claude-code", false, "user").ok().unwrap();
+    (s, app, program)
+}
+
+fn put(file: &Path, text: &str) -> String {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+    file.display().to_string()
+}
+
+/// What was recorded with this action, as the Activity page says it.
+fn said(app: &App, action: &str) -> Vec<String> {
+    let log = std::fs::read_to_string(app.audit.path()).unwrap_or_default();
+    log.lines().filter_map(|l| serde_json::from_str::<warden_core::event::Event>(l).ok()).filter(|e| e.action == action).map(|e| warden_core::humanize::describe(&e).summary).collect()
+}
+
+#[test]
+fn the_light_names_first_what_is_not_checked_at_all() {
+    let tool = |name: &str, status: &str, level: &str, gap: Option<&str>, off: &[(&str, Option<u64>, bool)]| {
+        let off = off.iter().map(|(name, line, on_purpose)| json!({ "name": name, "file": format!("/{name}"), "line": line, "on_purpose": on_purpose })).collect::<Vec<_>>();
+        json!({ "name": name, "status": status, "level": level, "gap": gap, "next_step": "Do this.", "unchecked": off })
+    };
+    let said = |list: &[&Value]| concern(&list.iter().map(|t| (*t).clone()).collect::<Vec<_>>()).map(|c| (c.kind, c.what, c.todo));
+    let plain = |what: &str| Some((None, what.to_string(), None));
+    let (fine, old, gone) = (tool("Cursor", "protected", "partial", None, &[]), tool("Codex", "needs_attention", "partial", None, &[]), tool("Gemini CLI", "needs_attention", "none", None, &[]));
+    let silent = tool("Claude Code", "needs_attention", "none", Some("Claude Code works without AgentWarden: x."), &[]);
+    let shop = tool("Claude Code", "protected", "full", None, &[("mine", Some(1), true), ("shop", Some(2), false), ("huge", None, false)]);
+    assert_eq!(said(&[&fine]), None);
+    assert_eq!(said(&[&fine, &old]), plain("Codex needs attention."));
+    let (what, todo) = ("In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off.", "Open /shop and remove \"disableAllHooks\" (line 2), or set it to false. The Protection page lists the others.");
+    assert_eq!(said(&[&old, &shop, &fine]), Some((Some("project_off"), what.into(), Some(todo.into()))), "a check that is out of date still runs");
+    assert_eq!(said(&[&old, &shop, &gone]), plain("Gemini CLI needs attention."));
+    assert_eq!(said(&[&old, &silent]), Some((Some("tool_off"), "Claude Code works without AgentWarden: x.".into(), Some("Do this.".into()))));
+    // Nothing to say about a project where it is meant so, and nothing for sure about a file that was not read.
+    assert_eq!(said(&[&tool("Claude Code", "protected", "full", None, &[("mine", Some(1), true)])]), None);
+    let huge = said(&[&tool("Claude Code", "protected", "full", None, &[("huge", None, false)])]).unwrap();
+    assert_eq!((huge.1.as_str(), huge.2.as_deref()), ("In huge, Claude Code may work without AgentWarden: the project's own settings file is too large to read.", Some("Look at /huge: settings need far less room than that.")));
+}
+
+/// No hook runs there, so nothing would ever tell AgentWarden, and the light stayed green.
+#[tokio::test]
+async fn a_project_without_agentwarden_turns_the_light_yellow_until_it_is_mended_or_meant() {
+    let (s, app, _) = protected_claude("proj-off");
+    let state = || async { ask(&app, "GET", "/api/guard/state", Value::Null).await.1 };
+    let claude = || async { ask(&app, "GET", "/api/integrations", Value::Null).await.1.as_array().unwrap().iter().find(|t| t["id"] == "claude-code").unwrap().clone() };
+    let green = state().await;
+    assert_eq!((green["light"].as_str(), green["light_reason"].as_str(), &green["todo"]), (Some("green"), Some("AgentWarden is checking 1 AI tool."), &Value::Null));
+
+    // Claude Code was started in two projects that switch all hooks off, and in one that does not.
+    let code = s.env.home.join("code");
+    let file = |name: &str| code.join(name).join(".claude").join("settings.json");
+    let shop = put(&file("shop"), "{\n  \"model\": \"opus\",\n  \"disableAllHooks\": true\n}\n");
+    put(&file("fine"), "{ \"model\": \"opus\" }");
+    let entry = |name: &str| (code.join(name).display().to_string(), json!({}));
+    let list = |names: &[&str]| put(&s.env.home.join(".claude.json"), &json!({ "projects": names.iter().map(|n| entry(n)).collect::<serde_json::Map<_, _>>() }).to_string());
+    list(&["fine", "shop"]);
+    let yellow = state().await;
+    let todo = format!("Open {shop} and remove \"disableAllHooks\" (line 3), or set it to false.");
+    assert_eq!(yellow["light"], "yellow");
+    assert_eq!(yellow["light_reason"], format!("In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off. {todo}"));
+    assert_eq!((yellow["problem"].as_str(), yellow["problem_stays"].as_bool(), yellow["todo"].as_str()), (Some("project_off"), Some(true), Some(todo.as_str())));
+    // Everywhere else it is checked, and "Protect again" would not help here.
+    let entry = claude().await;
+    assert_eq!((entry["status"].as_str(), entry["level"].as_str(), &entry["gap"], &entry["next_step"]), (Some("protected"), Some("full"), &Value::Null, &Value::Null));
+    let folder = code.join("shop").display().to_string();
+    assert_eq!(entry["unchecked"], json!([{ "name": "shop", "folder": folder, "file": shop, "line": 3, "on_purpose": false }]));
+    assert_eq!(yellow["protected"], json!(["claude-code"]));
+    // "Mark as seen" does not take that away. It is recorded once, not at every look.
+    ask(&app, "POST", "/api/guard/seen", json!({})).await;
+    assert_eq!(state().await["light"], "yellow");
+    assert_eq!(said(&app, "integration.project_off"), [yellow["light_reason"].as_str().unwrap()]);
+
+    // The person wants it so.
+    let mean = |folder: &str, on_purpose: bool| ask(&app, "POST", "/api/integrations/claude-code/on-purpose", json!({ "folders": [folder], "on_purpose": on_purpose }));
+    let (status, entry) = mean(&folder, true).await;
+    assert_eq!((status, entry["unchecked"][0]["on_purpose"].as_bool()), (StatusCode::OK, Some(true)), "{entry}");
+    let state_now = state().await;
+    assert_eq!((state_now["light"].as_str(), &state_now["problem"], &state_now["todo"]), (Some("green"), &Value::Null, &Value::Null));
+    assert_eq!(said(&app, "integration.on_purpose"), ["You said that Claude Code is meant to work without AgentWarden in shop. The light does not warn about it any more."]);
+    // Another project is still news.
+    let web = put(&file("web"), "{ \"disableAllHooks\": true }");
+    list(&["fine", "shop", "web"]);
+    assert_eq!(state().await["light_reason"], format!("In web, Claude Code works without AgentWarden: the project's own settings switch all checks off. Open {web} and remove \"disableAllHooks\" (line 1), or set it to false."));
+    // And the first one can be again. Saying the same twice records nothing twice.
+    mean(&folder, false).await;
+    mean(&folder, false).await;
+    let both = state().await;
+    assert_eq!(both["light_reason"], format!("In shop and web, Claude Code works without AgentWarden: their own settings switch all checks off. {todo} The Protection page lists the others."));
+    assert_eq!(said(&app, "integration.on_purpose")[1..], ["You asked AgentWarden to warn again that Claude Code works without it in shop."]);
+    // Only a project that is in the list, and only for the person.
+    assert_eq!(mean(&code.join("fine").display().to_string(), true).await.0, StatusCode::CONFLICT);
+    assert!(!on_purpose_list(&app.data).exists() || lines(&on_purpose_list(&app.data)).is_empty());
+
+    // Both are mended: green again, without a restart and without a click.
+    put(&file("shop"), "{ \"model\": \"opus\" }");
+    std::fs::remove_dir_all(code.join("web")).unwrap();
+    assert_eq!(state().await["light"], "green");
+    assert_eq!(claude().await["unchecked"], json!([]));
+    // While nothing is protected, no project is unprotected.
+    put(&file("shop"), "{ \"disableAllHooks\": true }");
+    assert_eq!(state().await["light"], "yellow");
+    unprotect(&app, &s.env, None, "claude-code", false, "user").ok().unwrap();
+    assert_eq!((state().await["light_reason"].clone(), claude().await["unchecked"].clone()), (json!(warden_core::hz_light::NONE_PROTECTED), json!([])));
+}
+
+/// Claude Code then goes on as if the file was not there, and with it AgentWarden's check.
+#[tokio::test]
+async fn a_settings_file_claude_code_refuses_is_said_with_the_line_and_what_to_do() {
+    let (s, app, program) = protected_claude("own-off");
+    let state = || async { ask(&app, "GET", "/api/guard/state", Value::Null).await.1 };
+    let file = claude::ClaudeCode.hook_file(&s.env);
+    let good = std::fs::read_to_string(&file).unwrap();
+    // Somebody's project is off as well. While nothing is checked at all, that does not matter.
+    let shop = s.env.home.join("code").join("shop");
+    put(&shop.join(".claude").join("settings.json"), "{ \"disableAllHooks\": true }");
+    put(&s.env.home.join(".claude.json"), &json!({ "projects": { shop.display().to_string(): {} } }).to_string());
+    let first = |more: &str| good.replacen('{', &format!("{{\n  {more}"), 1);
+    for (text, why, todo) in [
+        (first("// my own\n"), "it ignores its settings file, because line 2 has a comment", "remove the comments in it (line 2)"),
+        (first("\"disableAllHooks\": true,"), "its own settings switch all checks off", "remove \"disableAllHooks\" (line 2), or set it to false"),
+        (first("\"cleanupPeriodDays\": \"30\","), "it ignores its settings file, because \"cleanupPeriodDays\" has a value it does not accept", "repair \"cleanupPeriodDays\" (line 2)"),
+        // No reader takes this one, so AgentWarden does not find its own check in it either.
+        (first("\"model\": opus,"), "it ignores its settings file, because line 2 is not valid JSON", "repair line 2"),
+    ] {
+        std::fs::write(&file, &text).unwrap();
+        let s = state().await;
+        assert_eq!(s["light_reason"], format!("Claude Code works without AgentWarden: {why}. Open {} and {todo}.", file.display()));
+        assert_eq!((s["light"].as_str(), s["problem"].as_str(), s["problem_stays"].as_bool(), &s["protected"]), (Some("yellow"), Some("tool_off"), Some(true), &json!([])), "{why}");
+        let e = entry_of(&Env::current(&app), Some(&program), "claude-code");
+        assert_eq!((e["status"].as_str(), e["level"].as_str(), e["next_step"].as_str(), &e["unchecked"]), (Some("needs_attention"), Some("none"), s["todo"].as_str(), &json!([])), "{why}");
+        // Repaired by hand, the check is back by itself.
+        std::fs::write(&file, &good).unwrap();
+        assert_eq!(state().await["problem"], "project_off");
+    }
+    // As UTF-16 Claude Code reads it, so the light has nothing to say about it. AgentWarden does not write into it.
+    std::fs::remove_dir_all(&shop).unwrap();
+    std::fs::write(&file, [0xFEFF].into_iter().chain(good.encode_utf16()).flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
+    assert_eq!(state().await["light"], "green");
+    let why = unprotect(&app, &s.env, None, "claude-code", false, "user").err().unwrap().1;
+    assert!(why.ends_with("is not saved as UTF-8 text, so nothing was changed. Save it as UTF-8, then try again."), "{why}");
 }
 
 #[tokio::test]
@@ -924,6 +1143,40 @@ fn the_strict_profile_is_read_from_the_guard_settings() {
     assert!(strict_profile(&data));
 }
 
+/// The demo runs beside the AgentWarden a person uses: it says of every tool that it does not
+/// check it, and changes nobody's settings.
+#[tokio::test]
+async fn the_demo_leaves_the_persons_tools_alone() {
+    use tower::ServiceExt;
+    let app = crate::api::test_app_for("int-demo");
+    std::fs::write(app.data.join(".agentwarden-demo"), "").unwrap();
+    let ask = |method: &str, path: &str, body: &str| {
+        let req = axum::http::Request::builder().method(method).uri(path).header("host", "127.0.0.1:7878").header("x-warden", "1").header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", app.tokens.user)).body(axum::body::Body::from(body.to_string())).unwrap();
+        let router = crate::api::router(app.clone());
+        async move {
+            let res = router.oneshot(req).await.unwrap();
+            let (status, body) = (res.status(), http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes());
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        }
+    };
+    let (status, list) = ask("GET", "/api/integrations", "").await;
+    let list = list.as_array().unwrap();
+    assert!(status == StatusCode::OK && list.len() == tools().len() + NOT_COVERED.len());
+    for e in list {
+        assert!(e["can_protect"] == false && e["level"] == "none" && matches!(e["status"].as_str(), Some("not_supported" | "not_installed")), "{e}");
+        assert!(e["why"].as_str().unwrap().starts_with("This is the demo: it does not check"), "{e}");
+    }
+    assert!(checked_and_waiting(list).0.is_empty() && checked_and_waiting(list).1.is_empty());
+    let changes = [("POST", "/api/integrations/gemini/preview", "{}"), ("POST", "/api/integrations/gemini/protect", "{}"), ("POST", "/api/integrations/gemini/unprotect", "{}"), ("POST", "/api/integrations/protect", r#"{"ids":["gemini"]}"#), ("PUT", "/api/decoy/guard", r#"{"on":true}"#)];
+    for (method, path, body) in changes {
+        let (status, said) = ask(method, path, body).await;
+        assert!(status == StatusCode::CONFLICT && said["error"].as_str().unwrap().starts_with("This is the demo: "), "{path}: {status} {said}");
+    }
+    assert!(events(&app).is_empty(), "nothing was changed");
+    assert_eq!(ask("GET", "/api/status", "").await.1["demo"], true);
+}
+
 #[test]
 fn requests_default_to_installing_the_skill() {
     assert!(request(&Bytes::from_static(b"")).ok().unwrap().skill);
@@ -931,6 +1184,16 @@ fn requests_default_to_installing_the_skill() {
     let req = request(&Bytes::from_static(br#"{ "skill": false, "ids": ["codex"], "remove": true }"#)).ok().unwrap();
     assert_eq!((req.skill, req.remove, req.ids), (false, true, Some(vec!["codex".to_string()])));
     assert!(request(&Bytes::from_static(b"not json")).is_err());
+}
+
+/// The hook program refuses steps by itself too (lockdown, a question that got lost), and has no
+/// format of its own for a tool but Claude Code's and what `payload::deny` knows.
+#[test]
+fn every_tool_can_be_told_no_without_its_dialect() {
+    for tool in tools().iter().filter(|t| t.id() != "claude-code") {
+        let no = payload::deny(tool.id(), "preToolUse", &serde_json::json!({ "toolName": "run" }), "No.", "");
+        assert!(no.exit == 0 && no.stdout.is_some_and(|o| o.contains(r#""deny""#)), "{}", tool.id());
+    }
 }
 
 /// The supply chain check knows AgentWarden's own hook again in exactly the form written

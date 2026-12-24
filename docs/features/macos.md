@@ -24,7 +24,7 @@ Intel chip and macOS 15:
 | `setup.sh --uninstall` gives a protected Claude Code its settings back byte for byte, also while AgentWarden is stopped | `tests/setup-unix-real.sh` |
 | The command in a tool's settings starts the check through sh, bash and zsh, from folders with spaces, quotes, `$` or `ü` in their names | `integrations/hooktest/unix.rs` |
 | Decoy keys, lockdown, the second opinion and the incident report work | `tests/{decoy,lockdown,review,incident}-e2e.mjs` |
-| One check takes about 20 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 19.8 ms, the median of 200 |
+| One check takes about 20 ms, most of it to start a program at all | `tests/guard-e2e.mjs`: 18.7 ms, the median of 200 |
 
 All of this passed on a Mac with an **Apple chip** (macOS 26) too. The time of one check was not looked at there.
 
@@ -39,12 +39,14 @@ What is different on macOS:
   `~/Applications`, `~/.local/bin`, Homebrew, and npm's folders, also those of nvm, fnm, volta, mise, asdf, nodenv, pnpm,
   Yarn and Bun. It never starts a tool to ask.
 - **Capital letters and accents.** Where the disk takes `Read Me.txt` and `READ ME.TXT` for one file, as Macs' disks usually
-  do, Undo does too, and puts the file back under its own name.
+  do, Undo does too, and puts the file back under its own name. The two ways to write an accented letter are the same to it,
+  also in a pattern (`rm Übung*.txt`).
 - **Links.** `/tmp`, `/var` and `/etc` are macOS's own links into `/private`; AgentWarden knows both names. A file that a
   tool opens through a link is judged by where the link leads, also when nothing is there yet. What is changed through a
   link is saved where it leads. In a command, a link counts by its own name ([limits](guard.md#honest-limits)).
-- **Undo** gives a file its rights and its date back. A file you locked in the Finder comes back unlocked. Access lists,
-  Finder tags and other extended attributes may be lost.
+- **Undo** gives a file its rights and its date back, and saves files with names that Windows does not allow (`aux.c`,
+  `what?.txt`) too. A file you locked in the Finder comes back unlocked. Access lists, Finder tags and other extended
+  attributes may be lost.
 - **What starts AgentWarden at login** (`~/Library/LaunchAgents/dev.agentwarden.daemon.plist`) is protected like its other
   files: a tool that wants to remove it is refused.
 - **A question that waits in the dashboard** is announced with a notification, at most one every ten seconds. It names
@@ -54,7 +56,8 @@ What is different on macOS:
   clock announces them.)
 - **Starting.** AgentWarden does not start when you log in until you run `./setup.sh --autostart`. (On Windows the first setup
   turns that on.) While it is not running, nothing is checked. After a crash macOS starts it again only when that is set up.
-- **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.)
+- **Network disks** that are mounted are treated like any other disk. (On Windows, network drives are left alone.) One
+  that stops answering can stop the checks too ([what to do](../LIMITATIONS.md#linux-and-macos)).
 - **An AI tool in a container** (Docker, a dev container) does not reach AgentWarden, so it is not checked.
 
 Not tried, because GitHub's Macs have nobody in front of them:
@@ -62,6 +65,7 @@ Not tried, because GitHub's Macs have nobody in front of them:
 - How the notification looks. macOS may list it under **Script Editor**, the program that `osascript` belongs to.
 - What macOS itself asks, for example whether AgentWarden may look into your Documents, Desktop or Downloads. If you say no
   there, AgentWarden cannot save files in these folders. Its question before a delete then says that it cannot undo it.
+  And it does not see a project there that [switches Claude Code's checks off](integrations.md#claude-code-without-agentwarden).
 
 ## The sandbox
 

@@ -20,7 +20,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::{self, J};
-use super::payload::{action, all_text, answer, compact, file, folder, object, patch_kind, reason, refused, silent, text};
+use super::payload::{action, all_text, answer, compact, deny, file, folder, kind_of, object, patch_kind, reason, refused, silent, text};
 use super::places::{self, this_pc, Traces};
 use super::{lines, read, save_lines, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome, PROGRAM};
@@ -325,7 +325,7 @@ impl Tool for Codex {
             } else {
                 "A project that you trust in Codex can switch the check off with its own .codex/config.toml. AgentWarden looks for that in the project's main folder only."
             },
-            "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds.",
+            "If AgentWarden is not running, Codex goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. In the terminal Codex tells you so when you send the first request of a session (codex exec does not).",
             "If you do not answer a question within about 30 seconds, Codex may go on with something else, or stop. The step itself never runs without your answer.",
             "If the check itself fails or takes too long, Codex goes on without it (the Strict profile makes it stop instead, from Codex 0.174.0).",
             "If another hook of yours rewrites a command, the rewritten command runs without AgentWarden seeing it.",
@@ -380,6 +380,11 @@ fn shell_name<'a>(tool: &'a str, kind: &ActionKind) -> &'a str {
     }
 }
 
+/// What a call does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(p: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&p["tool_input"], |input| Ok(kind(text(p, &["tool_name"]), input)))
+}
+
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
 impl Dialect for CodexDialect {
     fn id(&self) -> &'static str {
@@ -391,9 +396,8 @@ impl Dialect for CodexDialect {
         let session = text(&p, &["session_id"]);
         let cwd = folder(&p, &["cwd"]);
         let act = || {
-            let tool = text(&p, &["tool_name"]);
-            let kind = kind(tool, &p["tool_input"]);
-            action(ID, session, cwd.clone(), shell_name(tool, &kind), kind)
+            let kind = does(&p).unwrap_or(ActionKind::Other);
+            action(ID, session, cwd.clone(), shell_name(text(&p, &["tool_name"]), &kind), kind)
         };
         match event {
             "PreToolUse" => Some(HookEvent::Before(act())),
@@ -406,14 +410,18 @@ impl Dialect for CodexDialect {
         }
     }
 
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if event == "PreToolUse" { does(&object(payload)).err() } else { None }
+    }
+
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {
         false
     }
 
-    fn reply(&self, event: &str, _payload: &Value, outcome: &Outcome) -> HookReply {
+    fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         match event {
             // Never "allow" (an error in Codex without a rewritten input) and never "ask".
-            "PreToolUse" if refused(outcome) => answer(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason(outcome) } })),
+            "PreToolUse" if refused(outcome) => deny(ID, event, payload, &reason(outcome), ""),
             "PostToolUse" if refused(outcome) => answer(json!({ "decision": "block", "reason": reason(outcome) })),
             "PostToolUse" => match &outcome.warning {
                 Some(warning) => answer(json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": warning } })),

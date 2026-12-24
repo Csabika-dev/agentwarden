@@ -97,7 +97,7 @@ pub fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> (String, String) {
     // adviser, a tainted session), without what a yes would have allowed.
     let adviser_blocks = c.advice.iter().any(|x| x.floor == Rule::Block);
     let why = match q.reasons.first() {
-        Some(r) if adviser_blocks || !(rules_decide(c) || c.mine.rule == Rule::Block) => format!(" {}", r.split("If you say yes,").next().unwrap_or_default().trim_end()),
+        Some(r) if adviser_blocks || !(rules_decide(c) || c.mine.rule == Rule::Block) => format!(" {}", core::words::before_yes(r)),
         _ => String::new(),
     };
     let what = does(&q);
@@ -128,12 +128,12 @@ fn sign(kind: &str) -> String {
 pub fn warning(action: &core::Action, scan: &Scan, taints: bool) -> String {
     let target = core::target_of(action);
     let from = match &action.kind {
-        ActionKind::Read { .. } => format!("the file \"{target}\""),
-        ActionKind::Web { .. } => format!("the web page {target}"),
+        ActionKind::Read { .. } => format!("the file {}", core::quoted(&target, usize::MAX)),
+        ActionKind::Web { .. } => format!("the web page {}", core::named(&target, usize::MAX)),
         ActionKind::Shell { .. } => "the output of that command".to_string(),
-        ActionKind::Mcp { .. } => format!("the answer of the connected tool \"{target}\""),
+        ActionKind::Mcp { .. } => format!("the answer of the connected tool {}", core::quoted(&target, usize::MAX)),
         ActionKind::Search { .. } => "these search results".to_string(),
-        _ => format!("the result of \"{}\"", clip(&action.tool, 60)),
+        _ => format!("the result of {}", core::quoted(&action.tool, 60)),
     };
     let mut signs: Vec<String> = scan.kinds().into_iter().map(sign).collect();
     signs.dedup();

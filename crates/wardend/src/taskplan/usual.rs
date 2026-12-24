@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use warden_core::event::Severity;
-use warden_core::guard::{tainted_asks, Action, ActionKind, Category, Finding};
+use warden_core::guard::{named, tainted_asks, Action, ActionKind, Category, Finding};
 use warden_core::packages::place::{self, Place};
 use warden_core::packages::{known, Named, Registry};
 use warden_core::taskplan::asked::{asked, Asked, Judged};
@@ -156,7 +156,7 @@ impl Look {
         // The home folder or a drive is no project.
         let (home, top) = crate::guard::project_folder(app, &s.key, cwd)?;
         let (started, changed) = crate::guard::changed_since(app, &s.key)?;
-        let cfg = crate::guard::settings(app).unwrap_or_default();
+        let cfg = crate::guard::settings(app);
         let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
         let decides = warden_core::guard::announced_changes(a, &cfg, &ctx).iter().any(|c| c.path.file_name().is_some_and(|n| installs::decides(&n.to_string_lossy().to_lowercase(), c.delete)));
         let dirs = at.dirs.iter().map(|d| real_path(d)).collect();
@@ -290,7 +290,8 @@ impl Look {
                 }
                 let sites = sites_of(&p, &names);
                 if !sites.is_empty() {
-                    file.get_or_insert(p.file_name().unwrap_or_default().to_string_lossy().to_string());
+                    // (The command names it: `pip install -r <anything>`.)
+                    file.get_or_insert(named(&p.file_name().unwrap_or_default().to_string_lossy(), 60));
                     from.extend(sites);
                     // (What this file said before the session is no news.)
                     before.extend(self.before(&p).map(|t| sites_in(&p, &t, &names)).unwrap_or_default());

@@ -333,7 +333,7 @@ start_daemon() {
   local log="$DATA/wardend.log"
   make_data || return 1
   [ -f "$log" ] && mv -f -- "$log" "$DATA/wardend.previous.log"
-  ( umask 077 && : > "$log" )   # the log holds the dashboard link, which signs in
+  ( umask 077 && : > "$log" )   # nobody else needs to read it
   # The whole subshell writes to the log and becomes the daemon, so that nothing keeps setup's own
   # output open (./setup.sh | tee would otherwise never end).
   ( cd -- "$BIN" && exec nohup "$BIN/wardend" --data "$DATA" --agent-dir "$BIN/agent" --port "$PORT" ) >> "$log" 2>&1 < /dev/null &
@@ -342,7 +342,9 @@ start_daemon() {
 
 did_not_start() {
   warn "AgentWarden did not start. The end of its log ($DATA/wardend.log):"
-  tail -n 15 "$DATA/wardend.log" 2>/dev/null | sed 's/^/  /' >&2
+  # Where RUST_BACKTRACE is set, as many Rust developers have it, a long list of functions follows
+  # the reason. It stays in the log.
+  sed '/^Stack backtrace:/,$d' "$DATA/wardend.log" 2>/dev/null | tail -n 15 | sed 's/^/  /' >&2
 }
 
 show_dashboard() {

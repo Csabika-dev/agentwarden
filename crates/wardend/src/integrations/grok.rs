@@ -21,15 +21,13 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::J;
-use super::payload::{action, all_text, answer, clip, compact, file, folder, listing, object, reason, refused, search, silent, text};
+use super::payload::{action, all_text, answer, compact, deny, file, folder, kind_of, listing, object, reason, refused, search, silent, text};
 use super::{shell, Env, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
 
 pub struct Grok;
 
 const ID: &str = "grok";
-/// Grok cuts a refusal's reason off after this many characters.
-const MAX_REASON: usize = 256;
 
 impl Tool for Grok {
     fn id(&self) -> &'static str {
@@ -65,6 +63,7 @@ impl Tool for Grok {
         let mut out = vec![
             "Grok's documentation does not say how it names the file in a read or an edit. AgentWarden looks where the tool it grew out of put it; if the name is not there, it checks the whole request as text, which is less exact.",
             "If the check fails or takes too long, Grok goes on without it. The Strict profile asks Grok to stop instead, which older 2.x versions silently ignore.",
+            "If AgentWarden is not running, Grok goes on without the check, and nothing in Grok tells you.",
             "After an action AgentWarden can warn the AI about what it just read, but not take the text back. Whether Grok 2.x passes that warning on is not confirmed.",
             "Grok also runs the checks it finds in Claude Code's and Cursor's settings, so one action can be checked twice when those are protected too.",
             "If you moved Grok's settings folder (GROK_HOME), AgentWarden does not find it.",
@@ -114,6 +113,11 @@ fn field<'a>(p: &'a Value, camel: &str, snake: &str) -> &'a Value {
     p.get(camel).filter(|v| !v.is_null()).unwrap_or(&p[snake])
 }
 
+/// What a call does. Err: its arguments cannot be read, with the reason to refuse it.
+fn does(p: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(field(p, "toolInput", "tool_input"), |input| Ok(kind(text(p, &["toolName", "tool_name"]), input)))
+}
+
 #[allow(dead_code)] // called by Guard mode's hook program, which is not there yet
 impl Dialect for GrokDialect {
     fn id(&self) -> &'static str {
@@ -125,7 +129,7 @@ impl Dialect for GrokDialect {
         let session = text(&p, &["sessionId", "session_id"]);
         let cwd = folder(&p, &["cwd", "workspaceRoot"]);
         let tool = text(&p, &["toolName", "tool_name"]);
-        let act = action(ID, session, cwd, tool, kind(tool, field(&p, "toolInput", "tool_input")));
+        let act = action(ID, session, cwd, tool, does(&p).unwrap_or(ActionKind::Other));
         match event {
             "PreToolUse" => Some(HookEvent::Before(act)),
             "PostToolUse" => {
@@ -139,13 +143,17 @@ impl Dialect for GrokDialect {
         }
     }
 
+    fn refuses(&self, event: &str, payload: &Value) -> Option<&'static str> {
+        if event == "PreToolUse" { does(&object(payload)).err() } else { None }
+    }
+
     fn asks_natively(&self, _event: &str, _payload: &Value) -> bool {
         false
     }
 
-    fn reply(&self, event: &str, _payload: &Value, outcome: &Outcome) -> HookReply {
+    fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         match event {
-            "PreToolUse" if refused(outcome) => answer(json!({ "decision": "deny", "reason": clip(&reason(outcome), MAX_REASON) })),
+            "PreToolUse" if refused(outcome) => deny(ID, event, payload, &reason(outcome), ""),
             // "allow" here means "go on": Grok still asks the person where it would anyway.
             "PreToolUse" => answer(json!({ "decision": "allow" })),
             "PostToolUse" => match (refused(outcome), &outcome.warning) {

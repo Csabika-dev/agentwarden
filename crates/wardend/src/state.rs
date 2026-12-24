@@ -79,6 +79,9 @@ pub struct SandboxMeta {
     pub snapshots: Vec<SnapInfo>,
     #[serde(default)]
     pub usage: Usage,
+    /// The last run ended by itself: nobody stopped it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_alone: bool,
     /// Settings of the add-on features (agents, MCP, changes, setup). Each feature owns its part.
     #[serde(default)]
     pub ext: SandboxExt,
@@ -175,7 +178,8 @@ pub struct Pending {
     pub created: String,
     pub created_at: Instant,
     pub written: crate::asks::Written,
-    pub tx: Option<oneshot::Sender<bool>>,
+    /// The answer, or why the question was taken back before anybody answered it.
+    pub tx: Option<oneshot::Sender<Result<bool, String>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,11 +378,16 @@ pub fn lock_data_dir(data: &Path) -> anyhow::Result<std::fs::File> {
 
 /// Whether another process holds the data folder's lock (a daemon runs with this data
 /// folder). Nothing is created: a folder without a lock file is not in use.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn data_dir_in_use(data: &Path) -> bool {
     let p = data.join("secrets").join("wardend.lock");
     let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) else { return false };
     matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// Whether this is the data folder of the demo: Demo.ps1 leaves this file in the folder it makes.
+/// The demo runs beside the AgentWarden a person uses, and must not take over anything of theirs.
+pub fn is_demo(data: &Path) -> bool {
+    data.join(".agentwarden-demo").is_file()
 }
 
 /// Cached loopback-exemption state. Checking it means starting
@@ -404,6 +413,9 @@ pub struct App {
     pub damaged_sandboxes: RwLock<Vec<DamagedSandbox>>,
     /// The daemon is ending: no agent starts any more (`sandbox::stop_all_agents`).
     pub stopping: AtomicBool,
+    /// The daemon no longer listens on its port, or will not in a moment, while connections made
+    /// before may still be open. Anybody can listen there from now on.
+    pub port_let_go: AtomicBool,
     pub approvals: Mutex<HashMap<String, Pending>>,
     pub agent_dir: PathBuf,
     pub node: Option<PathBuf>,
@@ -420,8 +432,13 @@ impl App {
         let logs = data.join("logs");
         std::fs::create_dir_all(&logs)?;
         let open = |n: &str| OpenOptions::new().create(true).append(true).open(logs.join(n));
-        let cfg_path = data.join("analyzer.json");
-        let cfg = std::fs::read_to_string(&cfg_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let cfg = crate::follow::read(&data.join("analyzer.json")).map(Option::unwrap_or_default).unwrap_or_else(|told| {
+            if let Some(d) = told {
+                audit.record(d);
+            }
+            // Nobody can say whether the person had switched the AI part off: it waits for them.
+            AnalyzerConfig { ai_enabled: false, ..Default::default() }
+        });
         Ok(Self {
             tokens,
             loopback: RwLock::new(LoopbackCache::default()),
@@ -431,6 +448,7 @@ impl App {
             sandboxes: RwLock::new(HashMap::new()),
             damaged_sandboxes: RwLock::default(),
             stopping: AtomicBool::new(false),
+            port_let_go: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()),
             agent_dir,
             node,
@@ -483,9 +501,11 @@ impl App {
         self.damaged_sandboxes.read().unwrap().iter().filter(|d| Path::new(&d.folder).is_dir()).cloned().collect()
     }
 
-    pub fn save_analyzer_cfg(&self) {
-        let c = self.analyzer_cfg.read().unwrap().clone();
-        let _ = std::fs::write(self.data.join("analyzer.json"), serde_json::to_string_pretty(&c).unwrap_or_default());
+    /// Saves the alert watcher's settings, and uses them from now on.
+    pub fn set_analyzer_cfg(&self, c: AnalyzerConfig) -> anyhow::Result<()> {
+        crate::follow::save(&self.data.join("analyzer.json"), &c)?;
+        *self.analyzer_cfg.write().unwrap() = c;
+        Ok(())
     }
 
     /// Re-checks the loopback exemption of every sandbox. Blocking (starts

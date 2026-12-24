@@ -13,6 +13,12 @@
 //! What the data folder itself says (the times in the record, the times of the files, where it
 //! was kept) can be written by whoever changes the record. So it never makes a finding go away:
 //! where only that speaks for a harmless explanation, the answer is [`State::Unclear`].
+//!
+//! A fingerprint is not written after every record. What the log finds itself when it is opened,
+//! because its head file does not fit, is therefore a finding too ([`Own`]). It is a record of its
+//! own, so it is still there at every later start, and it stays open until the person has said
+//! that they know about it, or until a fingerprint shows that nothing was missing. So is a file
+//! that was taken away while the log had it open, although the log wrote it again.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -23,6 +29,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::audit::{scan, BreakKind, ScanFrom, ScanLine, ScanReport, GENESIS};
+use crate::event::Event;
 
 // ---------------------------------------------------------------- fingerprints
 
@@ -39,12 +46,26 @@ pub struct Anchor {
     /// Which record it belongs to (see [`log_id`]). `None`: written by a version that did not
     /// say so.
     pub log: Option<String>,
-    /// Written together with the person's "I know about this" ([`KNOWN`]).
-    pub known: bool,
+    pub why: Why,
 }
 
-/// The reason that such a fingerprint gives, and the record's action.
+/// Why a fingerprint was written, as far as the comparison has to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// A run began, and this was the last record then.
+    Start,
+    /// A run ended in order, and this was its last record.
+    End,
+    /// Together with an answer about a finding.
+    Known,
+    Other,
+}
+
+/// The reasons that a fingerprint gives for these.
+pub const START: &str = "start";
+pub const SHUTDOWN: &str = "shutdown";
 pub const KNOWN: &str = "known";
+/// The record of the person's "I know about this".
 pub const KNOWN_ACTION: &str = "auditcheck.known";
 
 /// The line the daemon writes.
@@ -64,7 +85,13 @@ pub fn parse_anchor(text: &str, time: DateTime<Utc>) -> Option<Anchor> {
     if !hex(hash, 64) || log.is_some_and(|l| !hex(l, 12)) {
         return None;
     }
-    Some(Anchor { seq: seq.parse().ok()?, hash: hash.into(), time, log: log.map(str::to_string), known: reason == KNOWN })
+    let why = match reason {
+        START => Why::Start,
+        SHUTDOWN => Why::End,
+        KNOWN => Why::Known,
+        _ => Why::Other,
+    };
+    Some(Anchor { seq: seq.parse().ok()?, hash: hash.into(), time, log: log.map(str::to_string), why })
 }
 
 /// Names the record of one data folder without telling where it is: several installations and
@@ -101,9 +128,12 @@ pub enum State {
 pub struct Verdict {
     pub state: State,
     /// Mismatch only: changed | order | unreadable | rewritten | cut | cut_and_continued |
-    /// started_over | file (the record itself could not be read).
+    /// started_over | file (the record itself could not be read) | replaced (it held another
+    /// record than the head file named) | put_back (its file was deleted, moved or replaced while
+    /// it was in use, and written again: no record is missing).
     /// Unclear only: started_over | other_name (fingerprints under another folder's name fit
-    /// only a part of it) | crowded (not every fingerprint could be read).
+    /// only a part of it) | crowded (not every fingerprint could be read) | no_head (nothing said
+    /// where the record had ended).
     pub kind: Option<&'static str>,
     /// One sentence for the person.
     pub sentence: String,
@@ -127,6 +157,78 @@ pub struct Verdict {
     /// When the person said that they know about this finding: from their answer in the
     /// record, with the fingerprint in the system's log that was written together with it.
     pub known: Option<String>,
+    /// Keys of what belongs to the same finding: an answer covers them too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+    /// What happened to the record before, and the person knows about. It has not gone away:
+    /// records that were missing are still missing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<Past>,
+    /// The time of the record's first entry.
+    #[serde(skip)]
+    pub begins: Option<DateTime<Utc>>,
+    /// Keys of what the log noticed and a fingerprint explains: no record is missing. New ones
+    /// only; they have to be kept, because that fingerprint is dropped one day.
+    #[serde(skip)]
+    pub explained: Vec<String>,
+    /// All keys of what the log noticed and is not open any more.
+    #[serde(skip)]
+    pub closed: Vec<String>,
+}
+
+impl Verdict {
+    /// Entries are missing. That can have a harmless reason, and nothing says that somebody
+    /// changed one.
+    pub fn gap(&self) -> bool {
+        self.state == State::Mismatch && self.kind.is_some_and(gap)
+    }
+
+    /// Somebody took the record's file away, but the record is what it was.
+    pub fn put_back(&self) -> bool {
+        self.state == State::Mismatch && self.kind == Some(PUT_BACK)
+    }
+}
+
+pub(crate) const PUT_BACK: &str = "put_back";
+
+pub(crate) fn gap(kind: &str) -> bool {
+    matches!(kind, "cut" | "cut_and_continued")
+}
+
+/// See [`Verdict::past`]. `kind` and `sentence` as there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Past {
+    pub kind: &'static str,
+    pub sentence: String,
+    /// When the person said that they know about it.
+    pub known: String,
+}
+
+impl Past {
+    /// Entries are missing, or were others. Otherwise it is only not known whether some are, or
+    /// none is ([`Self::put_back`]).
+    pub fn certain(&self) -> bool {
+        self.kind != "no_head" && !self.put_back()
+    }
+
+    /// As [`Verdict::put_back`].
+    pub fn put_back(&self) -> bool {
+        self.kind == PUT_BACK
+    }
+
+    pub fn gap(&self) -> bool {
+        gap(self.kind)
+    }
+}
+
+/// A finding that was dealt with in this run. The record says so too, but its fingerprint may not
+/// be readable yet, or never.
+#[derive(Debug, Clone)]
+pub struct Answered {
+    pub key: String,
+    pub at: DateTime<Utc>,
+    /// The person said so. Otherwise a fingerprint explained it.
+    pub person: bool,
 }
 
 /// What a check needs. The record's file is read up to `len`.
@@ -155,8 +257,9 @@ pub struct Input<'a> {
     pub older_files: bool,
     /// When this daemon started.
     pub started: Option<DateTime<Utc>>,
-    /// What the log found out about itself when it was opened.
-    pub startup_problem: Option<&'a str>,
+    /// The record about what the log noticed when it was opened, in case the disk does not have it.
+    pub found: Option<&'a Event>,
+    pub answered: &'a [Answered],
     pub now: DateTime<Utc>,
 }
 
@@ -247,6 +350,127 @@ fn gone(earlier: &[&Anchor], first: Option<DateTime<Utc>>, when: &dyn Fn(DateTim
     format!("An earlier record is gone: on {}, it went up to #{reached}, {begins}.", when(last))
 }
 
+// ---------------------------------------------------------------- what the log noticed itself
+
+/// Something the log noticed about itself, when it was opened or while it was in use, and wrote
+/// down as a record, with a key. (Earlier versions wrote no key, so what they noticed is only a
+/// line in the record.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Own {
+    key: String,
+    at: Option<DateTime<Utc>>,
+    what: What,
+    /// The last record that was there then.
+    end: (u64, String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    /// The head file named a later record than the last one.
+    Missing { up_to: u64 },
+    /// The record that the head file named was another one.
+    Another { seq: u64 },
+    /// There was no head file, or it said nothing.
+    NoHead,
+    /// A file was deleted, moved or replaced while the log had it open, and written again.
+    /// `head`: only the head file. `whole`: with every record.
+    PutBack { head: bool, whole: bool },
+}
+
+/// Both explanations, for the person to choose from: nothing here can tell them apart.
+const LOST: &str = "A power cut, a full disk or an older copy that was put back can cause that, and so can somebody who removes entries.";
+
+impl Own {
+    fn read(at: &str, action: &str, d: &serde_json::Value) -> Option<Self> {
+        if !matches!(action, "audit.head_mismatch" | "audit.head_missing" | "audit.file_replaced") {
+            return None;
+        }
+        let end = (d["log_seq"].as_u64()?, d["log_head_hash"].as_str()?.to_string());
+        let what = match d["head_file_seq"].as_u64() {
+            _ if action == "audit.file_replaced" => What::PutBack {
+                head: d["files"].as_array().is_some_and(|f| f.iter().all(|f| f.as_str().is_some_and(|f| f.ends_with(".head")))),
+                whole: d["complete"] == true,
+            },
+            Some(s) if s > end.0 => What::Missing { up_to: s },
+            Some(seq) => What::Another { seq },
+            None => What::NoHead,
+        };
+        Some(Self { key: d["key"].as_str()?.to_string(), at: ts(at), what, end })
+    }
+
+    /// 2: records are gone or were others. 1: none is, but somebody took a file away. 0: whether
+    /// any is gone is what nobody knows. What counts more is shown first.
+    fn weight(&self) -> u8 {
+        match self.what {
+            What::NoHead => 0,
+            What::PutBack { whole: true, .. } => 1,
+            _ => 2,
+        }
+    }
+
+    fn put_back(&self) -> bool {
+        matches!(self.what, What::PutBack { .. })
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.what {
+            What::Missing { .. } | What::PutBack { whole: false, .. } => "cut",
+            What::Another { .. } => "replaced",
+            What::NoHead => "no_head",
+            What::PutBack { .. } => PUT_BACK,
+        }
+    }
+
+    /// The records in question.
+    fn range(&self) -> (Option<u64>, Option<u64>) {
+        match self.what {
+            What::Missing { up_to } => (Some(self.end.0 + 1), Some(up_to)),
+            What::Another { seq } => (None, Some(seq)),
+            What::NoHead | What::PutBack { .. } => (None, None),
+        }
+    }
+
+    /// Whether it can be the same event as a finding about the records `from` to `to`.
+    fn meets(&self, from: u64, to: u64) -> bool {
+        match self.what {
+            What::Missing { up_to } => up_to >= from && self.end.0 < to,
+            What::Another { seq } => seq >= from,
+            What::NoHead => self.end.0 < to,
+            What::PutBack { .. } => false,
+        }
+    }
+
+    fn sentence(&self, when: &dyn Fn(DateTime<Utc>) -> String) -> String {
+        let on = self.at.map(|t| format!(" on {}", when(t))).unwrap_or_default();
+        match self.what {
+            What::Missing { up_to } => {
+                let ended = if self.end.0 == 0 { "was empty".into() } else { format!("ended at #{}", self.end.0) };
+                format!("{}: AgentWarden had written up to #{up_to}, but when it started{on}, the record {ended}. {LOST}",
+                    if up_to == self.end.0 + 1 { "The newest entry is missing" } else { "The newest entries are missing" })
+            }
+            What::Another { seq } => format!("The record is not the one that AgentWarden left: when it started{on}, entry #{seq} was another one than it had noted. An older copy that was put back can cause that, and so can somebody who changes the record."),
+            What::NoHead => format!("When AgentWarden started{on}, the small file that remembers where the record ends was missing or damaged. So it cannot say whether the newest entries were all there. A power cut can cause that, and so can somebody who removes entries."),
+            What::PutBack { head, whole } => {
+                let noticed = self.at.map(|t| format!(" (noticed on {})", when(t))).unwrap_or_default();
+                let (file, then) = match (head, whole) {
+                    (true, _) => ("the small file that remembers where its activity record ends", "AgentWarden wrote it again, so nothing is missing."),
+                    (_, true) => ("the file of its activity record", "AgentWarden still had it open and wrote it again, so no entry is missing."),
+                    _ => ("the file of its activity record", "A part of it had been removed before that. AgentWarden wrote the rest again, so entries are missing."),
+                };
+                format!("While AgentWarden was running, {file} was deleted, moved or replaced{noticed}. {then} A clean-up program or an older copy that was put back can cause that, and so can somebody who wants entries gone.")
+            }
+        }
+    }
+}
+
+/// An answer to a finding, as the record holds it.
+struct Answer {
+    at: Option<DateTime<Utc>>,
+    /// When the system's log received the fingerprint that was written together with it.
+    proof: Option<DateTime<Utc>>,
+    person: bool,
+}
+
 /// What the comparison notes about each record while the file is read, so that one reading
 /// serves the check of the chain as well.
 pub struct Reading<'a> {
@@ -259,8 +483,9 @@ pub struct Reading<'a> {
     first_hash: String,
     /// Other names this record has or claims.
     names: HashSet<String>,
-    /// What the person said about earlier findings.
-    yes: HashMap<String, DateTime<Utc>>,
+    /// What was said about earlier findings, by their keys.
+    answers: HashMap<String, Answer>,
+    own: Vec<Own>,
 }
 
 impl<'a> Reading<'a> {
@@ -273,7 +498,7 @@ impl<'a> Reading<'a> {
         }
         Self {
             hit: vec![false; anchors.len()], anchors, at, time_at: HashMap::new(), first_ts: None, first_hash: String::new(),
-            names: HashSet::new(), yes: HashMap::new(),
+            names: HashSet::new(), answers: HashMap::new(), own: vec![],
         }
     }
 
@@ -285,14 +510,23 @@ impl<'a> Reading<'a> {
             self.first_hash = l.hash.to_string();
         }
         let here = self.at.get(&l.seq).map(Vec::as_slice).unwrap_or_default();
+        let d = &l.value["details"];
         match l.value["action"].as_str() {
-            Some("daemon.start") => self.names.extend(l.value["details"]["data_dir"].as_str().map(|d| log_id(Path::new(d)))),
-            // An answer counts only with the fingerprint that was written together with it.
-            // The record alone could have been given one by whoever changed it.
-            Some(KNOWN_ACTION) if l.own => {
-                let proof = here.iter().map(|&n| self.anchors[n]).find(|a| a.known && a.hash == l.hash);
-                if let (Some(a), Some(key)) = (proof, l.value["details"]["key"].as_str()) {
-                    self.yes.insert(key.to_string(), a.time);
+            Some("daemon.start") => self.names.extend(d["data_dir"].as_str().map(|d| log_id(Path::new(d)))),
+            // The person's answer, or AgentWarden's own about what a fingerprint had explained.
+            Some(a) if l.own && a.starts_with("auditcheck.") => {
+                let person = a == KNOWN_ACTION;
+                let proof = here.iter().map(|&n| self.anchors[n]).find(|a| a.why == Why::Known && a.hash == l.hash).map(|a| a.time);
+                let list = d[if person { "also" } else { "settled" }].as_array().into_iter().flatten();
+                for key in list.chain(person.then_some(&d["key"])).filter_map(|k| k.as_str()) {
+                    if proof.is_some() || !self.answers.contains_key(key) {
+                        self.answers.insert(key.to_string(), Answer { at: ts(l.ts), proof, person });
+                    }
+                }
+            }
+            Some(a) if l.own => {
+                if let Some(o) = Own::read(l.ts, a, d).filter(|o| self.own.iter().all(|x| x.key != o.key)) {
+                    self.own.push(o);
                 }
             }
             _ => {}
@@ -316,7 +550,8 @@ pub fn check(i: &Input) -> Verdict {
 pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> Verdict {
     let mut v = Verdict {
         state: State::Mismatch, kind: None, sentence: String::new(), notes: vec![], records: 0, matched: 0, mismatched: 0,
-        back_to: None, newest: None, from_seq: None, to_seq: None, key: None, known: None,
+        back_to: None, newest: None, from_seq: None, to_seq: None, key: None, known: None, also: vec![], past: vec![], begins: seen.first_ts,
+        explained: vec![], closed: vec![],
     };
     let r = match read {
         Ok(r) => r,
@@ -327,7 +562,18 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
             return v;
         }
     };
-    let Reading { anchors, hit, time_at, first_ts, first_hash, mut names, yes, .. } = seen;
+    let Reading { anchors, hit, time_at, first_ts, first_hash, mut names, mut answers, mut own, .. } = seen;
+    for a in i.answered {
+        answers.insert(a.key.clone(), Answer { at: Some(a.at), proof: Some(a.at), person: a.person });
+    }
+    // An answer counts only with the fingerprint that was written together with it. The record
+    // alone could have been given one by whoever changed it.
+    let yes = |key: &str| answers.get(key).filter(|a| a.person).and_then(|a| a.proof);
+    if let Some(o) = i.found.and_then(|e| Own::read(&e.ts, &e.action, &e.details)) {
+        if own.iter().all(|x| x.key != o.key) {
+            own.push(o);
+        }
+    }
     let (end, end_hash) = r.last.clone().unwrap_or((0, GENESIS.into()));
     v.records = r.records;
 
@@ -362,11 +608,20 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     // The newest record before `seq` that is known to be good. `seq` was written later, so
     // whatever happened to it happened later too.
     let known_good = |seq: u64, by: Option<DateTime<Utc>>| good.iter().filter(|a| a.seq < seq && by.is_none_or(|t| a.time <= t)).max_by_key(|a| a.seq).copied();
+    // Where the record ended when a later start opened it, if that was before this fingerprint's
+    // place: no more than that is left of what there was. Only that tells two seconds apart.
+    let ended = |a: &Anchor| {
+        let noticed = own.iter().filter_map(|o| Some((o.at?, o.end.0)));
+        let began = good.iter().filter(|s| s.why == Why::Start).map(|s| (s.time, s.seq));
+        noticed.chain(began).filter(|(t, end)| *t >= a.time && *end < a.seq).map(|(_, end)| end).min()
+    };
     // Its place now holds a record written after the fingerprint: the old one is gone.
-    let written_later = |a: &Anchor| time_at.get(&a.seq).copied().flatten().is_some_and(|x| x > a.time + SLACK);
+    let written_later = |a: &Anchor| ended(a).is_some() || time_at.get(&a.seq).copied().flatten().is_some_and(|x| x > a.time + SLACK);
     let rewritten: Vec<&Anchor> = ours.iter().filter(|a| a.seq <= end && !written_later(a)).copied().collect();
     let reached = ours.iter().map(|a| a.seq).max().unwrap_or(0);
-    let mut may_be_a_crash = false;
+    // Fingerprints that do not fit show what happened while AgentWarden was stopped, so the head
+    // file can have shown the same thing.
+    let mut while_stopped = false;
 
     if let Some(b) = &r.first {
         let seq = b.seq.unwrap_or(b.expected);
@@ -386,6 +641,7 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     } else if let Some(low) = rewritten.iter().min_by_key(|a| a.seq) {
         let t = rewritten.iter().map(|a| a.time).max().expect("not empty");
         let floor = known_good(low.seq, Some(low.time)).map_or(0, |a| a.seq);
+        while_stopped = true;
         v.kind = Some("rewritten");
         (v.from_seq, v.to_seq) = (Some(floor + 1), Some(low.seq));
         v.sentence = format!("The record was rewritten after {}: something in {} was changed, added or removed.", when(t), records(floor + 1, low.seq));
@@ -393,17 +649,18 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         if reached > end {
             v.notes.push(format!("It also ends too early: it once went up to #{reached}, now it ends at #{end}."));
         }
-    } else if let Some(t) = ours.iter().map(|a| a.time).max() {
-        may_be_a_crash = true;
-        let kept = last_until(i.path, i.len, t + SLACK);
+    } else if let Some(last) = ours.iter().max_by_key(|a| (a.time, a.seq)) {
+        let t = last.time;
+        let kept = ended(last).unwrap_or_else(|| last_until(i.path, i.len, t + SLACK));
+        while_stopped = true;
         if ours.iter().all(|a| a.seq > end) && kept == end {
             v.kind = Some("cut");
             (v.from_seq, v.to_seq) = (Some(end + 1), Some(reached));
-            v.sentence = format!("The newest records are missing: on {}, the record went up to #{reached}, now it ends at #{end}.", when(t));
+            v.sentence = format!("The newest entries are missing: on {}, the record went up to #{reached}, now it ends at #{end}. {LOST}", when(t));
         } else {
             v.kind = Some("cut_and_continued");
             (v.from_seq, v.to_seq) = (Some(kept + 1), Some(reached));
-            v.sentence = format!("Records were removed from the end: on {}, the record went up to #{reached}, but only #1 to #{kept} are left of what it held then. Everything after that is newer.", when(t));
+            v.sentence = format!("Entries are missing: on {}, the record went up to #{reached}, but only #1 to #{kept} are left of what it held then. Everything after that is newer. {LOST}", when(t));
         }
     } else if let Some((s, _)) = i.head.as_ref().filter(|(s, h)| i.pending == 0 && (*s != end || *h != end_hash)) {
         if *s > end {
@@ -416,6 +673,7 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
             v.sentence = "The record's file was replaced while AgentWarden was running: its newest entry is not the one AgentWarden wrote.".into();
         }
     } else if !earlier.is_empty() && i.older_files {
+        while_stopped = true;
         v.kind = Some("started_over");
         v.sentence = gone(&earlier, first_ts, &when);
         v.notes.push("AgentWarden's other files in the same folder are older than the present record, so the record alone was removed.".into());
@@ -424,7 +682,8 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         // once; what they know about becomes a note.
         let new = end == 0 || first_ts.zip(i.started).is_some_and(|(f, s)| f + Duration::seconds(60) >= s);
         let why = i.unreadable.map(|w| w.trim_end_matches('.'));
-        let began = first_ts.map_or("now".into(), |f| day(local(f), now));
+        // With its date where the sentence can end up in a file that is read later.
+        let began = first_ts.map_or("now".into(), when);
         let mut open: Vec<(&'static str, String, String)> = vec![];
         if let Some(last) = earlier.iter().max_by_key(|a| (a.time, a.seq)) {
             open.push(("started_over", format!("gone:{}:{}", last.seq, last.hash), gone(&earlier, first_ts, &when)
@@ -449,9 +708,9 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         if let (true, true, true, Some(why)) = (new, i.older_files, earlier.is_empty(), why) {
             open.push(("started_over", format!("older:{first_hash}"), format!("The record begins {began}, but other files in AgentWarden's folder are older than the record: an earlier one may have been deleted. It could not be compared with {}: {why}.", i.source)));
         }
-        open.retain(|(_, key, said)| match yes.get(key) {
+        open.retain(|(_, key, said)| match yes(key) {
             Some(t) => {
-                v.notes.push(format!("{said} You said on {} that you know about this.", when(*t)));
+                v.notes.push(format!("{said} You said on {} that you know about this.", when(t)));
                 false
             }
             None => true,
@@ -468,10 +727,9 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
             v.sentence = format!("The record is unchanged since {}.", day(local(t), now));
             v.state = State::Intact;
         } else if let (true, None) = (new, why) {
-            v.sentence = if first_ts.is_some() {
-                format!("The record is new: it begins {began}. There is no older fingerprint to compare it with yet.")
-            } else {
-                "The record is new and still empty.".into()
+            v.sentence = match first_ts {
+                Some(f) => format!("The record is new: it begins {}. There is no older fingerprint to compare it with yet.", day(local(f), now)),
+                None => "The record is new and still empty.".into(),
             };
             v.state = State::New;
         } else {
@@ -498,10 +756,7 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
                 (None, "") => format!("live:{end}:{end_hash}"),
                 (a, d) => format!("{}/{d}", a.unwrap_or_default()),
             });
-            v.known = v.key.as_ref().and_then(|k| yes.get(k)).map(|t| rfc(*t));
-            if may_be_a_crash {
-                v.notes.push("Records can also be lost when the PC loses power, or when the disk was full, right after they were written.".into());
-            }
+            v.known = v.key.as_deref().and_then(yes).map(rfc);
             if let Some(why) = i.unreadable {
                 v.notes.push(format!("It could not be compared with {}: {}.", i.source, why.trim_end_matches('.')));
             }
@@ -524,6 +779,65 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
         }
         _ => {}
     }
+
+    // What the log noticed itself, at this start or an earlier one. An answer to that also counts
+    // without its fingerprint when the system's log does not reach back that far any more: unlike
+    // a fingerprint that does not fit, this finding is not dropped at some time.
+    let last = |o: &Own, why: Why| good.iter().any(|a| a.why == why && a.seq == o.end.0 && a.hash == o.end.1);
+    let mut open: Vec<&Own> = vec![];
+    for o in &own {
+        match answers.get(&o.key).filter(|a| a.proof.is_some() || oldest.is_none_or(|t| a.at.is_some_and(|x| x < t))) {
+            Some(a) if a.person => v.past.push(Past { kind: o.kind(), sentence: o.sentence(&when), known: rfc(a.proof.or(a.at).unwrap_or(i.now)) }),
+            Some(_) => {}
+            // The run before ended in order with exactly this record, and none began after it.
+            None if last(o, Why::End) && !last(o, Why::Start) && !o.put_back() => v.explained.push(o.key.clone()),
+            None => {
+                open.push(o);
+                continue;
+            }
+        }
+        v.closed.push(o.key.clone());
+    }
+    // Seen twice, by the head file and by a fingerprint: one finding, one answer. (An answer that
+    // was given already named what belongs to it, so what is still open came later.)
+    let (same, mut open): (Vec<&Own>, Vec<&Own>) = open.into_iter().partition(|o| while_stopped && !o.put_back() && v.known.is_none() && match (v.from_seq, v.to_seq) {
+        (Some(f), Some(t)) => o.meets(f, t),
+        _ => o.end.0 == 0,
+    });
+    v.also.extend(same.iter().map(|o| o.key.clone()));
+    open.sort_by_key(|o| (o.weight(), o.at, o.end.0));
+    // An alarm that nobody has answered comes before one that somebody knows about.
+    if let Some(o) = open.pop().filter(|o| match v.state {
+        State::Mismatch => v.known.is_some(),
+        State::Unclear => o.weight() > 0,
+        _ => true,
+    }) {
+        // Whoever knows that entries are missing need not be asked about less. The other way round
+        // it is not so: that comes up after this one was answered.
+        let (alike, later): (Vec<&Own>, Vec<&Own>) = open.into_iter().partition(|x| o.weight() == 2 || x.kind() == o.kind());
+        v.notes.extend(later.iter().map(|x| x.sentence(&when)));
+        match (v.kind, v.known.as_deref().and_then(ts)) {
+            (Some(_), Some(t)) => v.notes.insert(0, format!("{} You said on {} that you know about this.", v.sentence, when(t))),
+            (Some(_), None) => v.notes.insert(0, v.sentence.clone()),
+            _ => {}
+        }
+        v.state = if o.weight() > 0 { State::Mismatch } else { State::Unclear };
+        (v.kind, v.key, v.known) = (Some(o.kind()), Some(o.key.clone()), None);
+        (v.from_seq, v.to_seq) = o.range();
+        v.sentence = o.sentence(&when);
+        let mut times: Vec<String> = alike.iter().filter_map(|x| x.at).map(when).collect();
+        times.dedup();
+        if let Some(newest) = times.pop() {
+            v.sentence += &format!(" Something like that was also found on {newest}{}.", if times.is_empty() { String::new() } else { format!(" and {} before that", n_of(times.len() as u64, "time", "times")) });
+        }
+        v.also = alike.iter().map(|x| x.key.clone()).collect();
+    } else if let (State::Intact, Some(t), false) = (v.state, oldest, v.past.is_empty()) {
+        v.sentence = format!("Apart from what you know about, the record is unchanged since {}.", day(local(t), now));
+    }
+    if !v.explained.is_empty() {
+        v.notes.push(EXPLAINED.into());
+    }
+
     if other > 0 {
         v.notes.push(format!("{} of AgentWarden with another data folder {} not used.", n_of(other, "fingerprint", "fingerprints"), if other == 1 { "was" } else { "were" }));
     }
@@ -548,11 +862,11 @@ pub fn verdict(i: &Input, seen: Reading, read: &std::io::Result<ScanReport>) -> 
     if i.pending > 0 {
         v.notes.push(format!("{} not on the disk yet and could not be checked.", n_of(i.pending, "record is", "records are")));
     }
-    if let Some(p) = i.startup_problem {
-        v.notes.push(format!("When AgentWarden started, the small file that remembers where the record ends did not fit it: {}.", p.trim_end_matches('.')));
-    }
     v
 }
+
+/// See [`Verdict::explained`].
+pub const EXPLAINED: &str = "When AgentWarden started, the small file that remembers where the record ends was missing or did not fit. The fingerprint of the last time it ended shows that no entry is gone.";
 
 // ---------------------------------------------------------------- "Try it"
 
@@ -658,6 +972,16 @@ pub fn check_file(path: &Path) -> FileCheck {
     }
     let header = serde_json::from_slice::<serde_json::Value>(&first).ok().filter(|v| v["export"] == "agentwarden-forensic-log");
     let part = header.as_ref().is_some_and(|h| !h["sandbox"].is_null());
+    // What the export's first line says about the record it was made from.
+    let chain = header.as_ref().map(|h| &h["chain_verification"]);
+    let troubled = chain.is_some_and(|c| c["ok"] != true);
+    // Not compared, or not with a clear result: exports of earlier versions do not say so.
+    let doubted = !troubled && chain.and_then(|c| c["state"].as_str()).is_some_and(|s| s != "unchanged");
+    let said = chain.filter(|_| troubled || doubted).map(|c| {
+        // The file can come from anybody: nothing in it may steer the window it is shown in.
+        let words: String = c["says"].as_str().or(c["reason"].as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(600).collect();
+        format!("AgentWarden said about its record when this was exported: {}", if words.is_empty() { "there was a problem." } else { words.as_str() })
+    });
     let from = if part { ScanFrom::Picked } else { ScanFrom::Genesis };
     let body: Box<dyn BufRead> = if header.is_some() { Box::new(r) } else { Box::new(std::io::Cursor::new(first).chain(r)) };
     let (mut begin, mut last_ts) = (None::<(u64, String)>, String::new());
@@ -691,32 +1015,30 @@ pub fn check_file(path: &Path) -> FileCheck {
     }
     let (b, b_ts) = begin.unwrap_or_default();
     let (e, e_hash) = s.last.clone().unwrap_or_default();
+    let said = said.map(|s| format!("\n{s}")).unwrap_or_default();
     if part {
         return FileCheck { result: FileResult::FitsInPart, text: format!(
-            "UNCHANGED: each of the {} in this file (#{b} to #{e}, {b_ts} to {last_ts}) matches its own fingerprint.\nThe export holds one sandbox's records only, so a record missing from it cannot be noticed. Export the full record to check that too.\n{NOT_PROOF}",
-            n_of(s.records, "record", "records")) };
+            "{}: each of the {} in this file (#{b} to #{e}, {b_ts} to {last_ts}) matches its own fingerprint.{said}\nThe export holds one sandbox's records only, so a record missing from it cannot be noticed. Export the full record to check that too.\n{NOT_PROOF}",
+            if troubled { "HAVE A LOOK" } else { "UNCHANGED" }, n_of(s.records, "record", "records")) };
     }
-    // What the export's first line says about the record it was made from.
-    let chain = header.as_ref().map(|h| &h["chain_verification"]);
-    if let Some(c) = chain.filter(|c| c["ok"] == true) {
+    // The number and fingerprint of the last record hold whenever the chain itself was fine, also when
+    // AgentWarden knew of something else that was wrong. Earlier versions said only `ok`.
+    if let Some(c) = chain.filter(|c| c["ok"] == true || c["fits"] == true) {
         let (n, h) = (c["records"].as_u64().unwrap_or(0), c["head_hash"].as_str().unwrap_or(""));
         if n > e {
-            return broken(format!("NOT COMPLETE: the export was made with {}, but the file ends at #{e}. The newest {} missing.", n_of(n, "record", "records"), n_of(n - e, "record is", "records are")));
+            return broken(format!("NOT COMPLETE: the export was made with {}, but the file ends at #{e}. The newest {} missing.{said}", n_of(n, "record", "records"), n_of(n - e, "record is", "records are")));
         }
         if n < e || h != e_hash {
-            return broken(format!("CHANGED: the file's first line says that the export ended at record #{n} with another fingerprint than the file has there. The records were rewritten, or some were added."));
+            return broken(format!("CHANGED: the file's first line says that the export ended at record #{n} with another fingerprint than the file has there. The records were rewritten, or some were added.{said}"));
         }
     }
-    let mut text = format!("INTACT: all {} fit together, #1 ({b_ts}) to #{e} ({last_ts}).\nFingerprint of the last one: {e_hash}\nTo be sure that none is missing, compare that number and fingerprint with record #{e} in AgentWarden's own activity list, or with what the sender tells you.", n_of(s.records, "record", "records"));
-    let mut result = FileResult::Fits;
-    if chain.is_none_or(|c| c["ok"] != true) {
-        result = FileResult::FitsInPart;
-        text += if header.is_none() {
-            "\nThis file does not say how many records it had, so records missing at its end cannot be noticed."
-        } else {
-            "\nWhen it was exported, AgentWarden already reported a problem with the record: see \"reason\" in the file's first line. So how many records it must have is not known."
-        };
+    // The records can fit together although AgentWarden knew that others are gone: that comes first.
+    let mut text = format!("{}: all {} fit together, #1 ({b_ts}) to #{e} ({last_ts}).{said}\nFingerprint of the last one: {e_hash}\nTo be sure that none is missing, compare that number and fingerprint with record #{e} in AgentWarden's own activity list, or with what the sender tells you.",
+        if troubled { "HAVE A LOOK" } else { "INTACT" }, n_of(s.records, "record", "records"));
+    if header.is_none() {
+        text += "\nThis file does not say how many records it had, so records missing at its end cannot be noticed.";
     }
+    let result = if header.is_none() || troubled || doubted { FileResult::FitsInPart } else { FileResult::Fits };
     FileCheck { result, text: format!("{text}\n{NOT_PROOF}") }
 }
 

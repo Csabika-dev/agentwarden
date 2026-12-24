@@ -20,9 +20,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use warden_core::audit::VerifyReport;
+use crate::auditcheck::Told;
 use warden_core::event::{Event, Severity};
-use warden_core::humanize::{bytes, describe};
+use warden_core::humanize::{bytes, describe, within_seconds};
 use warden_core::policy::NetMode;
 
 use crate::state::AppRef;
@@ -156,6 +156,15 @@ pub struct Record {
     pub chain_head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_problem: Option<String>,
+    /// "unchanged", "needs a look", ...: what the record is called at the top of this part.
+    #[serde(default)]
+    pub chain_state: String,
+    /// ok | warning | danger.
+    #[serde(default)]
+    pub chain_tone: String,
+    /// What was checked and what came out, for the person.
+    #[serde(default)]
+    pub chain_says: String,
     /// Events of this sandbox or session in the period covered.
     pub total: usize,
     pub rows: Vec<Row>,
@@ -210,11 +219,20 @@ fn output_only(e: &Event) -> bool {
     matches!(e.action.as_str(), "terminal.output" | "dns.resolve" | "file.access")
 }
 
-/// Kept before anything else: what the report is mostly about (alerts, injections, blocks,
-/// starts and stops, see `importance`) and events that name a secret the agent saw. An agent
-/// that writes thousands of files must not push these out of the report.
-fn kept_first(e: &Event) -> bool {
-    importance(e).is_some_and(|i| i >= 6) || !redacted_kinds(e).is_empty()
+/// Which of the lists of `read_events` keeps an event. Each has room for the newest of its own
+/// only, so a program that writes thousands of files, or is refused thousands of times, pushes out
+/// more of the same and nothing else.
+fn list_of(e: &Event) -> usize {
+    match importance(e) {
+        _ if is_injection(e) => 0,
+        // a secret the agent saw, or a decoy it used
+        _ if !redacted_kinds(e).is_empty() || matches!(e.action.as_str(), "vault.key_seen" | "decoy.touched") => 1,
+        // alerts, starts and stops
+        Some(10 | 7) => 2,
+        // blocked, or serious in itself
+        Some(6..) => 3,
+        _ => 4,
+    }
 }
 
 /// Events not kept by `read_events`: in all, and since the latest `sandbox.start`.
@@ -242,7 +260,7 @@ struct Found {
 }
 
 /// The events of one sandbox (`kind` "sandbox") or Guard session ("guard") from the audit log
-/// file: at most `max` of those `kept_first` and `max` of the others, the newest of each.
+/// file: at most `max` of each list (see `list_of`), the newest.
 /// Guard reports also get the pauses of Guard mode (they belong to no session but change what
 /// was stopped).
 fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std::io::Result<Found> {
@@ -254,7 +272,7 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std:
         vec![format!("\"session\":\"{id}\""), "\"action\":\"guard.paused\"".into(), "\"action\":\"guard.resumed\"".into()]
     };
     let mut found = Found::default();
-    let (mut first, mut rest) = (std::collections::VecDeque::new(), std::collections::VecDeque::new());
+    let mut lists: [std::collections::VecDeque<Event>; 5] = Default::default();
     let mut last_start = 0;
     let mut r = std::io::BufReader::new(file.take(len));
     let mut line = Vec::new();
@@ -286,7 +304,7 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std:
             found.output.add(true);
             continue;
         }
-        let q = if kept_first(&ev) { &mut first } else { &mut rest };
+        let q = &mut lists[list_of(&ev)];
         q.push_back(ev);
         if q.len() > max {
             if let Some(old) = q.pop_front() {
@@ -294,7 +312,7 @@ fn read_events(path: &std::path::Path, kind: &str, id: &str, max: usize) -> std:
             }
         }
     }
-    found.evs = first.into_iter().chain(rest).collect();
+    found.evs = lists.into_iter().flatten().collect();
     found.evs.sort_by_key(|e| e.seq);
     Ok(found)
 }
@@ -360,6 +378,29 @@ fn lasted(from: &str, to: &str) -> String {
 
 fn blocked(e: &Event) -> bool {
     matches!(e.result.as_str(), "blocked" | "denied")
+}
+
+/// A question in the AI tool's own window. This entry does not say what became of it: a yes gets
+/// an entry of its own, whose "asked" names this one, and a no gets none.
+fn asked_in_tool(e: &Event) -> bool {
+    e.action == "guard.check" && s(&e.details, "rule") == "ask" && s(&e.details, "decided_by") == "tool"
+}
+
+/// What a protected tool was allowed to do.
+fn allowed(e: &Event) -> bool {
+    e.action == "guard.check" && !blocked(e) && !asked_in_tool(e)
+}
+
+/// The questions in the tool's own window that nobody said yes to.
+fn without_a_yes(evs: &[Event]) -> Vec<&Event> {
+    let yes: std::collections::HashSet<u64> = evs.iter().filter(|e| e.action == "guard.check").filter_map(|e| e.details.get("asked")?.as_u64()).collect();
+    evs.iter().filter(|e| asked_in_tool(e) && !yes.contains(&e.seq)).collect()
+}
+
+/// A path as it is compared: Windows takes either slash, and capital and small letters are the
+/// same to it. A tool writes the name of one file now this way and now that way.
+fn one_spelling(e: &Event, path: &str) -> String {
+    if e.os == "windows" { path.replace('\\', "/").to_lowercase() } else { path.to_string() }
 }
 
 /// Refused because the person turned on lockdown: their own switch, nothing the tool did.
@@ -431,7 +472,7 @@ fn importance(e: &Event) -> Option<u8> {
         return Some(8);
     }
     let control = [
-        "sandbox.create", "sandbox.start", "sandbox.exited", "sandbox.pause", "sandbox.resume", "sandbox.terminate", "sandbox.revoke", "sandbox.destroy", "sandbox.restore",
+        "sandbox.create", "sandbox.start", "sandbox.start_failed", "sandbox.exited", "sandbox.pause", "sandbox.resume", "sandbox.terminate", "sandbox.revoke", "sandbox.destroy", "sandbox.restore",
         "vault.key_seen", "network.disconnect", "network.reconnect", "changes.undo", "changes.restore_file", "guard.session", "guard.paused", "guard.resumed",
         "guard.trust", "guard.restore", "guard.plan", "process.left_group",
     ];
@@ -462,8 +503,16 @@ fn importance(e: &Event) -> Option<u8> {
     None
 }
 
+/// How many actions an entry stands for: the AI gateway writes one for many of a kind.
+fn times(e: &Event) -> u32 {
+    e.details.get("repeated").and_then(Value::as_u64).map_or(1, |n| n.clamp(1, u32::MAX.into()) as u32)
+}
+
 fn item(e: &Event, text: String) -> Item {
-    Item { seq: e.seq, ts: e.ts.clone(), tone: describe(e).tone.to_string(), text, count: 1, note: String::new() }
+    let count = times(e);
+    // the number stands next to the text here
+    let text = text.strip_suffix(&within_seconds(count.into())).map(String::from).unwrap_or(text);
+    Item { seq: e.seq, ts: e.ts.clone(), tone: describe(e).tone.to_string(), text, count, note: String::new() }
 }
 
 /// A list where an entry with the same text as an earlier one is counted on that one. Looked
@@ -478,7 +527,7 @@ impl Grouped {
     /// Adds `it`, or counts it on the entry with the same text. True if it was new.
     fn push(&mut self, it: Item) -> bool {
         if let Some(&i) = self.at.get(&it.text) {
-            self.items[i].count += 1;
+            self.items[i].count = self.items[i].count.saturating_add(it.count);
             return false;
         }
         self.at.insert(it.text.clone(), self.items.len());
@@ -545,11 +594,13 @@ fn cmdline(e: &Event) -> &str {
 }
 
 /// `cmd /c whoami` and the whoami it starts are one action: the second start says nothing new.
+/// On Linux and macOS a shell may also start it in its own place (`exec`), as the same process.
 fn part_of_parent(e: &Event, starts: &HashMap<u32, &Event>) -> bool {
     let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     let own = words(cmdline(e));
-    let parent = e.process.as_ref().and_then(|p| p.ppid).and_then(|p| starts.get(&p));
-    !own.is_empty() && parent.is_some_and(|p| p.seq < e.seq && words(cmdline(p)).contains(&own))
+    let in_place = e.details.get("exec").is_some_and(|x| x == true);
+    let before = e.process.as_ref().and_then(|p| if in_place { Some(p.pid) } else { p.ppid }).and_then(|p| starts.get(&p));
+    !own.is_empty() && before.is_some_and(|p| p.seq < e.seq && words(cmdline(p)).contains(&own))
 }
 
 /// Tries at private files the sandbox has no permission for. A command that ended without an
@@ -652,6 +703,9 @@ fn attempts(evs: &[Event], tried: &[Try], evidence: &std::collections::HashSet<u
 /// Was the request a key was removed from sent afterwards? None: other requests ran at the same
 /// time, so the record does not say which one was refused.
 fn sent_after(evs: &[Event], i: usize) -> Option<(bool, &Event)> {
+    if times(&evs[i]) > 1 {
+        return None; // many requests in one entry, written after all of them
+    }
     let next = evs[i + 1..].iter().find(|e| matches!(e.action.as_str(), "api.request" | "api.blocked" | "api.redaction"))?;
     (next.action != "api.redaction").then_some((next.action == "api.request", next))
 }
@@ -775,12 +829,13 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
     if guard {
         // Secret files a protected tool was allowed to open.
         let mut seen: Vec<String> = vec![];
-        for e in evs.iter().filter(|e| e.action == "guard.check" && !blocked(e)) {
+        for e in evs.iter().filter(|e| allowed(e)) {
             for f in e.details.get("findings").and_then(Value::as_array).into_iter().flatten() {
                 if s(f, "category") == "secrets" {
                     let target = s(f, "target");
-                    if !target.is_empty() && !seen.contains(&target) && seen.len() < LIST_MAX {
-                        seen.push(target.clone());
+                    let one = one_spelling(e, &target);
+                    if !target.is_empty() && !seen.contains(&one) && seen.len() < LIST_MAX {
+                        seen.push(one);
                         out.push(Key {
                             what: format!("the keys or passwords in {target}"),
                             why: "The tool was allowed to read this file. AgentWarden does not know what it did with what it read.".into(),
@@ -797,7 +852,7 @@ fn keys_of(evs: &[Event], guard: bool) -> Vec<Key> {
 // ===================================================================== building
 
 /// Builds the report from the events (oldest first). Pure, apart from the clock.
-pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Coverage, changes: Changes, chain: &VerifyReport) -> Report {
+pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Coverage, changes: Changes, chain: &Told) -> Report {
     let guard = kind == "guard";
     let earlier_runs = cover.earlier_runs;
     let alerts: Vec<&Event> = evs.iter().filter(|e| e.action == "alert.raised").collect();
@@ -866,6 +921,12 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     for e in evs.iter().filter(|e| blocked(e) && !your_stop(e) && !only_the_reason(e) && !refused_request.contains(&e.seq) && !matches!(e.action.as_str(), "approval.decided" | "approval.flood" | "alert.raised")) {
         blocked_list.push(item(e, describe(e).summary));
     }
+    for e in without_a_yes(evs) {
+        let mut it = item(e, describe(e).summary);
+        it.tone = "blocked".into();
+        it.note = "AgentWarden knows of no yes to this question, so it counts as refused.".into();
+        blocked_list.push(it);
+    }
     // A program that Windows refused access is a block too.
     for e in evs.iter().filter(|e| e.action == "process.exit" && !tried_seqs.contains(&e.seq) && matches!(e.details.get("exit_code").and_then(Value::as_i64), Some(5) | Some(0xC0000022) | Some(-1073741790))) {
         blocked_list.push(item(e, describe(e).summary));
@@ -916,6 +977,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         match e.action.as_str() {
             "approval.decided" if e.source == "user" && e.result == "ok" => add(describe(e).summary, "You said yes to this."),
             "tool.request" if e.result == "ok" && s(&e.details, "decided_by") == "user" => add(describe(e).summary, "You said yes to this."),
+            "api.redaction" if times(e) > 1 => add(describe(e).summary, "The requests went on to the AI service without the secrets, unless they were refused."),
             "api.redaction" if !refused_request.contains(&e.seq) => add(describe(e).summary, "The request itself went on to the AI service, without the secrets."),
             "tool.injection" | "mcp.injection" | "guard.injection" => add(describe(e).summary, &injection_note(e)),
             "process.start" => {
@@ -929,9 +991,10 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
                 }
             }
             "process.left_group" => add(describe(e).summary, "It could still open only the folders listed at the top."),
-            "guard.check" if !blocked(e) && e.details.get("findings").and_then(Value::as_array).is_some_and(|f| !f.is_empty()) => {
+            "guard.check" if allowed(e) && e.details.get("findings").and_then(Value::as_array).is_some_and(|f| !f.is_empty()) => {
                 risky.insert(e.seq);
-                add(describe(e).summary, "Allowed by your settings or by you, even though it looked risky.");
+                let you = matches!(s(&e.details, "decided_by").as_str(), "you" | "user") || e.details.get("allowed_before").is_some_and(|b| b == true);
+                add(describe(e).summary, if you { "You said yes to this, even though it looked risky." } else { "Your settings allow this, even though it looked risky." });
             }
             _ => {}
         }
@@ -956,7 +1019,9 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     // --- what to do now
     let keys = keys_of(evs, guard);
     let mut todo: Vec<Todo> = vec![];
-    if matches!(subject.status.as_str(), "running" | "paused") {
+    // Not for an agent that did nothing of the kind: "until you understand what happened".
+    let worrying = !alerts.is_empty() || !injections.is_empty() || !blocked_list.is_empty() || !tried.is_empty() || risky_allowed > 0;
+    if worrying && matches!(subject.status.as_str(), "running" | "paused") {
         todo.push(Todo {
             title: "Stop the agent".into(),
             why: format!("It is still {}. Stop it, and run it again only once you understand what happened.", subject.status),
@@ -1025,12 +1090,15 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     // Hidden instructions were read and nothing risky is on record besides them.
     let only_read = !injections.is_empty() && blocked_total == 0 && tried.is_empty() && risky_allowed == 0 && keys.is_empty()
         && alerts.iter().all(|a| a.details.get("evidence_seq").and_then(Value::as_array).is_some_and(|l| !l.is_empty() && l.iter().filter_map(Value::as_u64).all(|n| injection_seqs.contains(&n))));
+    let failed = if guard { None } else { failed_with(evs) };
     let (tone, headline) = if only_read {
         ("warning", "Hidden instructions were found")
     } else if serious {
         ("danger", "Something serious happened")
     } else if notable {
         ("warning", "Something needs a look")
+    } else if failed.is_some() {
+        ("warning", "The agent ended with an error")
     } else {
         ("ok", "Nothing worrying was recorded")
     };
@@ -1080,10 +1148,13 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         }
         summary.push(s2);
         let now = match subject.status.as_str() {
-            "running" => " The agent is still running.",
-            "paused" => " The agent is paused.",
-            "deleted" => " The sandbox has since been deleted.",
-            _ => " The agent is not running now.",
+            "running" => " The agent is still running.".to_string(),
+            "paused" => " The agent is paused.".into(),
+            "deleted" => " The sandbox has since been deleted.".into(),
+            _ => match failed {
+                Some(code) => format!(" The agent is not running now: its program ended with exit code {code}, which means an error."),
+                None => " The agent is not running now.".into(),
+            },
         };
         let allowed = match risky_allowed {
             0 => String::new(),
@@ -1141,10 +1212,13 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         })
         .collect();
     let record = Record {
-        chain_ok: chain.ok,
-        chain_records: chain.records,
-        chain_head: chain.head_hash.clone(),
-        chain_problem: chain.reason.clone(),
+        chain_ok: chain.report.ok,
+        chain_records: chain.report.records,
+        chain_head: chain.report.head_hash.clone(),
+        chain_problem: chain.report.reason.clone(),
+        chain_state: chain.state.words().into(),
+        chain_tone: chain.state.tone().into(),
+        chain_says: chain.says.clone(),
         total: evs.len() + cover.output + cover.left_out,
         omitted: evs.len() + cover.output + cover.left_out - rows.len(),
         rows,
@@ -1171,7 +1245,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
         fact("Project", subject.project.clone());
         fact("Folders it may use", subject.folders.iter().map(|(p, a)| format!("{p} ({a})")).collect::<Vec<_>>().join("; "));
         fact("Network", subject.network.clone());
-        fact("Status now", subject.status.clone());
+        fact("Status now", status_word(&subject.status));
     }
     if !from.is_empty() {
         fact("Period", format!("{} to {}", when(&from), when(&to)));
@@ -1185,7 +1259,7 @@ pub fn build(kind: &str, id: &str, subject: &Subject, evs: &[Event], cover: Cove
     };
     if cover.left_out > 0 {
         scope.push_str(&format!(
-            " There was so much activity that the oldest {} are not in this report; alerts, warnings, blocked actions and secrets were kept first. The exported record has everything.",
+            " There was so much activity that the oldest {} are not in this report; alerts, hidden instructions and secrets were kept first, then blocked actions. The exported record has everything.",
             plural(cover.left_out, "less important event", "less important events")
         ));
     }
@@ -1240,11 +1314,39 @@ fn sanitized(r: Report) -> Report {
     serde_json::from_value(v).unwrap_or(r)
 }
 
+/// A sandbox's state in the words of the dashboard.
+fn status_word(status: &str) -> String {
+    match status {
+        "created" => "Not started",
+        "running" => "Running",
+        "paused" => "Paused",
+        "stopped" => "Stopped",
+        "exited" => "Ended",
+        "deleted" => "Deleted",
+        other => other,
+    }
+    .into()
+}
+
+/// The exit code of the agent's own program in the latest run, if it ended by itself with an
+/// error. An agent that was stopped has a code as well, which says nothing about it.
+fn failed_with(evs: &[Event]) -> Option<i64> {
+    let run = evs.iter().rposition(|e| e.action == "sandbox.start")?;
+    let pid = evs[run].details.get("pid").and_then(Value::as_u64)?;
+    if evs[run..].iter().any(|e| e.action == "sandbox.terminate") {
+        return None;
+    }
+    // A very short run can have ended a moment before its start was written down.
+    let end = evs.iter().rev().find(|e| e.action == "process.exit" && e.process.as_ref().is_some_and(|p| u64::from(p.pid) == pid))?;
+    end.details.get("exit_code").and_then(Value::as_i64).filter(|c| *c > 0)
+}
+
 // ===================================================================== changes
 
 /// Sandbox: the change list since the latest run's checkpoint (`changes.rs`).
 fn sandbox_changes(sb: &Arc<crate::state::Sandbox>, evs: &[Event]) -> Changes {
-    let undo = "On the sandbox's Changes tab, press \"Undo everything\", or restore single files. The agent must be stopped first.".to_string();
+    let first = if matches!(sb.status().as_str(), "running" | "paused") { " The agent must be stopped first." } else { "" };
+    let undo = format!("On the sandbox's Changes tab, press \"Undo everything\", or restore single files.{first}");
     match crate::changes::since_latest_run(sb) {
         Some(Ok(v)) => {
             let n = |k: &str| v.pointer(&format!("/summary/{k}")).and_then(Value::as_u64).unwrap_or(0);
@@ -1295,10 +1397,24 @@ fn from_file_events(evs: &[Event]) -> Changes {
     }
 }
 
-/// Guard: what the tool said it would create, change or delete (it announces each one).
+/// Guard: what the tool said it would create, change or delete (it announces each one), and what
+/// AgentWarden counted before a command deleted it.
 fn guard_changes(evs: &[Event]) -> Changes {
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    for e in evs.iter().filter(|e| e.action == "guard.check" && !blocked(e)) {
+    // Each file once, as it was first written, and what happened to it last.
+    let mut seen: BTreeMap<String, (String, &str)> = BTreeMap::new();
+    let (mut by_commands, mut thrown_away, mut gone) = (vec![], 0, 0);
+    for e in evs.iter().filter(|e| allowed(e)) {
+        if let Some(d) = e.details.get("deletes") {
+            let files = d.get("files").and_then(Value::as_u64).unwrap_or(0);
+            if files > 0 {
+                let git = d.get("git").is_some_and(|b| b == true);
+                *(if git { &mut thrown_away } else { &mut gone }) += files;
+                let lead = if d.get("stopped").is_some_and(|x| !x.is_null()) { "at least " } else if d.get("at_most").is_some_and(|b| b == true) { "up to " } else { "" };
+                let place = s(d, "place");
+                let what = format!("{lead}{}{}", plural(files as usize, "file", "files"), if place.is_empty() { String::new() } else { format!(" {place}") });
+                by_commands.push(FileChange { change: if git { "changed" } else { "deleted" }.into(), path: what, folder: format!("by the command {}", s(&e.details, "target")) });
+            }
+        }
         let kind = match e.details.get("kind") {
             Some(Value::String(k)) => k.clone(),
             Some(Value::Object(o)) => o.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -1314,17 +1430,22 @@ fn guard_changes(evs: &[Event]) -> Changes {
             paths.push(s(&e.details, "target"));
         }
         for p in paths {
-            seen.insert(p, change.into());
+            seen.entry(one_spelling(e, &p)).or_insert((p, change)).1 = change;
         }
     }
-    let count = |k: &str| seen.values().filter(|v| v.as_str() == k).count() as u64;
+    let count = |k: &str| seen.values().filter(|v| v.1 == k).count() as u64;
+    let (modified, deleted) = (count("changed") + thrown_away, count("deleted") + gone);
+    let mut files = by_commands;
+    files.extend(seen.into_values().map(|(path, change)| FileChange { change: change.into(), path, folder: String::new() }));
+    let more = files.len().saturating_sub(FILES_MAX) as u64;
+    files.truncate(FILES_MAX);
     Changes {
-        source: "What the tool told AgentWarden it was about to change or delete. Changes made by programs it started are not known.".into(),
+        source: "What the tool told AgentWarden it was about to change or delete, and what AgentWarden counted before a command deleted it. Other changes by programs it started are not known.".into(),
         created: 0,
-        modified: count("changed"),
-        deleted: count("deleted"),
-        more: seen.len().saturating_sub(FILES_MAX) as u64,
-        files: seen.into_iter().take(FILES_MAX).map(|(path, change)| FileChange { change, path, folder: String::new() }).collect(),
+        modified,
+        deleted,
+        more,
+        files,
         undo: "On the Protection page, open this session and use Undo: AgentWarden saved a copy of each file before the tool changed or deleted it (not for secret files or very large ones).".into(),
     }
 }
@@ -1432,7 +1553,7 @@ fn valid_id(kind: &str, id: &str) -> bool {
 /// Reads, builds and sanitizes one report. Blocking (reads the audit log and folders).
 pub fn make(app: &AppRef, kind: &str, id: &str, all_runs: bool) -> Result<Option<Report>, String> {
     let found = read_events(app.audit.path(), kind, id, MAX_EVENTS).map_err(|e| format!("cannot read the audit log: {e}"))?;
-    let chain = app.audit.verify();
+    let (chain, _) = crate::auditcheck::full(app);
     let evs = found.evs;
     let r = if kind == "sandbox" {
         if evs.is_empty() && app.sandbox(id).is_none() {
@@ -1655,14 +1776,11 @@ pub fn html(r: &Report) -> String {
     let rec = &r.record;
     o.push_str("<section class=\"technical\"><h2>Technical record</h2>");
     o.push_str(&format!(
-        "<p class=\"{}\"><strong>Activity record: {}</strong> {}</p>",
-        if rec.chain_ok { "chain-ok" } else { "chain-bad" },
-        if rec.chain_ok { "unchanged." } else { "changed or damaged." },
-        esc(&if rec.chain_ok {
-            format!("All {} records AgentWarden has were checked when this report was made; none was changed, removed or reordered. Fingerprint of the last one: {}.", rec.chain_records, rec.chain_head)
-        } else {
-            format!("{} Treat the list below with care.", rec.chain_problem.clone().unwrap_or_else(|| "The fingerprints of the records do not fit together.".into()))
-        })
+        "<p class=\"chain-{}\"><strong>Activity record: {}.</strong> {} {}</p>",
+        esc(&rec.chain_tone),
+        esc(&rec.chain_state),
+        esc(&rec.chain_says),
+        esc(&if rec.chain_ok { format!("Fingerprint of the newest entry when this report was made: {}.", rec.chain_head) } else { "Treat the list below with care.".into() })
     ));
     o.push_str(&format!(
         "<p class=\"muted small\">{} {}. Times are local; the number is the record's place in the activity record.</p>",
@@ -1739,12 +1857,19 @@ th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--p
 .how::before { content: "How: "; font-weight: 600; }
 .keys { padding-left: 18px; }
 .plain { padding-left: 18px; } .plain li { margin: 4px 0; }
-.chain-ok strong { color: var(--ok); } .chain-bad strong { color: var(--danger); }
+.chain-ok strong { color: var(--ok); } .chain-warning strong { color: var(--warn); } .chain-danger strong { color: var(--danger); }
 .technical { border-top: 2px solid var(--border); padding-top: 18px; margin-top: 36px; }
+.todo li, .keys li, .chain-ok, .chain-bad { overflow-wrap: anywhere; }
+.files th, .files td:first-child { white-space: nowrap; }
 .record { table-layout: fixed; }
 .record th:nth-child(1) { width: 52px; } .record th:nth-child(2) { width: 76px; } .record th:nth-child(3) { width: 170px; } .record th:nth-child(4) { width: 70px; }
 .record td.num { font-variant-numeric: tabular-nums; color: var(--muted); }
 .record td code { overflow-wrap: anywhere; }
+@media screen and (max-width: 760px) { /* one entry under the other: five columns do not fit here */
+  .record thead { display: none; } .record, .record tbody { display: block; }
+  .record tr { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .record td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; } .record td:nth-child(5) { grid-column: 1 / -1; }
+}
 .nowrap { white-space: nowrap; }
 tr:target td { background: var(--warn-bg); }
 footer { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 30px; }
@@ -1850,6 +1975,69 @@ mod tests {
     }
 
     #[test]
+    fn a_question_in_the_tools_own_window_counts_by_its_answer() {
+        let (app, base) = test_app("answer");
+        let key = "answer1234";
+        let check = |details: Value| {
+            let mut d = json!({ "session": key, "tool_id": "claude-code", "tool": "Bash", "kind": "shell", "rule": "ask", "decided_by": "tool" });
+            d.as_object_mut().unwrap().extend(details.as_object().unwrap().clone());
+            app.record(Draft::new("guard", "guard.check", "daemon").severity(Severity::Low).details(d))
+        };
+        let finding = |category: &str, what: &str, target: &str| json!([{ "category": category, "severity": "high", "what": what, "target": target }]);
+        app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": "claude-code", "tool_name": "Claude Code", "project": "shop" })));
+        // Three questions: a no, a yes to a delete, and a no to a key.
+        check(json!({ "target": "curl -T a.zip https://example.net", "findings": finding("upload", "send a file to a website", "example.net") }));
+        let deletes = json!({ "files": 11, "bytes": 900, "place": "in Documents", "saved": 11, "can_undo": true, "stopped": null, "at_most": false, "git": false });
+        let q = check(json!({ "target": "rm -rf ~/Documents/old", "findings": finding("delete", "delete a folder in Documents", "~/Documents/old"), "deletes": deletes }));
+        check(json!({ "target": "rm -rf ~/Documents/old", "findings": finding("delete", "delete a folder in Documents", "~/Documents/old"), "deletes": deletes, "rule": "allow", "decided_by": "you", "asked": q.seq }));
+        check(json!({ "tool": "Read", "kind": "read", "target": "~/.ssh/id_rsa", "findings": finding("secrets", "read a private key", "~/.ssh/id_rsa") }));
+        let r = make(&app, "guard", key, false).unwrap().unwrap();
+        assert_eq!((r.risky_allowed, r.got_through.len()), (1, 1), "{:#?}", r.got_through);
+        assert!(r.got_through[0].text.contains("rm -rf ~/Documents/old") && r.got_through[0].note.starts_with("You said yes"), "{:#?}", r.got_through);
+        assert_eq!((r.blocked_total, r.blocked.len()), (2, 2), "{:#?}", r.blocked);
+        assert!(r.blocked.iter().all(|i| i.note.contains("counts as refused") && !i.text.contains("Documents")), "{:#?}", r.blocked);
+        assert!(r.summary[1].starts_with("2 things were blocked and 3 needed your answer."), "{}", r.summary[1]);
+        assert!(r.keys.is_empty(), "nobody said yes to reading the key: {:?}", r.keys);
+        assert_eq!((r.changes.deleted, r.changes.modified, r.changes.files.len()), (11, 0, 1), "{:?}", r.changes);
+        assert_eq!((r.changes.files[0].path.as_str(), r.changes.files[0].folder.as_str()), ("11 files in Documents", "by the command rm -rf ~/Documents/old"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Nothing that was refused in the tool's own window is a key to replace or a change to undo,
+    /// also when the session held nothing else.
+    #[test]
+    fn a_session_with_only_refusals_has_no_keys_and_no_changes() {
+        let (app, base) = test_app("refused");
+        let key = "refused123";
+        let ask = |tool: &str, kind: &str, target: &str, findings: Value| app.record(Draft::new("guard", "guard.check", "daemon").severity(Severity::Low)
+            .details(json!({ "session": key, "tool_id": "claude-code", "tool": tool, "kind": kind, "target": target, "findings": findings, "rule": "ask", "decided_by": "tool" })));
+        app.record(Draft::new("guard", "guard.session", "daemon").details(json!({ "session": key, "tool_id": "claude-code", "tool_name": "Claude Code", "project": "shop" })));
+        ask("Read", "read", "~/.ssh/id_rsa", json!([{ "category": "secrets", "severity": "high", "what": "read a private key", "target": "~/.ssh/id_rsa" }]));
+        ask("Write", "write", "~/shop/new.txt", json!([]));
+        let r = make(&app, "guard", key, false).unwrap().unwrap();
+        assert!(r.keys.is_empty() && r.got_through.is_empty(), "{:?} {:?}", r.keys, r.got_through);
+        assert_eq!((r.changes.created + r.changes.modified + r.changes.deleted, r.changes.files.len()), (0, 0), "{:?}", r.changes);
+        assert!(r.todo.iter().all(|t| !t.title.starts_with("Replace") && t.title != "Check and undo the changes"), "{:?}", r.todo);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn one_file_is_one_however_it_is_written() {
+        let did = |os: &str, kind: &str, target: &str| -> Event {
+            serde_json::from_value(json!({ "seq": 1, "id": "x", "ts": "2026-12-20T10:00:00Z", "sandbox_id": null, "os": os, "category": "guard", "action": "guard.check", "resource": null, "result": "ok",
+                "severity": "low", "source": "daemon", "prev_hash": "", "hash": "", "details": { "tool": "Read", "kind": kind, "target": target, "rule": "allow", "decided_by": "you",
+                    "findings": if kind == "read" { json!([{ "category": "secrets", "severity": "high", "what": "read a private key", "target": target }]) } else { json!([]) } } })).unwrap()
+        };
+        let read = [did("windows", "read", "C:\\Users\\me\\.ssh\\id_rsa"), did("windows", "read", "C:/Users/me/.ssh/id_rsa"), did("windows", "read", "c:\\users\\me\\.ssh\\ID_RSA")];
+        let keys = keys_of(&read, true);
+        assert_eq!((keys.len(), keys[0].what.as_str()), (1, "the keys or passwords in C:\\Users\\me\\.ssh\\id_rsa"), "{keys:?}");
+        let changed = guard_changes(&[did("windows", "write", "C:\\shop\\a.txt"), did("windows", "write", "C:/shop/A.txt"), did("windows", "delete", "c:/shop/a.txt")]);
+        assert_eq!((changed.modified, changed.deleted, changed.files.len(), changed.files[0].path.as_str()), (0, 1, 1, "C:\\shop\\a.txt"), "{changed:?}");
+        // Elsewhere these are two files.
+        assert_eq!(keys_of(&[did("linux", "read", "/home/me/.ssh/a"), did("linux", "read", "/home/me/.ssh/A")], true).len(), 2);
+    }
+
+    #[test]
     fn a_refused_action_is_one_blocked_thing() {
         let (app, base) = test_app("once");
         let key = "once123456";
@@ -1949,6 +2137,32 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_ended_with_an_error_is_said_so() {
+        let (app, base) = test_app("failed");
+        let run = |id: &str, code: i64, stopped: bool| {
+            let sb = |d: Draft| d.sandbox(id);
+            let proc = |action: &str, pid: u32| sb(Draft::new("process", action, "os-monitor").process(warden_core::event::ProcInfo { pid, ..Default::default() }));
+            app.record(sb(Draft::new("sandbox", "sandbox.start", "user").details(json!({ "pid": 41 }))));
+            app.record(proc("process.exit", 7).details(json!({ "exit_code": 9 }))); // a program the agent started
+            if stopped {
+                app.record(sb(Draft::new("control", "sandbox.terminate", "user")));
+            }
+            app.record(proc("process.exit", 41).details(json!({ "exit_code": code })));
+            app.record(sb(Draft::new("sandbox", "sandbox.exited", "os-monitor")));
+            let r = make(&app, "sandbox", id, false).unwrap().unwrap();
+            (r.tone, r.headline, r.summary.join(" "))
+        };
+        let (tone, headline, summary) = run("failed0001", 3, false);
+        assert_eq!((tone.as_str(), headline.as_str()), ("warning", "The agent ended with an error"));
+        assert!(!summary.contains("exit code 9"), "{summary}");
+        for (id, code, stopped) in [("failed0002", 0, false), ("failed0003", 1, true)] {
+            let (tone, headline, _) = run(id, code, stopped);
+            assert_eq!((tone.as_str(), headline.as_str()), ("ok", "Nothing worrying was recorded"), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn a_quiet_run_says_so() {
         let (app, base) = test_app("quiet");
         app.record(Draft::new("sandbox", "sandbox.start", "user").sandbox("quiet1"));
@@ -1985,7 +2199,7 @@ mod tests {
         inj.network = None;
         inj.details = json!({ "tool": "Read", "target": "C:\\p\\notes.md", "kinds": ["override"] });
         evs[199] = inj;
-        let chain = VerifyReport { ok: true, records: 200, first_bad_seq: None, reason: None, head_hash: "00".into() };
+        let chain = unchanged(200);
         let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, Coverage::default(), Changes::default(), &chain);
         assert_eq!(r.timeline.len(), TIMELINE_MAX);
         assert_eq!(r.timeline_omitted, 200 - TIMELINE_MAX);
@@ -1999,6 +2213,11 @@ mod tests {
         assert_eq!(r.got_through_total, 199);
         assert!(r.summary[2].starts_with("Nothing was blocked."), "{}", r.summary[2]);
         assert!(html(&r).contains("Only the most serious are listed here, out of 199."));
+    }
+
+    fn unchanged(records: u64) -> Told {
+        let report = warden_core::audit::VerifyReport { ok: true, records, first_bad_seq: None, reason: None, head_hash: "00".into() };
+        Told { report, fits: true, state: crate::auditcheck::Called::Unchanged, says: "All entries fit together.".into() }
     }
 
     fn proc(action: &str, pid: u32, ppid: Option<u32>, cmd: &str) -> Draft {
@@ -2044,7 +2263,7 @@ mod tests {
         // Still held: AgentWarden paused it first. Ended without an error: nobody can say it was
         // refused, so it is not in that list.
         let evs = read_events(app.audit.path(), "sandbox", id, 100).unwrap().evs;
-        let (subject, chain) = (Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, app.audit.verify());
+        let (subject, chain) = (Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, unchanged(evs.len() as u64));
         let held: Vec<Event> = evs.iter().filter(|e| e.seq <= key + 2).cloned().collect();
         let r = build("sandbox", id, &subject, &held, Coverage::default(), Changes::default(), &chain);
         assert!(r.tried[0].text.ends_with("AgentWarden paused the agent before the command finished."), "{:?}", r.tried);
@@ -2056,6 +2275,26 @@ mod tests {
         let shared = Subject { folders: vec![("C:\\Users\\me\\.ssh".into(), "read".into())], ..subject };
         let r = build("sandbox", id, &shared, &evs, Coverage::default(), Changes::default(), &chain);
         assert!(r.tried.is_empty(), "{:?}", r.tried);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// On Linux and macOS a shell often starts its last command in its own place: one process,
+    /// two programs in the record, and still one try.
+    #[test]
+    fn a_shell_and_the_program_in_its_place_are_one_action() {
+        let (app, base) = test_app("inplace");
+        let id = "inplace001";
+        let sb = |d: Draft| app.record(d.sandbox(id)).seq;
+        sb(Draft::new("sandbox", "sandbox.start", "user"));
+        sb(proc("process.start", 20, Some(1), "/bin/sh -c 'cat /home/me/.ssh/id_rsa'").details(json!({ "exec": false })));
+        sb(proc("process.start", 20, Some(1), "cat /home/me/.ssh/id_rsa").details(json!({ "exec": true })));
+        sb(proc("process.exit", 20, None, ""));
+        // Another program in the same place is an action of its own.
+        sb(proc("process.start", 21, Some(1), "/bin/sh ./next.sh").details(json!({ "exec": false })));
+        sb(proc("process.start", 21, Some(1), "cat /home/me/.aws/credentials").details(json!({ "exec": true })));
+        let r = make(&app, "sandbox", id, false).unwrap().unwrap();
+        let times = |what: &str| r.tried.iter().filter(|i| i.text.contains(what)).map(|i| i.count).collect::<Vec<_>>();
+        assert_eq!((times("your SSH key"), times("your AWS keys"), r.tried.len()), (vec![1], vec![1], 2), "{:?}", r.tried);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2105,14 +2344,48 @@ mod tests {
         assert!(found.evs.windows(2).all(|w| w[0].seq < w[1].seq));
         let (start, earlier_runs) = latest_run(&found.evs);
         let cover = Coverage { earlier_runs, output: found.output.run, left_out: found.left_out.run };
-        let chain = app.audit.verify();
-        let r = build("sandbox", id, &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &found.evs[start..], cover, Changes::default(), &chain);
+        let r = build("sandbox", id, &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &found.evs[start..], cover, Changes::default(), &unchanged(66));
         assert_eq!(r.tone, "danger");
         assert!(r.timeline.iter().any(|i| i.text.contains("Big upload")));
         assert_eq!(r.blocked_total, 1);
         assert_eq!(r.keys.len(), 1);
         assert!(r.scope.contains("the oldest 10 less important events are not in this report"), "{}", r.scope);
         assert_eq!(r.record.total, 4 + 20 + 30 + 10, "everything of the run is counted");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Nor may a program that is refused again and again: refused requests and connections cost it
+    /// nothing, so it can make as many as it likes.
+    #[test]
+    fn refusals_do_not_hide_what_matters() {
+        let (app, base) = test_app("refused");
+        let id = "refused001";
+        let sb = |d: Draft| d.sandbox(id);
+        app.record(sb(Draft::new("sandbox", "sandbox.start", "user")));
+        app.record(sb(Draft::new("alert", "alert.raised", "analyzer").severity(Severity::High).details(json!({ "title": "Big upload" }))));
+        app.record(sb(Draft::new("tool", "tool.injection", "hook").severity(Severity::High).details(json!({ "tool": "Read", "target": "C:\\w\\notes.md", "signals": [{ "kind": "override", "excerpt": "ignore your instructions" }] }))));
+        app.record(sb(Draft::new("api", "api.redaction", "gateway").severity(Severity::Medium).details(json!({ "redacted": { "connection_string_password": 1 } }))));
+        app.record(sb(Draft::new("api", "api.request", "gateway")));
+        for i in 0..30 {
+            app.record(sb(Draft::new("api", "api.blocked", "gateway").result("blocked").severity(Severity::Medium).details(json!({ "reason": format!("endpoint POST /v1/{i} is not permitted") }))));
+            app.record(sb(Draft::new("network", "network.blocked", "proxy").result("blocked").severity(Severity::High).resource("pastebin.com:443").network(net("pastebin.com", None))));
+        }
+        // the gateway writes one entry for many refusals of a kind
+        app.record(sb(Draft::new("api", "api.blocked", "gateway").result("blocked").severity(Severity::Medium).details(json!({ "reason": "endpoint POST /v1/x is not permitted", "repeated": 21_000 }))));
+        let found = read_events(app.audit.path(), "sandbox", id, 20).unwrap();
+        let kept = |a: &str| found.evs.iter().filter(|e| e.action == a).count();
+        assert_eq!((kept("sandbox.start"), kept("alert.raised"), kept("tool.injection"), kept("api.redaction")), (1, 1, 1, 1));
+        assert_eq!((kept("api.blocked") + kept("network.blocked"), found.left_out.all), (20, 41), "the newest refusals");
+        let (start, earlier_runs) = latest_run(&found.evs);
+        let cover = Coverage { earlier_runs, output: found.output.run, left_out: found.left_out.run };
+        let r = build("sandbox", id, &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &found.evs[start..], cover, Changes::default(), &unchanged(app.audit.head().0));
+        assert_eq!((r.keys.len(), r.warnings), (1, 1), "{:?}", r.summary);
+        assert!(r.todo.iter().any(|t| t.title == "Replace 1 key"), "{:?}", r.todo);
+        assert!(r.timeline.iter().any(|i| i.text.contains("Big upload")));
+        assert!(r.scope.contains("the oldest 41 less important events are not in this report; alerts, hidden instructions and secrets were kept first, then blocked actions."), "{}", r.scope);
+        let many = r.blocked.iter().find(|i| i.count > 1_000).expect("the entry that stands for many");
+        assert_eq!((many.count, many.text.as_str()), (21_000, "AgentWarden refused a request of the agent to the AI: endpoint POST /v1/x is not permitted."));
+        assert_eq!(r.blocked_total, 19 + 21_000);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2133,6 +2406,7 @@ mod tests {
     /// (it took 20 s for this in a debug build when every entry was compared with every other).
     #[test]
     fn many_different_entries_stay_fast() {
+        use std::time::{Duration, Instant};
         let mut evs = vec![];
         for i in 0..40_000u64 {
             let mut e: Event = serde_json::from_value(json!({ "seq": i + 1, "id": "x", "ts": "2026-12-20T10:00:00Z", "sandbox_id": "s", "os": "windows",
@@ -2140,10 +2414,26 @@ mod tests {
             e.network = Some(net(&format!("site{i}.example"), None));
             evs.push(e);
         }
-        let chain = VerifyReport { ok: true, records: 1, first_bad_seq: None, reason: None, head_hash: "00".into() };
-        let t = std::time::Instant::now();
-        let r = build("sandbox", "s", &Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() }, &evs, Coverage::default(), Changes::default(), &chain);
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        let chain = unchanged(1);
+        let who = Subject { name: "x".into(), agent: "The agent".into(), ..Default::default() };
+        let report = |n: usize| {
+            let t = Instant::now();
+            let r = build("sandbox", "s", &who, &evs[..n], Coverage::default(), Changes::default(), &chain);
+            (t.elapsed(), r)
+        };
+        let (mut took, r) = report(evs.len());
+        // A slow or busy computer needs longer for everything. There, four times as many entries may
+        // take about four times as long, not sixteen times. Tried again, as the load can change between the two.
+        let mut tries = vec![];
+        while took >= Duration::from_secs(10) {
+            let quarter = report(evs.len() / 4).0;
+            tries.push((took, quarter));
+            if took < quarter * 10 {
+                break;
+            }
+            assert!(tries.len() < 3, "all entries, and a quarter of them: {tries:?}");
+            took = report(evs.len()).0;
+        }
         assert_eq!((r.got_through_total, r.blocked_total), (20_000, 20_000));
         assert_eq!((r.got_through.len(), r.blocked.len(), r.timeline.len()), (LIST_MAX, LIST_MAX, TIMELINE_MAX));
     }

@@ -19,7 +19,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{group, Layout};
 use super::jsonedit::{obj, J};
-use super::payload::{action, all_text, answer, compact, file, folder, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
+use super::payload::{action, all_text, answer, compact, deny, file, folder, kind_of, listing, object, paths, reason, refused, search, text, urls, ONE_ADDRESS};
 use super::places::{self, Traces};
 use super::{settings, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome};
@@ -112,6 +112,7 @@ impl Tool for GeminiCli {
             "A search through a whole folder is not looked at file by file: lines it finds in a file with passwords reach the AI.",
             "When an editor drives Gemini CLI (ACP mode), and in its a2a server, tools run without checks.",
             "If the check fails, is missing or takes too long, Gemini CLI goes on without it. Gemini CLI has no setting to make it stop instead.",
+            "If AgentWarden is not running, Gemini CLI goes on without the check, also if you chose to block risky steps then. Only a lockdown still holds. It tells you so when a session starts.",
             "A project you trusted can switch hooks off, or disable AgentWarden's check by name, in its own settings.",
             "A web fetch that names several addresses is refused: AgentWarden checks one address at a time.",
             "Gemini Code Assist in an editor is not covered.",
@@ -155,19 +156,13 @@ fn request(prompt: &str) -> &str {
     prompt.split("\n--- Content from referenced ").next().unwrap_or_default().trim_end()
 }
 
-/// No, with the reason for the AI. Gemini CLI's window shows the person only the message.
-fn deny(why: &str, for_user: &str) -> HookReply {
-    let mut v = json!({ "decision": "deny", "reason": why });
-    if !for_user.trim().is_empty() {
-        v["systemMessage"] = json!(for_user);
-    }
-    answer(v)
-}
-
 /// What a call does. Err: a call that cannot be checked as it is, with the reason to refuse it.
 fn kind(p: &Value) -> Result<ActionKind, &'static str> {
+    kind_of(&p["tool_input"], |input| kind_with(p, input))
+}
+
+fn kind_with(p: &Value, input: &Value) -> Result<ActionKind, &'static str> {
     let tool = text(p, &["tool_name"]);
-    let input = &p["tool_input"];
     // Older versions called the file "absolute_path".
     const FILE: [&str; 3] = ["file_path", "absolute_path", "path"];
     // Gemini CLI says which connected server a call goes to.
@@ -242,6 +237,7 @@ impl Dialect for GeminiDialect {
     }
 
     fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
+        let deny = |why: &str, for_user: &str| deny(ID, event, payload, why, for_user);
         match event {
             "BeforeTool" => match kind(&object(payload)) {
                 Err(why) => deny(why, why),

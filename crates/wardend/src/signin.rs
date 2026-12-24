@@ -4,6 +4,8 @@
 //! within [`LASTS`], and is worth nothing afterwards. Someone who reads the process list in the
 //! moment before the browser uses the code could still be faster; the browser then says that it
 //! is not signed in.
+use std::io::IsTerminal;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -51,6 +53,24 @@ fn take_at(app: &App, code: &str, now: Instant) -> bool {
     codes.retain(|c| now.saturating_duration_since(c.made) < LASTS);
     let found = codes.iter().position(|c| ct_eq(c.code.as_bytes(), code.as_bytes()) && c.token == app.tokens.user);
     found.map(|i| codes.remove(i)).is_some()
+}
+
+/// What the daemon prints about the dashboard when it starts. The link that signs in is only for a
+/// terminal, where the person sees it and nobody else. Everywhere else the output is kept: systemd
+/// puts it into the system's journal, which the groups adm and systemd-journal may read too. Every
+/// user of the computer reaches 127.0.0.1, and the link signs in until the daemon starts again.
+/// (Windows as before: the log is in the data folder, which is closed to other users.)
+pub fn startup_line(app: &App, url: &str) -> String {
+    let setup = std::env::current_exe().ok().map(|p| p.with_file_name("setup.sh")).filter(|p| p.is_file());
+    line(url, &app.tokens.user, cfg!(windows) || std::io::stdout().is_terminal(), setup.as_deref())
+}
+
+fn line(url: &str, token: &str, terminal: bool, setup: Option<&Path>) -> String {
+    match setup {
+        _ if terminal => format!("Dashboard: {url}/auth?t={token}"),
+        Some(s) => format!("Dashboard: {url} (to open it: {} --open)", crate::agents::quote_arg(&s.display().to_string())),
+        None => format!("Dashboard: {url} (its link that signs in is shown only in a terminal)"),
+    }
 }
 
 /// `POST /api/dashboard/link`: for a program that has the token (setup.sh) and opens the browser.
@@ -108,6 +128,20 @@ mod tests {
         assert_eq!((st, h.get(header::LOCATION).unwrap().to_str().unwrap()), (StatusCode::SEE_OTHER, "/"));
         assert!(h.get(header::SET_COOKIE).unwrap().to_str().unwrap().contains(&user));
         assert_eq!(send(&r, "GET", &format!("/auth?c={code}"), None).await.0, StatusCode::UNAUTHORIZED, "works once");
+    }
+
+    #[test]
+    fn the_link_that_signs_in_is_printed_only_in_a_terminal() {
+        let (url, token, setup) = ("http://127.0.0.1:7878", "5ec2e7", Path::new("/home/me/a b/setup.sh"));
+        assert_eq!(line(url, token, true, Some(setup)), "Dashboard: http://127.0.0.1:7878/auth?t=5ec2e7");
+        for s in [None, Some(setup)] {
+            let l = line(url, token, false, s);
+            assert!(l.starts_with("Dashboard: http://127.0.0.1:7878 (") && !l.contains(token) && !l.contains("auth"), "{l}");
+            assert_eq!(l.contains("/home/me/a b/setup.sh") && l.ends_with(" --open)"), s.is_some(), "{l}");
+        }
+        // This test's own output is what a daemon's is under systemd: no terminal.
+        let app = crate::api::test_app_for("signin-line");
+        assert!(cfg!(windows) || std::io::stdout().is_terminal() || !startup_line(&app, url).contains(&app.tokens.user));
     }
 
     #[test]

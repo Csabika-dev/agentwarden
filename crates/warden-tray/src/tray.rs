@@ -36,7 +36,7 @@ enum Cmd {
     StopSandboxes,
     Lockdown(bool),
     Quit,
-    /// Windows is signing out or shutting down: do not start the daemon again.
+    /// Windows is signing out or shutting down: stop the daemon in order, and do not start it again.
     Ending,
 }
 
@@ -47,6 +47,8 @@ struct Shared {
     notes: Vec<Note>,
     open: Option<String>,
     done: bool,
+    /// What there is to do at a sign-out is done.
+    ended: bool,
 }
 
 struct Ui {
@@ -308,6 +310,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_ENDSESSION => {
             if wparam != 0 {
                 ui.send(Cmd::Ending);
+                // When this returns, Windows may end this program and the daemon at once. The
+                // worker answers a little later than the daemon when it was busy.
+                let began = Instant::now();
+                while !ui.shared.lock().unwrap().ended && began.elapsed() < daemon::SIGN_OUT_WAIT + Duration::from_millis(400) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
             0
         }
@@ -377,7 +385,7 @@ impl Worker {
         self.publish(Conn::Stopping, vec![]);
         if self.daemon.ours() {
             log(&self.cfg.data, "stopping the AgentWarden daemon");
-            let how = self.daemon.stop();
+            let how = self.daemon.stop(false);
             log(&self.cfg.data, &format!("the daemon was asked to stop: {how}"));
         }
         ui().shared.lock().unwrap().done = true;
@@ -531,6 +539,11 @@ impl Worker {
             Cmd::Ending => {
                 self.ending = true;
                 log(&self.cfg.data, "Windows is signing out or shutting down");
+                if self.daemon.ours() {
+                    let how = self.daemon.stop(true);
+                    log(&self.cfg.data, &format!("the daemon was asked to stop: {how}"));
+                }
+                ui().shared.lock().unwrap().ended = true;
             }
             Cmd::Quit => {}
         }

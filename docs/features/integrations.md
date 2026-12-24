@@ -193,24 +193,66 @@ The list is worked out fresh each time it is requested. A tool counts as protect
   but has another matcher, a word added after the command or `"async": true` may check nothing, so it is
   reported as changed and not counted;
 - the program the entries point to exists;
-- no setting of the tool switches hooks off;
+- no setting of the tool switches hooks off, and the tool does not ignore its settings file (below for Claude Code);
 - for Codex: Codex holds an approval for each entry as it is now (see below).
 
 Otherwise the row says "Needs your attention" with the reason and the next step. Three kinds are told
 apart: something that worked and stopped (recorded once as `integration.broken`, not once per look at the
 list), a step only you can take (Codex's approval), and a check that still runs but is out of date (written
-for another profile, pointing at another copy of AgentWarden, or new entries that wait for Codex's approval
-while the one that checks each step is approved). In the last case `level` stays what it was, because the
-tool is still checked.
+for another profile, or new entries that wait for Codex's approval while the one that checks each step is
+approved). In the last case `level` stays what it was, because the tool is still checked: it counts as
+protected, lockdown reaches it, and the Protection page offers *Protect again* instead of a warning that
+nothing is checked. That is how it is after you change to Strict or back.
+
+An entry that starts another copy of AgentWarden (a second installation, or a folder you unpacked) is not
+this copy's check. If that copy is running, it decides and asks; if it is not, nobody does. The row says
+which of the two it is, `level` is `none`, and *Protect* points the tool at this copy.
+
+AgentWarden's own demo (`Demo.ps1`) runs beside the AgentWarden you use, with data of its own. It leaves
+your AI tools alone: the list says so for every tool, every request that would change one is refused with
+409, and it does not write the file that tells the hook program where to ask.
 
 AgentWarden remembers which tools you protected (`<data>/integrations/protected.txt`). If the entries of
 such a tool are gone without "Remove protection" (the tool rewrote its settings, an old copy of the file
 was put back, or something wanted the check out of the way), the row does not fall back to "Not protected"
 without a word: it says the check is no longer there, and that is recorded as `integration.broken`.
 
-There is no background watcher. A problem is noticed when something asks for the list, which the
-Protection page does while it is open. Another part of the service that wants it noticed sooner can call
-`integrations::list(app)` on a timer.
+A problem is noticed when something asks for the list. The light is made from it, so an open dashboard and, on
+Windows, the icon next to the clock do that every few seconds. There is no other watcher: on Linux and macOS nothing is
+noticed while no dashboard is open.
+
+### Claude Code without AgentWarden
+
+Claude Code decides which hooks it runs. Two things make it run none of AgentWarden's. Both turn the light yellow,
+with the file and what to do in it. What follows was tried with the real Claude Code 2.1.337 on Windows
+([the list](../tool-facts/claude.md#tried-with-the-real-program-when-no-hook-runs)).
+
+**Your own settings file.** Claude Code ignores the whole file, and with it every hook, when the file says
+`"disableAllHooks": true`, when it is not strict JSON (one comment or one comma too many is enough), and when one of
+many values has the wrong form. AgentWarden's own reader forgives comments and commas, so it reads the file once more
+the way Claude Code does (`claudefile.rs`). The tool then "needs your attention", and `gap` says in one sentence why
+nothing is checked. What Claude Code accepts stays quiet: a byte order mark, UTF-16 with one, a name it does not know,
+a permission rule with a typing mistake. AgentWarden itself writes only into a file that is saved as UTF-8.
+
+**A project's settings.** `"disableAllHooks": true` in `.claude/settings.json` or `.claude/settings.local.json` of the
+folder Claude Code is started in goes before your own settings (and the local file before the other one). No hook runs
+there, so nothing tells AgentWarden. It looks by itself (`projects.rs`):
+
+- *At which projects*: those of its own sessions and project checks, the home folder, the folders Claude Code worked in
+  lately (its session files in `~/.claude/projects` say where they began), and those in its list `~/.claude.json`. At
+  most 300.
+- *How*: in the background, at most every ten seconds, while something asks for the light. It reads only those two
+  files, only to find that setting, and only up to 4 MB (a larger one is named as too large to read). It follows a
+  link only inside the project. On Windows it stays on this computer's own disks; on Linux and macOS a network disk that
+  is mounted counts as one. A folder that does not answer for 20 seconds is left out until it does.
+- *What you see*: the light names the project, and "Needs your decision" has a row with the file and the line. The tool
+  stays "Protected", because it is checked everywhere else, and Protect would change nothing in that project.
+- **This is on purpose** takes the project out of the light. Its name stays under the tool, and "Details and limits"
+  has **Warn me again**. The folders you chose are in `<data>/integrations/on-purpose.txt`.
+- When the setting is gone, the warning goes by itself.
+
+If you may not change the project's file, write `{ "disableAllHooks": false }` into its `.claude/settings.local.json`:
+that one goes first, and Claude Code is checked there again.
 
 ### Codex's approval
 
@@ -235,10 +277,11 @@ Codex can then not edit those settings files for you either; you change them you
 
 | Request | Answer |
 |---|---|
-| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `update`, `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint` |
+| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `too_old` (why Protect would refuse the version that is installed, or null), `update`, `gap` (why the tool works without AgentWarden everywhere, or null), `unchecked` (the projects in which it does: `[{name, folder, file, line, on_purpose}]`; `name` is empty for the home folder, `line` is null for a file too large to read), `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint`, `why` (what the state means in one sentence where the status alone would mislead, or null) |
 | `POST /api/integrations/{id}/preview` `{skill, remove}` | `{files: [{path, exists, before, after}]}`; secrets hidden; nothing is written |
 | `POST /api/integrations/{id}/protect` `{skill}` | the tool's entry |
 | `POST /api/integrations/{id}/unprotect` `{skill}` | the tool's entry |
+| `POST /api/integrations/{id}/on-purpose` `{folders, on_purpose}` | the tool's entry; only folders that are in `unchecked` (409 otherwise) |
 | `POST /api/integrations/protect` `{ids, skill}` | `[{id, ok, error}]`; without `ids`: every installed tool |
 
 `status` is `protected`, `off`, `not_installed`, `needs_attention` or `not_supported`. `level` is what is in
@@ -247,7 +290,8 @@ reach for that tool. `skill` defaults to `true`. Only the dashboard user may cha
 
 For other parts of the daemon: `integrations::dialect(id)`, `integrations::hold_seconds(id)` (how long
 Guard mode may hold a tool's hook while it asks you), `integrations::managed_paths()` (the files and
-folders above, for self-protection) and `integrations::list(app)`.
+folders above, for self-protection), `integrations::list(app)` and `integrations::checked_and_waiting(&list)`
+(the tools that are checked right now, and those that need something from you; a tool can be both).
 
 ### Events
 
@@ -256,6 +300,8 @@ folders above, for self-protection) and `integrations::list(app)`.
 | `integration.protected` | something was written for a tool | `tool_id`, `tool`, `files`, `skill`, `level`, `status`, `next_step`; `failed` if a later file could not be written |
 | `integration.removed` | AgentWarden's entries were taken out | `tool_id`, `tool`, `files`, `skill`; `failed` if a later file could not be changed |
 | `integration.broken` | protection that was set up stopped working | `tool_id`, `tool`, `problem`, `next_step` |
+| `integration.project_off` | a project was found in which the tool works without AgentWarden (not again until that has ended or the service was restarted) | `tool_id`, `tool`, `project`, `file`, `line` |
+| `integration.on_purpose` | you said that this is on purpose, or took it back | `tool_id`, `tool`, `project`, `file`, `on_purpose` |
 
 `hz_integrations.rs` turns them into sentences such as "You switched on protection for Gemini CLI:
 AgentWarden now checks what it does before it happens. Some gaps remain; the Protection page lists them."
@@ -293,8 +339,18 @@ AgentWarden now checks what it does before it happens. Some gaps remain; the Pro
 - **Hooks are a courtesy of the tool.** A tool decides when to run its hooks. Each tool has situations
   where it runs none (an untrusted folder, a special mode, a setting in a project). Those are listed per
   tool on the page. Hook-based protection is weaker than a sandbox.
+- **Claude Code can be made to work without AgentWarden**, and AgentWarden can only say so. After a first start in a
+  new folder it says so when Claude Code has begun to write that session down (within ten seconds or so in our tests),
+  so the first steps there may be over by then. It does not see: start options that leave your settings out (`--bare`,
+  `--safe-mode`, `--setting-sources` without `user`) and the variable `CLAUDE_CODE_SIMPLE` at a start, an
+  organization's settings, a `.claude` folder that is a link to a place outside the project, and wrong values that it
+  does not know to be wrong.
 - **If the check fails, most tools go on.** A missing program, a crash or a time-out lets the step through,
   except in the Strict profile, and Gemini CLI and Antigravity have no "stop instead" setting at all.
+- **While AgentWarden is not running, every tool goes on unchecked.** Only for Claude Code can you choose to have
+  risky steps blocked then. Claude Code and Gemini CLI tell you so when a session starts, and Codex in the terminal
+  when you send the first request (`codex exec` does not). In Copilot, Cursor, Antigravity and Grok Build nothing
+  tells you.
 - **Four tools were tried with the real program, in one version each**: Claude Code 2.1.337, Codex 0.180.0,
   Copilot CLI 1.0.129 and Gemini CLI 0.74.1, in a terminal on Windows and with a script in the place of the AI. On
   Linux and macOS only Claude Code was.

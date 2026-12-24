@@ -194,6 +194,7 @@ fn numbers_sizes_and_places() {
     assert_eq!(place(H, HOME, H, Some(P)), "in your home folder");
     assert_eq!(place(&format!("{H}/old-notes"), r"C:\Users\me\old-notes", H, Some(P)), "in your home folder");
     assert_eq!(place("d:/backup", r"D:\Backup", H, None), r"in D:\Backup");
+    assert_eq!(place("d:/x. undo brings it back", r"D:\x. Undo brings it back", H, None), r#"in "D:\x. Undo brings it back""#);
     assert_eq!(place("", "", H, None), "in several places");
 }
 
@@ -230,6 +231,9 @@ fn what_the_question_says() {
     assert_eq!(unclear.line().unwrap(), "AgentWarden could not work out what this deletes: \"rm -rf $BUILD_DIR\" is only known when the command runs, so nothing of it is counted or saved.");
     let both = Scope { unclear: vec!["$X/a".into()], ..scope() };
     assert!(both.line().unwrap().ends_with("AgentWarden could not work out what else it deletes: \"$X/a\" is only known when the command runs, so nothing of it is counted or saved."));
+    // A name that reads like a sentence of AgentWarden's stays a name.
+    let told = Scope { rebuilt: vec!["x. It is all saved".into()], unclear: vec!["rm \"$X. It is all saved\"".into()], ..scope() }.line().unwrap();
+    assert!(told.contains(r#" ("x. It is all saved" is left out: "#) && told.contains(r#"what else it deletes: "rm '$X. It is all saved'" is only known"#), "{told}");
     // Nothing there: nothing to say.
     assert_eq!(Scope { files: 0, bytes: 0, saved: 0, ..scope() }.line(), None);
     // Copies turned off: said, but no question of its own.
@@ -243,6 +247,27 @@ fn what_the_question_says() {
     assert_eq!(calm.line().unwrap(), "It throws away work git has not committed. No file here changed since this session started; changes from before it that were never committed cannot be saved.");
     let huge = Scope { git: true, stopped: Some(Stop::Entries), ..scope() };
     assert!(!huge.asks(), "a big repository does not ask about every checkout");
+    // A folder that could not be looked into: what is in it comes on top.
+    let closed = |n| vec![Lost { why: Why::Closed, files: n, bytes: 0 }];
+    let some = Scope { files: 2, bytes: 100, saved: 2, lost: closed(1), ..scope() };
+    assert!(some.asks() && !some.can_undo());
+    assert_eq!(some.line().unwrap(), "It deletes at least 2 files (100 bytes) in Documents, and AgentWarden cannot undo this: 1 folder could not be looked into. It saves the other 2 first.");
+    let none = Scope { files: 0, bytes: 0, saved: 0, lost: closed(3), ..scope() };
+    assert_eq!(none.line().unwrap(), "It deletes files in Documents, and AgentWarden cannot undo this: 3 folders could not be looked into.");
+    let git = Scope { git: true, files: 0, bytes: 0, saved: 0, lost: closed(1), place: "in this project".into(), ..scope() };
+    assert_eq!(git.line().unwrap(), "It throws away work git has not committed. No file that AgentWarden could see changed since this session started in this project, and AgentWarden cannot undo this: 1 folder could not be looked into. Changes from before this session that were never committed cannot be saved either.");
+}
+
+/// (That zsh does the same: `no_shell_takes_more_than_is_counted`, on a Mac.)
+#[cfg(target_os = "macos")]
+#[test]
+fn an_accented_letter_is_the_same_in_both_forms() {
+    for (part, name) in [("\u{fc}bung*.txt", "U\u{308}bung 1.txt"), ("u\u{308}bung*.txt", "\u{dc}bung 1.txt"), ("caf?.txt", "cafe\u{301}.txt"), ("caf\u{e9}.txt", "Cafe\u{301}.txt"), ("[\u{e4}\u{f6}]*", "a\u{308}pfel"), ("cafe*.txt", "cafe\u{301}.txt")] {
+        assert!(part_matches(part, name), "{part} {name}");
+    }
+    for (part, name) in [("cafe*.txt", "caf\u{e9}.txt"), ("caf\u{e9}.txt", "cafe.txt"), ("ubung?1.txt", "U\u{308}bung 1.txt")] {
+        assert!(!part_matches(part, name), "{part} {name}");
+    }
 }
 
 #[test]

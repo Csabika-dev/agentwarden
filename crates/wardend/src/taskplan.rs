@@ -125,7 +125,7 @@ fn number_of(task: &str) -> u64 {
 }
 
 fn strict(app: &AppRef) -> bool {
-    crate::guard::settings(app).map(|c| c.profile == "strict").unwrap_or(false)
+    crate::guard::settings(app).profile == "strict"
 }
 
 fn ids(cats: &[Category]) -> Vec<Value> {
@@ -141,6 +141,9 @@ fn record(app: &AppRef, e: &Entry) {
     });
     if !p.proposed.is_empty() {
         details["proposed"] = json!(p.proposed);
+    }
+    if !p.ruled_out.is_empty() {
+        details["ruled_out"] = json!(p.ruled_out);
     }
     app.record(Draft::new("guard", "guard.plan", "daemon").details(details));
 }
@@ -296,10 +299,6 @@ pub fn usual_installs(app: &AppRef, s: &SessionView, a: &Action, findings: &[Fin
 
 struct PlanAdviser;
 
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
-}
-
 /// A reason of this adviser without the sentence that only names a push ("Claude Code wants
 /// to …", for the question's title), for when the publish rules name it better.
 pub fn without_name<'a>(reason: &'a str, tool: &str) -> &'a str {
@@ -325,7 +324,7 @@ fn edits_project(app: &AppRef, a: &Action, s: &SessionView) -> bool {
     if !matches!(a.kind, ActionKind::Write { .. } | ActionKind::Shell { .. }) {
         return false;
     }
-    let cfg = crate::guard::settings(app).unwrap_or_default();
+    let cfg = crate::guard::settings(app);
     let ctx = crate::guard::context_for(app, &s.key, false, vec![], s.cwd.as_deref());
     let mut a = a.clone();
     // Without a folder of its own the action is in the session's, checked as a plain folder.
@@ -405,14 +404,13 @@ impl Adviser for PlanAdviser {
             // The fixed rules have nothing to say, so the question has to say what this is.
             match outside.first() {
                 Some(f) if pushed.as_ref().is_some_and(|p| std::ptr::eq(p, *f)) => reason.push_str(&format!("{} wants to {}. ", warden_core::guard::tool_name(&a.app), f.what)),
-                Some(f) if !f.target.is_empty() => reason.push_str(&format!("This would {} ({}). ", short(&f.what, 120), short(&f.target, 80))),
-                Some(f) => reason.push_str(&format!("This would {}. ", short(&f.what, 120))),
+                Some(f) => reason.push_str(&warden_core::guard::words::this_would(&f.what, &f.target)),
                 None => {}
             }
         }
         // A package AgentWarden does not know is a better reason than that nobody asked for one. (Where
         // the fixed rules ask about this install themselves, the question says so already.)
-        let quiet = |f: &Finding| crate::guard::settings(app).is_ok_and(|cfg| warden_core::guard::rule_of_finding(&cfg, f) == Rule::Allow);
+        let quiet = |f: &Finding| warden_core::guard::rule_of_finding(&crate::guard::settings(app), f) == Rule::Allow;
         let unknown = news.as_ref().filter(|n| called_for || refuse || quiet(n.finding)).map_or("", |n| n.unknown.as_str());
         let mut named: Vec<&str> = in_plans.iter().filter(|c| unknown.is_empty() || **c != Category::Install).map(|c| words_of(*c)).collect();
         if edits {
@@ -499,7 +497,7 @@ mod tests {
         assert!(PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).is_none());
 
         let line = prompt(&app, "k1", "claude-code", "Fix the failing test").unwrap().line;
-        assert!(line.starts_with("For this task: edit files in this project.") && line.contains("deleting"), "{line}");
+        assert!(line.starts_with("For this task: edit files in this project.") && line.contains("bigger deletes"), "{line}");
         let a = PlanAdviser.advise(&app, &v, &shell("rm -rf fixtures"), &rm).unwrap();
         assert_eq!((a.floor, a.key.as_str()), (Rule::Ask, "plan:delete"));
         assert!(a.reason.starts_with("This would delete a file or folder in the project (x). Deleting files is not part of what you asked for in this task (working on existing code)."), "{}", a.reason);

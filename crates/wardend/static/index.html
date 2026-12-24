@@ -306,7 +306,7 @@ fieldset > legend { padding: 0; margin-bottom: 6px; }
 .chip-suggest { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px dashed var(--border-strong); background: transparent; color: var(--muted); cursor: pointer; font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
 .chip-suggest:hover { color: var(--accent-strong); border-color: var(--accent); }
 .chip-suggest svg { width: 12px; height: 12px; }
-.grant-row { display: grid; grid-template-columns: minmax(0,1fr) 130px auto; gap: 8px; align-items: start; }
+.grant-row { display: grid; grid-template-columns: minmax(0,1fr) 150px auto; gap: 8px; align-items: start; }
 .agent-opts { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .agent-opt { position: relative; }
 .agent-opt input { position: absolute; opacity: 0; }
@@ -382,9 +382,9 @@ dialog::backdrop { background: rgba(5,7,10,.62); }
 .term { background: #0a0c0f; color: #d6dae0; font: 12.5px/1.5 var(--mono); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; height: calc(100vh - 330px); min-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .term .ln { display: block; }
 .term .ln.err { color: #ff9b94; }
-.term .ln .ts { color: #59616d; user-select: none; margin-right: 10px; }
+.term .ln .ts { color: #8a929f; user-select: none; margin-right: 10px; }
 .tl-min { margin-top: 14px; }
-.tl-min > h4 { position: sticky; top: 0; background: var(--bg); padding: 6px 0; z-index: 1; font-variant-numeric: tabular-nums; }
+.tl-min > h3 { font-size: 13px; color: var(--muted); position: sticky; top: 0; background: var(--bg); padding: 6px 0; z-index: 1; font-variant-numeric: tabular-nums; }
 .tl-list { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--border); }
 .tl-item { position: relative; border-radius: var(--radius-sm); }
 .tl-item > .rec-row { grid-template-columns: 72px 18px minmax(0,1fr) auto 16px; padding: 4px 8px; border-radius: var(--radius-sm); } .tl-item > .rec-row .said { font-size: 13px; }
@@ -742,6 +742,7 @@ window.addEventListener('blur', releasePtr);
 window.addEventListener('click', () => { if (ptrHeld) { ptrHeld = false; clearTimeout(ptrTimer); } }, true);
 window.addEventListener('click', () => { if (deferredRenders.size) releasePtr(); });
 const gated = fn => { const g = () => { if (ptrHeld) { deferredRenders.add(g); return; } deferredRenders.delete(g); fn(); }; return g; };
+let offKey = null; // the button that had the focus and is switched off while it works
 function preserveFocus(container, fn) {
   const a = document.activeElement;
   const inside = a && a !== container && container.contains(a);
@@ -751,9 +752,13 @@ function preserveFocus(container, fn) {
   let sel = null;
   try { if (key && typeof a.selectionStart === 'number') sel = [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch { /* not a text control */ }
   fn();
-  if (!inside) return;
+  if (!inside) {
+    if (offKey && focusLost()) { const m = container.querySelector(`[data-fkey="${CSS.escape(offKey)}"]`); if (m && !m.disabled) { m.focus({ preventScroll: true }); offKey = null; } }
+    return;
+  }
   const n = key ? container.querySelector(`[data-fkey="${CSS.escape(key)}"]`) : null;
   if (n) {
+    offKey = n.disabled ? key : null;
     if (n !== document.activeElement) n.focus({ preventScroll: true });
     if (sel && n !== a) try { n.setSelectionRange(sel[0], sel[1], sel[2] || 'none'); } catch { /* not a text control */ }
     return;
@@ -988,7 +993,8 @@ function describeLocal(e) {
     case 'audit.write_failed': return `WARNING: couldn't write to the audit log${d.error ? ': ' + d.error : ''}. Records from #${d.first_unwritten_seq ?? '?'} are held in memory`;
     case 'audit.write_recovered': return `Audit log writes recovered${Number(d.dropped_records) > 0 ? `; ${fmtNum(d.dropped_records)} record${Number(d.dropped_records) === 1 ? ' was' : 's were'} lost` : '; all delayed records were written'}`;
     case 'audit.head_mismatch': return `WARNING: the audit log does not match its saved checkpoint${d.problem ? ': ' + d.problem : ''}`;
-    case 'audit.head_missing': return 'The audit log has no saved checkpoint yet (first start of this version); earlier truncation cannot be detected';
+    case 'audit.head_missing': return `WARNING: the audit log's saved checkpoint is missing${d.problem ? ': ' + d.problem : ''}`;
+    case 'audit.file_replaced': return `WARNING: a file of the activity record was deleted, moved or replaced while AgentWarden was running. AgentWarden wrote it again. ${d.complete === false ? 'Entries are missing: a part of it had been removed before' : 'No entry is missing'}`;
     default: {
       if (e.action && e.action.startsWith('sandbox.')) {
         const verb = { create: 'Sandbox created', start: 'Agent started', exited: 'Agent exited', pause: 'Sandbox paused', resume: 'Sandbox resumed', terminate: 'Agent terminated', destroy: 'Sandbox destroyed', snapshot: 'Snapshot taken', restore: 'Snapshot restored', revoke: 'Permissions revoked' }[e.action.slice(8)];
@@ -1039,13 +1045,16 @@ function fixFor(err) {
   if (err.status >= 500) return 'Something went wrong inside AgentWarden. Try again. If it keeps happening, look at wardend.log in AgentWarden\'s data folder.';
   return 'Try again in a moment.';
 }
-async function act(what, fn, okMsg) {
+// What to do when an agent does not start.
+const startHelp = kind => kind === 'command' ? 'The command of a sandbox cannot be changed. Create a new sandbox with the right one and delete this one.' : 'Solve this, then start the agent again.';
+// fix: (err) => what to do about it, where the general advice does not fit.
+async function act(what, fn, okMsg, fix) {
   try {
     const r = await fn();
     if (okMsg) toast('ok', okMsg);
     return r === undefined ? true : r;
   } catch (err) {
-    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, fixFor(err)); // 401: the banner explains it
+    if (err.status !== 401) toast('error', `Couldn't ${what}`, err.message, (fix && fix(err)) || fixFor(err)); // 401: the banner explains it
     if (err.status === 404) refreshSandboxes();
     return null;
   }
@@ -1157,7 +1166,7 @@ async function pollStatus() {
   // is asked for once, and again when it has read everything anew.
   const now = recordState();
   if (now.state === 'changed' && (!S.verify || was.state !== 'changed' || was.checked !== now.checked)) verifyAudit(false);
-  renderPills(); renderStopAll();
+  renderName(); renderPills(); renderStopAll();
   if (S.view === 'system' || S.view === 'record' || S.tab === 'alerts' || S.tab === 'audit') updateMounted();
 }
 async function refreshSandboxes() {
@@ -1224,7 +1233,10 @@ async function verifyAudit(asked) {
     if (asked) {
       await pollStatus();
       const p = recordProblem();
-      if (p) toast('error', p.title, p.text, p.todo);
+      const told = S.verify.state;
+      if (p) toast(p.tone === 'warn' ? 'warn' : 'error', p.title, p.text, p.todo);
+      else if (recordState().state === 'gap') toast('info', RECORD_GAP, recordCompared('known'));
+      else if (told && told !== 'unchanged') toast('info', told === 'not_confirmed' ? 'The entries fit together' : 'The record is still being checked', S.verify.says);
       else toast('ok', 'The record is unchanged', `${fmtNum(S.verify.records)} entries checked.`);
     }
   } catch (err) {
@@ -1234,38 +1246,60 @@ async function verifyAudit(asked) {
   renderPills();
   if (S.tab === 'audit' || S.view !== 'sandbox') updateMounted();
 }
-/** What the service says about the activity record: unchanged, changed, checking (not read through yet since the start) or unknown (no answer yet). checked: when all of it was last read. */
+/** What the service says about the activity record: unchanged, gap (unchanged, but entries are missing from before, and the person knows), changed, unclear (needs a look), unconfirmed (nothing to compare it with), checking (not read through and compared yet since the start) or unknown (no answer yet). known: the person said that they know what is wrong. checked: when all of it was last read; read: the last entry that was there then. */
 function recordState() {
   const a = (S.status && S.status.audit) || {};
-  return { state: { intact: 'unchanged', changed: 'changed', checking: 'checking' }[a.state] || 'unknown', bytes: a.bytes, entries: a.seq, checked: a.checked || null };
+  return { state: { intact: 'unchanged', gap: 'gap', changed: 'changed', unclear: 'unclear', unconfirmed: 'unconfirmed', checking: 'checking' }[a.state] || 'unknown', known: a.known === true, bytes: a.bytes, entries: a.seq, checked: a.checked || null, read: a.checked_seq };
 }
+const RECORD_GAP = 'Unchanged, apart from what you know about';
+/** What the comparison with the fingerprints outside said, when its result was this one: mismatch, unclear, unconfirmed; gone: entries are missing; away: its file was taken away; known: what the person knows about. Else ''. */
+const recordCompared = state => {
+  const C = AW.auditcheck || {};
+  return state === 'known' ? (C.known ? C.known().join(' ') : '') : state === 'gone' || state === 'away' ? (C[state] ? C[state]() : '') : C.said ? C.said(state) : '';
+};
 /**
- * What is wrong with the record, null while nothing is known to be: { pill, title, text, todo, why }.
- * why is the service's own, technical reason. The service calls a record "changed" as well while
- * new entries do not reach the disk; nobody changed anything then, so that is said differently.
+ * What is wrong with the record, null while nothing is known to be: { pill, title, text, todo, why }, and tone: 'warn'
+ * when it can have a harmless reason; known: the person knows, so it is no alarm. why is the service's own, technical reason.
+ * The service calls a record "changed" as well while new entries do not reach the disk; nobody changed anything then, so that
+ * is said differently.
  */
 function recordProblem() {
-  if (recordState().state !== 'changed') return null;
+  const { state: st, known } = recordState(), told = 'You said that you know about this.';
+  // Red like the light, although the entries are what they were: somebody may have wanted them gone.
+  if (st === 'unclear' && recordCompared('away')) {
+    return { known, pill: 'Activity record needs a look', title: 'The file of the record was taken away', text: recordCompared('away'), why: '',
+      todo: known ? told : 'If you know the reason, say so in Settings. If not, export the record now and keep the file.' };
+  }
+  if (st === 'unclear') {
+    return { known, tone: 'warn', pill: 'Activity record needs a look', title: 'The record needs a look', why: '',
+      text: recordCompared('unclear') || 'It does not fit the fingerprints that AgentWarden keeps outside its folder.', todo: known ? told : 'Settings shows what was compared. If you know the reason, say so there.' };
+  }
+  if (st !== 'changed') return null;
   const v = S.verify && S.verify.ok === false ? S.verify : {}, why = String(v.reason || ''), n = v.first_bad_seq;
   if (/writes have been failing|not written to disk/.test(why)) {
     return { pill: 'Activity record not complete', title: 'The record is not complete', why,
       text: `AgentWarden cannot write down what happens. ${n != null ? `The entries from #${n} on` : 'New entries'} wait in memory and are lost when it stops.`,
       todo: 'Check that the disk is not full and that AgentWarden\'s data folder can be written.' };
   }
-  const compared = AW.auditcheck && AW.auditcheck.changed && AW.auditcheck.changed(); // the comparison with the fingerprints outside knows more
-  const text = compared || (/does not match its hash/.test(why) ? `Entry #${n} is not as AgentWarden wrote it.`
+  if (recordCompared('gone')) {
+    return { known, pill: 'Activity record not complete', title: 'Entries of the record are missing', text: recordCompared('gone'), why: '',
+      todo: known ? told : 'Export the record now and keep the file. If you know the reason, say so in Settings.' };
+  }
+  const text = recordCompared('mismatch') || (/does not match its hash/.test(why) ? `Entry #${n} is not as AgentWarden wrote it.`
     : /sequence|prev_hash/.test(why) ? `Something was removed, added or moved before entry #${n}.`
     : /could not be read|not valid JSON/.test(why) && n != null ? `Entry #${n} cannot be read.`
     : /removed from the end/.test(why) ? 'Entries are missing at its end, or the file was replaced.'
-    : 'It does not fit what AgentWarden noted about it.');
-  return { pill: 'Activity record changed', title: 'The record was changed or damaged', text, why,
-    todo: 'Export the record now and keep the file.' + (n != null ? ` Entries after #${n} may have been changed as well.` : '') };
+    : v.says || 'It does not fit what AgentWarden noted about it.');
+  return { known, pill: 'Activity record changed', title: 'The record was changed or damaged', text, why: why === text ? '' : why,
+    todo: known ? told : 'Export the record now and keep the file.' + (n != null ? ` Entries after #${n} may have been changed as well.` : '') };
 }
-/** Its size and the last check in words: "200,000 entries (189 MB), checked 2 minutes ago". */
+/** Its size and the last check in words: "200,000 entries (189 MB), checked 2 minutes ago", or, when more were written since, "78 entries (57 KB), the first 12 checked 5 minutes ago, 66 written since". */
 function recordFacts() {
   const r = recordState();
   const ago = fmtWas(r.checked).replace(/^(\d+) (s|min|h) ago$/, (_, n, u) => `${n} ${{ s: 'second', min: 'minute', h: 'hour' }[u]}${n === '1' ? '' : 's'} ago`);
-  return [recordSize(r), r.state === 'checking' ? 'being checked' : r.checked ? 'checked ' + ago : 'not checked yet'].filter(Boolean).join(', ');
+  const newer = ['unchanged', 'gap', 'unconfirmed'].includes(r.state) && r.read < r.entries ? r.entries - r.read : 0;
+  const checked = !newer ? 'checked ' + ago : r.read ? `the first ${r.read === 1 ? 'one' : fmtNum(r.read)} checked ${ago}, ${fmtNum(newer)} written since` : `written since the check ${ago}`;
+  return [recordSize(r), r.state === 'checking' ? 'being checked' : r.checked ? checked : 'not checked yet'].filter(Boolean).join(', ');
 }
 const recordSize = r => (r.entries == null ? '' : `${fmtNum(r.entries)} ${r.entries === 1 ? 'entry' : 'entries'}${r.bytes ? ` (${fmtBytes(r.bytes)})` : ''}`);
 function refreshAll() {
@@ -1465,8 +1499,16 @@ function timelinePush(e) {
 
 // ---------------------------------------------------------------- chrome rendering
 const renderChrome = gated(() => { renderSidebar(); renderPills(); renderStopAll(); renderHeader(); renderTabs(); });
+/** Demo.ps1 runs a copy with data of its own, which looks just like the one a person uses. */
+const isDemo = () => !!(S.status && S.status.demo);
+let nameSaid = null;
+function renderName() {
+  if (nameSaid === isDemo()) return;
+  nameSaid = isDemo();
+  $('#brand').replaceChildren(...[icon('shield'), h('span', {}, 'AgentWarden'), nameSaid ? h('span', { class: 'badge', title: 'This is the demo. It does not check the AI tools you use on this PC.' }, 'Demo') : null].filter(Boolean));
+}
 function renderBrand() {
-  $('#brand').replaceChildren(icon('shield'), h('span', {}, 'AgentWarden'));
+  renderName();
   $('#protectPc').replaceChildren(icon('sandbox'), 'Run an agent in a sandbox');
   $('#protectPc').onclick = () => (AW.openProtect ? AW.openProtect() : openNewSandbox());
   $('#newSb').replaceChildren(icon('plus'), 'New sandbox, all options');
@@ -1507,7 +1549,7 @@ function renderOffline() {
   }
   if (S.online === false) {
     banner('power', 'AgentWarden is not running, so nothing is checked. ',
-      onWindows() ? 'Start it: Start menu > AgentWarden. This page then connects again by itself.' : `Start it: ${howToStart()}. This page then connects again by itself.`,
+      `Start it: ${onWindows() ? 'Start menu > AgentWarden' : howToStart()}. Use the page that opens then; you can close this tab.`,
       fold('offline', 'Details', `No answer from ${location.host || '127.0.0.1:7878'}. ${byHand()}start it there again. What you see below may be out of date.`),
       h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pollStatus() }, icon('refresh'), 'Try again'));
   } else el.replaceChildren();
@@ -1531,7 +1573,7 @@ const renderPills = gated(() => {
     const asked = S.approvals.length;
     if (asked) pill('appr', 'warn', `${asked} question${asked === 1 ? '' : 's'} for you`, 'Go to the question', () => { const c = $('#approvals [data-aid]'); if (c) { c.scrollIntoView({ block: 'nearest' }); c.focus({ preventScroll: true }); } });
     const wrong = recordProblem();
-    if (wrong) pill('audit', 'bad', wrong.pill, wrong.text, () => goPage('record'));
+    if (wrong && !wrong.known) pill('audit', wrong.tone || 'bad', wrong.pill, wrong.text, () => goPage('record'));
   }
   patch($('#pills'), pills);
 });
@@ -1882,7 +1924,7 @@ function tabKeys(ev) {
   const b = $('#tab-' + tabs[j][0]); if (b) { b.focus(); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 }
 function goTab(id) {
-  S.view = 'sandbox'; S.tab = id; openMenu = null;
+  S.view = 'sandbox'; S.tab = id; openMenu = null; keepPlace();
   if (id === 'alerts') markAlertsSeen();
   renderChrome(); remount();
 }
@@ -1890,6 +1932,7 @@ function selectSandbox(id) {
   const changed = S.selectedId !== id || S.view !== 'sandbox';
   S.selectedId = id; S.view = 'sandbox';
   if (!shownTabs().some(t => t[0] === S.tab)) S.tab = 'overview';
+  keepPlace();
   if (changed) { renderChrome(); remount(); }
 }
 // Alerts nobody has looked at yet. The mark is kept for each sandbox: opening the alerts of one
@@ -1956,7 +1999,8 @@ function emptyState(title, text, cta) {
     cta ? h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openNewSandbox() }, icon('plus'), 'Create a sandbox') : null);
 }
 // The title of a card comes right after the page's own title, except where groups come between them.
-const cardTitle = () => ['sandbox', 'protection', 'system'].includes(S.view) ? 'h3' : 'h2';
+const FLAT_TABS = new Set(['network', 'changes', 'testlab', 'files', 'usage']);
+const cardTitle = () => ['protection', 'system'].includes(S.view) || (S.view === 'sandbox' && !FLAT_TABS.has(S.tab)) ? 'h3' : 'h2';
 function card(title, iconName, actions, ...body) {
   return h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h(cardTitle(), { tabindex: '-1' }, iconName ? icon(iconName) : null, title), actions || null), ...body);
@@ -1966,7 +2010,9 @@ function slotDiv(name, extra) { return h('div', Object.assign({ 'data-slot': nam
 const VIEWS = {};
 // Pages of their own in the sidebar (not a tab of a sandbox), added with AW.registerPage.
 const PAGES = [];
-function goPage(id) { S.view = id; renderChrome(); remount(); }
+// The page one is on, for a reload of this tab.
+const keepPlace = () => { try { sessionStorage.setItem('agentwarden.place', JSON.stringify([S.view, S.selectedId, S.tab])); } catch (_) { /* private mode */ } };
+function goPage(id) { S.view = id; keepPlace(); renderChrome(); remount(); }
 /** Opens Settings at one of its cards, by the name of its slot. */
 function goSettings(name) {
   goPage('system');
@@ -2092,6 +2138,12 @@ function nowCard(sb) {
   const noKey = needsKey(kind) && !alerts.length && c.api.some(e => e.seq > since && e.action === 'api.blocked' && [NO_KEY, KEY_UNREADABLE].includes(details(e).reason)) && !c.api.some(e => e.seq > since && e.action === 'api.response');
   const addKey = b('key', 'btn-primary', 'Add a key', () => goSettings('keystate'));
 
+  // The last try to start it failed. What the card would say otherwise is about an earlier run, or about none.
+  const failed = isActive(sb) ? null : c.ctl.find(e => e.action === 'sandbox.start_failed');
+  if (failed && failed.seq > since) {
+    const own = kind === 'command', again = b('start', own ? '' : 'btn-primary', 'Try again', () => startSandbox(sb));
+    return say('hold', 'alert', 'The agent could not start', [describe(failed).replace(/^The agent could not start\. /, ''), startHelp(kind)], own ? b('new', 'btn-primary', 'New sandbox', () => openNewSandbox()) : again, own ? again : null);
+  }
   if (sb.status === 'created') {
     const needs = keyMissing(kind);
     return say('off', 'play', 'Not started yet', needs ? keyProblem() || 'This agent needs an Anthropic API key before it can work.' : 'Nothing has run in this sandbox so far.', needs ? addKey : b('start', 'btn-primary', 'Start the agent', () => startSandbox(sb)));
@@ -2121,7 +2173,7 @@ function nowCard(sb) {
   if (tried || alerts.length) return say('bad', 'stop', tried ? `${over}. It tried ${tried} risky thing${tried === 1 ? '' : 's'}.` : `${over}. There ${alerts.length === 1 ? 'was 1 alert' : `were ${alerts.length} alerts`}.`, r ? r.attempts_text : '', report('btn-primary', 'Open the report'), go('alerts', '', 'See the alerts'));
   const first = [...c.procs.values()].filter(p => start && String(p.started || '') >= String(start.ts)).sort((x, y) => String(x.started).localeCompare(String(y.started)))[0];
   if (!stopped && first && Number(first.exit) > 0) return say('hold', 'alert', 'The agent ended with an error', `Its program ended with exit code ${first.exit}. The terminal shows what it printed last.`, go('terminal', 'btn-primary', 'Open the terminal'), report('', 'Open the report'));
-  return say('ok', 'check', stopped ? 'This agent was stopped' : 'The agent has finished', 'Nothing risky is on record.', go('changes', 'btn-primary', 'See what it changed'), report('', 'Open the report'));
+  return say('ok', 'check', stopped ? 'This agent was stopped' : 'The agent has finished', 'Nothing risky was recorded in this run.', go('changes', 'btn-primary', 'See what it changed'), report('', 'Open the report'));
 }
 function runReport(sb, key) {
   const c = S.cache[sb.id];
@@ -2515,8 +2567,9 @@ VIEWS.network = {
     for (const e of c.net) {
       const host = (e.network && e.network.host) || e.resource; if (!host || e.category === 'dns') continue; // looking an address up is not a visit
       const x = hosts.get(host) || { host, n: 0, went: 0, failed: 0, refused: 0, out: 0, inn: 0 };
-      x.n++;
-      if (e.action === 'network.blocked') x.refused++; else if (e.action !== 'network.close') x[e.result === 'error' ? 'failed' : 'went']++;
+      const d = e.details || {}, many = d.other_addresses ? 1 : Number(d.repeated) || 1; // one entry can stand for many
+      x.n += many;
+      if (e.action === 'network.blocked') x.refused += many; else if (e.action !== 'network.close') x[e.result === 'error' ? 'failed' : 'went']++;
       if (e.action === 'network.close' && e.network) { x.out += Number(e.network.bytes_out) || 0; x.inn += Number(e.network.bytes_in) || 0; }
       hosts.set(host, x);
     }
@@ -2696,7 +2749,7 @@ function gatewayEditor(sb) {
     } }, 'Save AI rules'))));
 }
 const LONGEST_ANSWER = 'Longest answer (tokens)';
-const REMOVE_KEYS = 'Take keys and tokens out of what the agent sends to the AI, before it leaves this PC';
+const REMOVE_KEYS = 'Take the keys and tokens AgentWarden recognises out of what the agent sends to the AI, before it leaves this PC';
 function modelChips(id, values) {
   const chips = h('div', { class: 'chips' });
   const inp = h('input', { class: 'input mono', id, list: id + '-dl', placeholder: DEFAULT_MODEL, spellcheck: 'false', onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); addM(); } } });
@@ -2758,10 +2811,11 @@ function alertParts(a) {
     if (!p.todo && advice) p.todo = advice.charAt(0).toUpperCase() + advice.slice(1);
   }
   const sb = sbById(a.sandbox_id);
-  if (/^sandbox (paused|terminated)/.test(taken)) {
+  // ("terminated": in the record of versions up to 0.2.1.)
+  if (/^sandbox (paused|stopped|terminated)/.test(taken)) {
     p.done = !(sb && sb.status === 'paused');
     p.todo = !p.done ? 'The agent is paused. Stop it, or let it continue if you asked for this.'
-      : taken.startsWith('sandbox terminated') ? 'AgentWarden stopped the agent. The incident report shows what it did.'
+      : /^sandbox (stopped|terminated)/.test(taken) ? 'AgentWarden stopped the agent. The incident report shows what it did.'
       : sb && isActive(sb) ? 'AgentWarden paused the agent, and it was allowed to continue.' : 'AgentWarden paused the agent. It is not running any more.';
   } else if (sb && !isActive(sb) && /\b(stop|pause|terminate)\b[^.]* (agent|sandbox)/i.test(p.todo)) {
     p.done = true; p.todo = 'The agent is not running any more. The incident report shows what it did.';
@@ -2862,7 +2916,7 @@ VIEWS.timeline = {
     let firstHl = null;
     const on = { time: fmtSeconds, open: t.open, changed: () => { t.version++; updateMounted(); }, under: e => (marked(e) ? `Entry #${e.seq}, ${self(e) ? 'the alert itself' : 'led to the alert'}` : '') };
     // For an alert only what lies around its evidence is loaded: nothing can be counted there, so every entry has its row.
-    const nodes = groups.map(g => h('section', { class: 'tl-min' }, h('h4', {}, g.key, h('span', { class: 'faint', style: 'font-weight:400' }, ` · ${g.items.length} ${g.items.length === 1 ? 'entry' : 'entries'}`)),
+    const nodes = groups.map(g => h('section', { class: 'tl-min' }, h('h3', {}, g.key, h('span', { class: 'faint', style: 'font-weight:400' }, ` · ${g.items.length} ${g.items.length === 1 ? 'entry' : 'entries'}`)),
       h('ol', { class: 'tl-list' }, joinRepeats(g.items, { joins: e => !t.alert && ordinary(e), cut: t.older && !left && g.items[0] }).map(r => {
         const e = r[0], hl = marked(e), li = entryRow(r, on);
         li.className = `tl-item sev-dot-${pick(e.severity, SEVS, 'info')}${self(e) ? ' alertself' : hl ? ' hl' : ''}`;
@@ -3097,11 +3151,14 @@ PAGES.push({ id: 'record', label: 'Activity', icon: 'activity', main: false, ord
 function recordCheck() {
   const r = recordState(), wrong = recordProblem(), only = S.record.only, busy = S.checking || r.state === 'checking';
   const link = (format, name) => ({ href: '/api/audit/export?' + qs({ format, sandbox: only }), download: name });
-  const [ic, cls, says] = wrong ? ['alert', 'verify-bad', wrong.title] : { unchanged: ['check', 'verify-ok', 'The record is unchanged'], checking: ['clock', '', 'The record is being checked'] }[r.state]
+  const [ic, cls, says] = wrong ? ['alert', wrong.tone ? 'tone-warning' : 'verify-bad', wrong.title]
+    : { unchanged: ['check', 'verify-ok', 'The record is unchanged'], gap: ['check', '', RECORD_GAP], unconfirmed: ['link', '', 'The entries fit together'], checking: ['clock', '', 'The record is being checked'] }[r.state]
     || ['clock', '', S.online === false || S.unauth ? 'The record is not checked while AgentWarden is off' : 'Loading…'];
-  return h('div', { class: 'callout rec-check' + (wrong ? ' bad' : r.state === 'unchanged' ? '' : ' plain') },
+  return h('div', { class: 'callout rec-check' + (wrong ? ` ${wrong.tone || 'bad'}` : r.state === 'unchanged' ? '' : ' plain') },
     h('div', { class: 'grow' }, h('strong', { class: cls }, icon(ic), ' ', says),
       wrong ? h('p', { class: 'rec-wrong' }, `${wrong.text} ${wrong.todo}`) : null,
+      r.state === 'gap' && recordCompared('known') ? h('p', {}, recordCompared('known')) : null,
+      r.state === 'unconfirmed' ? h('p', {}, `${recordCompared('unconfirmed')} AgentWarden cannot say whether entries were changed or removed while it was stopped.`) : null,
       r.state === 'unknown' ? null : h('p', { title: r.checked ? 'Checked ' + fmtFull(r.checked) : null }, r.state === 'checking' ? `AgentWarden reads all ${recordSize(r)} once after every start, and goes on recording meanwhile.`
         : `${only ? 'The check reads the whole record, also of your AI tools and other sandboxes: ' + recordFacts() : capital(recordFacts())}.${wrong ? '' : ' If somebody changes an entry later, this check shows it.'}`),
       wrong && wrong.why ? fold('rec-why', 'Details', h('p', {}, wrong.why)) : null),
@@ -3232,7 +3289,7 @@ function aboutCard(st) {
     line('AgentWarden', off ? h('span', { class: 'verify-bad' }, 'Not running') : 'Running', `, version ${st.version || 'unknown'}`),
     line('Live updates', off ? 'Stopped' : S.sse === 'live' ? 'On' : 'Connecting…'),
     line('Alerts', an.online ? (an.ai_available ? 'On, with AI explanations' : 'On, with fixed rules only') : an.last_seen ? h('span', { class: 'verify-bad' }, 'Off. The part that watches sandboxes stopped ', when(an.last_seen, fmtWas)) : 'Off. The part that watches sandboxes is not running'),
-    line('Activity record', h('span', { title: recordState().checked ? 'Checked ' + fmtFull(recordState().checked) : null }, recordFacts()), h('div', { class: 'row', style: 'margin-top:4px' }, wrong ? h('span', { class: 'verify-bad' }, wrong.title) : recordState().state === 'unchanged' ? h('span', { class: 'verify-ok' }, 'Unchanged') : null,
+    line('Activity record', h('span', { title: recordState().checked ? 'Checked ' + fmtFull(recordState().checked) : null }, recordFacts()), h('div', { class: 'row', style: 'margin-top:4px' }, wrong ? h('span', { class: wrong.tone ? 'tone-warning' : 'verify-bad' }, wrong.title) : recordState().state === 'unchanged' ? h('span', { class: 'verify-ok' }, 'Unchanged') : { gap: RECORD_GAP, unconfirmed: 'Not confirmed' }[recordState().state] || null,
       h('button', { type: 'button', class: 'btn btn-sm', 'data-fkey': 'about-record', onclick: () => goPage('record') }, 'Open Activity')))),
   fold('about', 'Details', h('dl', { class: 'kv' },
     line('Operating system', { windows: 'Windows', macos: 'macOS', linux: 'Linux' }[st.os] || String(st.os || 'unknown')),
@@ -3301,7 +3358,7 @@ async function loopback(sb) {
 async function startSandbox(sb) {
   const task = await promptDialog({ title: `Start ${quoted(sb)}`, label: 'Task for the agent', value: (sb.agent && sb.agent.task) || '', multiline: true, confirm: 'Start agent', hint: 'Plain language is fine. The agent sees it in task.txt inside its workspace.' });
   if (task == null) return;
-  const r = await act('start the agent', () => api('POST', sbPath(sb, '/start'), task.trim() ? { task: task.trim() } : {}), `Started ${quoted(sb)}`);
+  const r = await act('start the agent', () => api('POST', sbPath(sb, '/start'), task.trim() ? { task: task.trim() } : {}), `Started ${quoted(sb)}`, err => err.status === 400 ? startHelp((sb.agent || {}).kind) : '');
   if (r) refreshSandboxes();
 }
 /** How many AI tools are protected, or null when nobody can say. */
@@ -3318,11 +3375,23 @@ async function startLockdown() {
 }
 async function stopAll() {
   if (lockdownOn()) { goPage(VIEWS.protection ? 'protection' : 'system'); return; }
+  if (S.unauth) return void openDialog(close => h('div', { class: 'dlg-body' }, h('h2', { id: 'dlgTitle' }, 'This page cannot stop anything'),
+    h('p', { id: 'dlgBody' }, 'AgentWarden was restarted, so this page is no longer connected. ' + (onWindows()
+      ? 'Right-click the AgentWarden icon next to the clock: “Lockdown: stop new actions” and “Stop all sandboxes” are in its menu. Or open AgentWarden from the Start menu and use the button there.'
+      : `Open AgentWarden again and use the button there: ${howToStart()}.`)),
+    h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
   const targets = S.sandboxes.filter(isActive), n = targets.length, tools = await protectedTools();
-  if (!n && tools === 0) { toast('warn', 'Nothing to stop', 'No sandbox is running and no AI tool is protected.'); return; }
+  // A tool whose check does not work does not ask, so nothing here reaches it.
+  const lost = AW.guard && AW.guard.outOfReach ? AW.guard.outOfReach() : [];
+  const byHand = lost.length ? `${lost.length < 3 ? lost.join(' and ') : `${lost.slice(0, -1).join(', ')} and ${lost.at(-1)}`} ${lost.length === 1 ? 'does' : 'do'} not ask AgentWarden at the moment, so this cannot stop ${lost.length === 1 ? 'it' : 'them'}. Close ${lost.length === 1 ? 'its window' : 'their windows'} yourself.` : '';
+  if (!n && tools === 0 && byHand) return void openDialog(close => h('div', { class: 'dlg-body' }, h('h2', { id: 'dlgTitle' }, `AgentWarden cannot stop ${lost.length === 1 ? 'this one' : 'these'}`), h('p', { id: 'dlgBody' }, byHand),
+    h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn btn-primary', autofocus: true, onclick: () => close(null) }, 'Close'))));
+  if (!n && tools === 0) { toast('warn', 'Nothing to stop', isDemo() ? 'No sandbox is running. The demo does not check or stop the AI tools you use.' : 'No sandbox is running and no AI tool is protected.'); return; }
   const choice = await openDialog(close => h('form', { class: 'dlg-body', onsubmit: ev => { ev.preventDefault(); close('lockdown'); } },
     h('h2', { id: 'dlgTitle' }, 'Stop all agents?'),
     h('p', { id: 'dlgBody' }, 'Sandboxes are paused and cut off. Protected AI tools are refused new commands and file changes when they ask. A command that is already running continues.'),
+    byHand ? h('p', {}, h('strong', {}, byHand)) : null,
+    ...((AW.integrations && AW.integrations.apart && AW.integrations.apart()) || []).map(line => h('p', {}, h('strong', {}, line))),
     h('div', { class: 'dlg-actions' },
       h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => close(null) }, 'Cancel'),
       n ? h('button', { type: 'button', class: 'btn', onclick: () => close('sandboxes') }, n === 1 ? 'Only stop the sandbox' : `Only stop the ${n} sandboxes`) : null,
@@ -3332,7 +3401,7 @@ async function stopAll() {
   const res = await Promise.allSettled(targets.map(t => api('POST', sbPath(t, '/terminate'), { reason: 'stop all' })));
   const failed = res.map((r, i) => r.status === 'rejected' ? targets[i] : null).filter(Boolean);
   if (failed.length) toast('error', `Couldn't stop ${failed.length} sandbox${failed.length > 1 ? 'es' : ''}`, failed.map(f => f.name || f.id).join(', '), 'Open each sandbox and stop it there, or restart AgentWarden.');
-  else toast('ok', n === 1 ? 'The sandbox is stopped' : 'All sandboxes stopped', 'Their files, snapshots and the activity record are kept.');
+  else toast('ok', n === 1 ? 'The sandbox is stopped' : 'All sandboxes stopped', `${n === 1 ? 'Its' : 'Their'} files, snapshots and the activity record are kept.`);
   refreshSandboxes();
 }
 
@@ -3506,7 +3575,7 @@ const AW = window.AW = {
   when, fmtDateTime, fmtAt, fmtAgo, fmtWas, fmtTime, fmtSeconds, fmtDate, fmtFull,
   fmtBytes, trunc, base, qs, sbById, sbName, describe, toneClass, details,
   goTab, selectSandbox, selected, refreshSandboxes, updateMounted, remount, renderChrome, renderApprovals,
-  chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, loadAgents, quoteCmd, VIEWS, TABS,
+  chipEditor, grantRows, emptyState, needSandbox, openNewSandbox, startSandbox, startHelp, loadAgents, quoteCmd, VIEWS, TABS,
   // question: the card for a question (see there). focusAfter: gives the focus a new place after an action.
   // settingsSlot: a place in one of the groups on the Settings page.
   question, focusAfter, announce, settingsSlot, goSettings, copyPath,
@@ -3547,6 +3616,7 @@ const AW = window.AW = {
 Object.assign(AW, { fold }); // sandbox pages: parts their add-ons use too
 Object.assign(AW, { isFullPath, pathExample, pathKey, inFolder, keyMissing, keyHint });
 Object.assign(AW, { onWindows, howToStart, osName }); // the words that fit the system
+Object.assign(AW, { isDemo });
 
 // ---------------------------------------------------------------- boot
 function boot() {

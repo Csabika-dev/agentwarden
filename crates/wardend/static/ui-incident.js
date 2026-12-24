@@ -47,9 +47,10 @@ function body(r, kind, id, close) {
     r.risky_allowed ? h('p', { class: 'muted' }, 'Allowed is not the same as safe.') : null,
     h('div', {}, h('h3', {}, 'What to do now'),
       h('ol', { class: 'inc-todo' }, r.todo.map(t => h('li', {}, h('strong', {}, t.title), h('div', { class: 'muted' }, t.why), h('div', { class: 'muted' }, t.how))))),
-    r.record.chain_ok
-      ? h('p', { class: 'muted' }, `Activity record: unchanged (${Number(r.record.chain_records).toLocaleString()} records). The full report lists every step, what was blocked, what was allowed and which files changed.`)
-      : h('div', { class: 'callout bad' }, `Activity record: changed or damaged. ${r.record.chain_problem || ''}`),
+    h('p', { class: 'muted' }, 'The full report lists every step, what was blocked, what was allowed and which files changed.'),
+    r.record.chain_tone === 'ok'
+      ? h('p', { class: 'muted' }, `Activity record: ${r.record.chain_state}. ${r.record.chain_says}`)
+      : h('div', { class: `callout ${r.record.chain_tone === 'danger' ? 'bad' : 'warn'}` }, `Activity record: ${r.record.chain_state}. ${r.record.chain_says}`),
     h('div', { class: 'dlg-actions' },
       h('button', { type: 'button', class: 'btn', onclick: () => close(null) }, 'Close'),
       h('a', { class: 'btn', href: url(kind, id, { download: '1' }), download: '' }, icon('download'), 'Save as a file'),

@@ -134,6 +134,7 @@ const TESTS = [
     const real = `AW_${name.toUpperCase()}`;
     return { name: `real-${name}`, real, windows: 'the test with the real program is written for Windows so far', minutes: 3, run: t => t.run(`${name}-real-e2e.mjs`, [t.bin, process.env[real]], { AW_E2E_PORT: t.port }) };
   }),
+  { name: 'signout', windows: 'only Windows ends a service without telling it', minutes: 1, run: t => t.run('signout-e2e.mjs', [t.bin, '--port', t.port]) },
   { name: 'record-load', release: true, minutes: 2, file: 'record-load.mjs', run: t => t.run('record-load.mjs', [t.bin, t.port]) },
   { name: 'update-card', minutes: 0, run: t => t.run('update-card-check.mjs', []) },
   { name: 'decoy-card', minutes: 0, run: t => t.run('ui-decoy-check.mjs', []) },

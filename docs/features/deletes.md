@@ -33,6 +33,13 @@ It covers `rm`, `rmdir`, `del`, `erase`, `rd`, `Remove-Item` (and its aliases), 
 `~+`, PowerShell comma lists (`media,keep.txt`) and every short form of `-Recurse` (`-r`, `-re`) are read
 the way Bash, PowerShell and cmd read them.
 
+**`**` in the middle of a path** (`rm src/**/*.log`) stands for one folder in Git Bash and PowerShell, and for any
+depth in zsh, a Mac's own shell, and in Bash where `globstar` is on. On Linux and macOS, and in a command that turns
+`globstar` on, AgentWarden counts and saves the files at any depth, and the question says "up to" that many files.
+Folders whose names begin with a dot are left out, as the shells do.
+
+**Accented letters on a Mac** can be written in two ways, and a pattern finds names in both.
+
 **A change of folder that can fail.** After `cd x;`, `cd x ||`, `Set-Location x;` or a new line, the
 delete also runs when the folder could not be entered, in the folder the command started in. AgentWarden
 then counts and saves the targets in both folders, and the question says "up to" that many files. Only
@@ -67,12 +74,16 @@ cannot keep the promise that Undo can put the files back:
 | A delete that may go on behind a link (`rm -rf link/`, `Remove-Item link -Recurse`) | "What lies behind it (in your home folder) may be deleted too; it is not counted or saved." |
 | A cloud file that is not on this PC | "N are kept in the cloud, not on this PC" |
 | A network share | "N are not on this PC's own disk" |
+| A folder that AgentWarden may not look into: another user's, or on a Mac one that you closed to it | "N folders could not be looked into" |
 | More than 2,000 files for one command | "it saves at most 2,000 files for one command" |
 | The session's copies would pass 500 MB | "this session's copies would pass 500 MB" |
 | Not enough free disk space (with 256 MB to spare) | "there is not enough free disk space for the copies" |
 | AgentWarden's own folder for copies cannot be written (tried before every delete) | "the folder it keeps copies in cannot be written" |
 | A file whose copy failed (another program holds it, no right to read it) | "N files could not be copied" |
 | Counting stopped after 1 second or 20,000 files and folders | "it stopped counting after ..." |
+
+A search (`find . -name '*.tmp' -delete`) or a git command that only comes past a folder closed to you does not ask for
+that reason: it cannot look there either. With `sudo`, or after a `chmod` in the same command, it does.
 
 A copy can also fail at the last moment. A delete that would have passed because its files are saved is
 then asked about, with the last line of the table. When AgentWarden itself had asked and you said yes to a

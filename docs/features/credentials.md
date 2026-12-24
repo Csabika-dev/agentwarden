@@ -27,8 +27,8 @@ Left out on purpose: hashes, UUIDs, lock files, public keys and certificates, te
 placeholders (`your_key_here`), provider examples, private keys that are protected by a password, and
 pictures or other files written as one unbroken run of base64 (8,192 characters or more).
 
-This list is separate from the one the AI gateway and the sandbox use to take secrets out of
-messages. What those match has not changed (`gateway::redact`).
+The AI gateway takes the *sure* ones also out of what a sandbox sends to the AI. Besides, it has a list
+of its own, and it takes out the password in a connection address ([gateway.md](gateway.md)).
 
 ## A project's `.env`
 

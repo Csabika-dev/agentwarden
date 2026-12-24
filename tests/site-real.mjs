@@ -93,7 +93,7 @@ export async function real({ bin, scratch, port }) {
       ids.set(key, id);
       return key;
     },
-    async prompt(key, text) { return said(await hook(ids.get(key), 'UserPromptSubmit', { prompt: text })).systemMessage || ''; },
+    async prompt(key, text) { return said(await hook(ids.get(key), 'UserPromptSubmit', { prompt: text })).systemMessage?.replace("AgentWarden's plan for this task:", 'For this task:') || ''; },
     /** One action, answered like the visitor would; its effect on the files is made here. */
     async act(key, tool, input, does = {}, yes = false) {
       const id = ids.get(key), call_ = { tool_name: tool, tool_input: everywhere(input, onDisk), tool_use_id: `call-${++calls}` };

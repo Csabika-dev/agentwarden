@@ -545,6 +545,26 @@ fn program_of(cmdline: &str) -> String {
     }
 }
 
+/// The command of a sandbox cannot be changed later, so a program named by its full path has to be
+/// there when the sandbox is made. A plain name (`python`) is looked for when it starts.
+fn program_is_there(command: &str) -> Result<()> {
+    let (command, quoted) = (command.trim(), command.trim_start().starts_with('"'));
+    let program = program_of(command);
+    // On Linux and macOS the agent sees other folders than this program does.
+    if !cfg!(windows) || !matches!(program.as_bytes(), [_, b':', b'\\' | b'/', ..]) {
+        return Ok(());
+    }
+    // As Windows looks for it: also with .exe added, and without quotation marks also with
+    // more of the line, up to each space.
+    let is_file = |p: &str| Path::new(p).is_file() || Path::new(&format!("{p}.exe")).is_file();
+    let spaces = command.match_indices(char::is_whitespace).map(|(at, _)| &command[..at]);
+    if is_file(&program) || (!quoted && spaces.chain([command]).any(is_file)) {
+        return Ok(());
+    }
+    let marks = if !quoted && command.len() > program.len() { " A path with a space in it needs quotation marks." } else { "" };
+    bail!("there is no program at {program}, and the command of a sandbox cannot be changed later. Check the path.{marks}")
+}
+
 /// For an npm command shim (`%APPDATA%\npm\<name>.cmd`), the package folder it
 /// runs from, so the sandbox can be allowed to read it. None for anything else.
 fn npm_package_dir(shim: &Path) -> Option<PathBuf> {
@@ -579,7 +599,7 @@ pub fn validate_agent(app: &AppRef, agent: &mut AgentSpec) -> Result<()> {
     match agent.kind.as_str() {
         "reference" => {}
         "command" if agent.command.trim().is_empty() => bail!("a command is required for a custom-command agent"),
-        "command" => {}
+        "command" => program_is_there(&agent.command)?,
         "claude-code" => {
             let raw = agent.command.trim().trim_matches('"');
             if raw.is_empty() {
@@ -607,6 +627,7 @@ pub fn validate_agent(app: &AppRef, agent: &mut AgentSpec) -> Result<()> {
                     bail!("the command line starts with a quote (\") that is never closed; put a quote after the program's path too");
                 }
             }
+            program_is_there(&agent.command)?;
         }
         _ => bail!("agent kind must be 'reference', 'command', 'claude-code' or 'cli'"),
     }
@@ -1851,6 +1872,29 @@ mod tests {
         assert!(safe_copy(&deep, 100, 8000).0.to_string().contains('…'));
     }
 
+    /// The command of a sandbox cannot be changed later, so a wrong path is said when it is made.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_is_not_there_is_said_when_the_sandbox_is_made() {
+        let (app, base) = test_app("no-program", None);
+        let dir = base.join("my tools");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent.exe"), b"MZ").unwrap();
+        let made = |kind: &str, command: &str| validate_agent(&app, &mut serde_json::from_value(json!({ "kind": kind, "command": command })).unwrap()).map_err(|e| e.to_string());
+        let at = dir.display();
+        for kind in ["command", "cli"] {
+            // Found as Windows finds it: with and without quotation marks or .exe. A plain name is looked for later.
+            for ok in [format!("\"{at}\\agent.exe\" --yes"), format!("\"{at}\\agent\""), format!("{at}\\agent.exe --yes"), format!("{at}\\agent"), "python agent.py".into(), "cmd.exe /c dir C:\\".into()] {
+                assert_eq!(made(kind, &ok), Ok(()), "{ok}");
+            }
+            let wrong = format!("\"{at}\\agnet.exe\" --yes");
+            assert_eq!(made(kind, &wrong), Err(format!("there is no program at {at}\\agnet.exe, and the command of a sandbox cannot be changed later. Check the path.")));
+            assert!(made(kind, &format!("{at}\\agnet.exe --yes")).unwrap_err().ends_with("A path with a space in it needs quotation marks."));
+            assert!(made(kind, &format!("\"{at}\"")).is_err(), "a folder is no program");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn program_of_reads_the_first_token() {
         assert_eq!(program_of(r#""C:\Program Files\x\codex.exe" exec"#), r"C:\Program Files\x\codex.exe");
@@ -1922,7 +1966,8 @@ mod tests {
         assert!(hidden("echo \u{1b}[8mhidden"));
         assert!(hidden("echo \u{E0041}"));
         // ordinary commands, line breaks, tabs and non-English text are shown as they are
-        for ok in ["npm test", "git status\r\ngit log\n\tls", "echo 'Grüße, 你好'", "echo password: see the docs"] {
+        for ok in ["npm test", "git status\r\ngit log\n\tls", "echo 'Grüße, 你好'", "echo password: see the docs", "DATABASE_URL=postgres://shop:shop123@localhost/shop npm run migrate",
+            "curl \"$API/login\" -d \"user=$U&password=$PW\"", "PGPASSWORD=$(cat pw.txt) psql", "python -c \"connect(password=os.environ['PW'])\"", "npm config set //registry.npmjs.org/:_authToken=$NPM_TOKEN"] {
             assert_eq!(ask_detail("PowerShell", &json!({ "command": ok }), &json!({}), false).as_deref(), Ok(ok));
         }
         // other tools: invisible characters are written out, hidden secrets are pointed out
@@ -2020,9 +2065,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// [vault] The start of a result that is kept never ends inside a key, and the kinds only
-    /// the detector in secretscan.rs knows are not kept either. What counts as "redacted" (and
-    /// so what blocks a command) stays the gateway's own list.
+    /// [vault] The start of a result that is kept never ends inside a key, and what the detector
+    /// in secretscan.rs only guesses is not kept either. What counts as "redacted" (and so what
+    /// blocks a command) is only what is sure to be a key.
     #[test]
     fn the_kept_start_of_a_result_holds_no_key() {
         let (app, base) = test_app("excerpt", None);
