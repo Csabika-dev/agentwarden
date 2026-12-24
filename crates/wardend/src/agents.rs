@@ -1966,7 +1966,8 @@ mod tests {
         assert!(hidden("echo \u{1b}[8mhidden"));
         assert!(hidden("echo \u{E0041}"));
         // ordinary commands, line breaks, tabs and non-English text are shown as they are
-        for ok in ["npm test", "git status\r\ngit log\n\tls", "echo 'Grüße, 你好'", "echo password: see the docs"] {
+        for ok in ["npm test", "git status\r\ngit log\n\tls", "echo 'Grüße, 你好'", "echo password: see the docs", "DATABASE_URL=postgres://shop:shop123@localhost/shop npm run migrate",
+            "curl \"$API/login\" -d \"user=$U&password=$PW\"", "PGPASSWORD=$(cat pw.txt) psql", "python -c \"connect(password=os.environ['PW'])\"", "npm config set //registry.npmjs.org/:_authToken=$NPM_TOKEN"] {
             assert_eq!(ask_detail("PowerShell", &json!({ "command": ok }), &json!({}), false).as_deref(), Ok(ok));
         }
         // other tools: invisible characters are written out, hidden secrets are pointed out
@@ -2064,9 +2065,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// [vault] The start of a result that is kept never ends inside a key, and the kinds only
-    /// the detector in secretscan.rs knows are not kept either. What counts as "redacted" (and
-    /// so what blocks a command) stays the gateway's own list.
+    /// [vault] The start of a result that is kept never ends inside a key, and what the detector
+    /// in secretscan.rs only guesses is not kept either. What counts as "redacted" (and so what
+    /// blocks a command) is only what is sure to be a key.
     #[test]
     fn the_kept_start_of_a_result_holds_no_key() {
         let (app, base) = test_app("excerpt", None);
