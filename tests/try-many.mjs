@@ -83,9 +83,9 @@ for (const [name, list, limits] of [
   ['python -m venv .venv', [[`${py} -m venv .venv`]]],
   ['a venv with a name of its own', [[`${py} -m venv small-venv`]]],
   ['a Python project of forty modules', [[`${py} -c "import pkg; print(pkg.m1.x)"`]]],
-  ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
   ['git checkout of a branch with sixty changed files', [['git checkout -q other && head -1 tracked/7.txt'], ['git checkout -q - && head -1 tracked/7.txt']]],
   ['git stash of sixty changed files', [['for i in tracked/*.txt; do echo more >> $i; done; git -c user.name=me -c user.email=me@example.com stash -q && git -c user.name=me -c user.email=me@example.com stash pop -q && git status --short tracked | wc -l']]],
+  ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
   ['why, the end of the error', [[`${py} -m venv --without-pip v1; v1/bin/${py} -m ensurepip --upgrade --default-pip 2>&1 | tail -4 | cut -c1-500; exit 3`]]],
   ['why, the paths in the error', [[`${py} -c "import runpy, sys, traceback; sys.argv = ['x', '--upgrade', '--default-pip']
 try: runpy.run_module('ensurepip', run_name='__main__')
