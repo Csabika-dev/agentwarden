@@ -374,7 +374,7 @@ async function look(state, page, { want = [], not = [] } = {}) {
         const tall = await js('document.documentElement.scrollHeight - innerHeight');
         check(tall === 0, `${tag}: only the page scrolls, not the window as well (${tall} px)`);
         // In half a window the top bar gets a second line: a question that waits is never cut off.
-        for (const w of [500, 600, 830]) {
+        for (const w of [500, 600, 721, 830]) {
           await view(w, false);
           const cut = await js(PILLS);
           check(!cut, `${tag}: the top bar shows all its notices at ${w} px ${cut}`);

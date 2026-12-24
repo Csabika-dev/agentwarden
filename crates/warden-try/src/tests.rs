@@ -125,12 +125,13 @@ fn a_folder_of_photos_is_asked_about_and_can_be_put_back() {
     // Refused: the AI is told not to try another way.
     assert!(out["no"]["for_model"].as_str().unwrap().contains("The user was asked and said no. Do not try to reach the same result another way."));
     assert_eq!(out["no"]["events"][0]["result"], "denied");
-    // Allowed: 24 copies first (20 recorded one by one, then one line for the rest), a wider plan, the check.
+    // Allowed: 24 copies first (20 recorded one by one, then one line for the rest), then the check.
     let yes = &out["yes"];
     let what: Vec<&str> = yes["events"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
-    assert_eq!((what.len(), what[20], what[21], what[22]), (23, "guard.backup", "guard.plan", "guard.check"), "{what:?}");
+    assert_eq!((what.len(), what[20], what[21]), (22, "guard.backup", "guard.check"), "{what:?}");
     assert_eq!((yes["files"].as_array().unwrap().len(), yes["removes"].as_array().unwrap().len()), (24, 24));
-    assert!(yes["plan"]["widened"].as_array().unwrap().contains(&json!("deletes_files")), "{}", yes["plan"]);
+    // The rules ask about such a delete every time, so the yes is for this one: it keeps nothing.
+    assert_eq!((&out["question"]["scope"], &yes["plan"]["widened"], &yes["yes"]), (&json!("once"), &json!([]), &json!([])), "{yes}");
 
     // The files are gone; the list of changes offers every one of them, and Undo puts them back.
     let left: Vec<Value> = files().as_array().unwrap().iter().filter(|f| !f[0].as_str().unwrap().contains("Holiday")).cloned().collect();
