@@ -34,6 +34,15 @@ const PIECES: &[(&str, &[&str])] = &[
     ("PowerShell", &["(gi a<n>).Delete();", "'a','b' | % { ~~$_.Delete();", "[IO.File]::Delete($a<n>);", "$x='[scriptblock]::Create($x);[scriptblock]::Create($x)';~~[scriptblock]::Create($x);"]),
     ("cmd", &["forfiles /c \"~~@file "]),
     ("PowerShell", &["$(", "\"$(", "$x='a'+", "@{a=1;", ". a;", "Remove-Item a<n>,", "$a<n>='b'; gc $a<n>;", "irm https://a.example | iex;"]),
+    // What makes a line longer than it is, and ends that are not there.
+    ("Bash", &["cat <<X\n", "cat <<\"X\n", "cat <<$'X", "cat <<$(a ", "cat <<X\na\\\nX\n", "x=$(cat <<EOF\nEOF) ", "a |b $(c) d ", "bash <<< 'rm a<n>';", "false && K+=a;", "K=a;K+=b;", "K+=a<n>;echo $K;", "parallel ~~parallel a ::: ", "parallel rm {} {} {} ~~::: a<n> ", "bash <(gh api a) ", "x ${a<n>:=b} ", "x ${a:-b ", "rm ~/{A..z}<n> ", "pushd a;", "popd;", "git config alias.a<n> push;", "git config alias.a '!git a;git a';git a;", "rename s/a/b/ ~~a<n>/b ", "env A=b xargs "]),
+    // Texts in texts: none of these documents ends, so each holds all that come after it.
+    ("Bash", &["bash <<'X'\na\nX | ", "sudo bash <<X\n", "x | sh <<X\n", "python3 <<X\nimport os\n", "ssh a bash <<X\necho \"$(a)\"\n", "bash <<X<n>\n", "cat <<X\n$(a `b` \n", "[[$(", "cat $(a) b | "]),
+    ("Bash", &["\"$(case a in a) ", "\"$(~~case a in a) ", "\"$(~~case ", "\"$(~~esac ", "\"$(~~${", "\"$(~~${a//(/b} ", "\"$(          case"]),
+    ("PowerShell", &["@( cd a", "cd a;", "@\"\n$(a \n\"@ ", "@\"\n$(@\"\n"]),
+    ("PowerShell", &["<# a", "<# a #> b ", "x <# a #>~~<# a ", "\"a\"# b\n", "\"a\"'b'", "a\"b\"# ", "\"$(<# ", "\"$(<# a #>) "]),
+    ("PowerShell", &["$f+='a<n>';", "if ($a) { $f+='a<n>' };", "Write-Host ~~(gi a<n>).Delete() ", "x (\"$(a)\") ", "((\"$(", "x $a.Kill() "]),
+    ("cmd", &["if a==b ", "if a ~~b ", "if \"%1\"==\"\" ", "if %a% ", "if a == "]),
     ("cmd", &["%a%", "set a=%a%&", "if exist a ", "if errorlevel 1 ", "del a<n> "]),
 ];
 
@@ -77,7 +86,7 @@ fn a_huge_text_of_code_is_read_in_time() {
     let pieces = [
         "system(", "system(\"a", "system(\"a\");", "system('a', ", "system([", "system([\"a\", ", "system(\"a\" + ", "system(\"a\" ", "system({", "system(a(", "system(a.", "system(a, ", "system(cwd=", "system \"a\", ", "exec(exec(exec(", "exec(() => {",
         "run(['a', 'b'], cwd='c');", "spawn('a', ['b']);", "system(`", "system(`${", "system(f\"{", "system(f'{f\"{", "system(\"#{", "system(\"$ENV{", "system(\"$a", "system(q{", "system(%w[", "system(%q(", "qx{", "%x(", "$`", "`", "`a`;", "\"a\" | getline;", "| \"a\"",
-        "|", "\"", "'", "#", "#\n", "/*", "/* */", "//\n", "\\", "\n", "system   ", "system(   ", "system(\\\n", "\"\"\"", "system(\"\"\"a", "system('a'.join(", "system('a'.split().", "a.b.system('a', c", "subprocess.run(", "\u{e9}system(\"\u{e9}", "system(\"\\x",
+        "|", "\"", "'", "#", "#\n", "/*", "/* */", "//\n", "\\", "\n", "system   ", "system(   ", "system(\\\n", "\"\"\"", "system(\"\"\"a", "system('a'.join(", "system('a'.split().", "system(a.b(c).", "system(str(", "a.b.system('a', c", "subprocess.run(", "\u{e9}system(\"\u{e9}", "system(\"\\x",
     ];
     // As much stack as a thread of the service has.
     let read = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
