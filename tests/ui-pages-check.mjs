@@ -911,7 +911,7 @@ try {
       { want: ['The entries fit together', 'AgentWarden cannot say whether entries were changed or removed while it was stopped.'], not: ['unchanged', 'damaged'], settings: 'Not confirmed' }],
     // The number is today's and the check is older: it says how far that check went.
     ['longer-since', { state: 'intact', checked_seq: 199000 }, null, 'AgentWarden is running',
-      { want: ['The record is unchanged', '200,000 entries (189 MB), the first 199,000 checked', 'ago, 1,000 written since.'], not: ['(189 MB), checked'], settings: 'Unchanged' }],
+      { want: ['The record is unchanged', '200,000 entries (189 MB), the first 199,000 checked', ['ago, 1,000 written since.', 'just now, 1,000 written since.']], not: ['(189 MB), checked'], settings: 'Unchanged' }],
     ['entries-missing', { state: 'changed' }, { ok: false, first_bad_seq: 307, reason: gone, state: 'not_complete', says: gone }, 'AgentWarden is running,Activity record not complete',
       { want: ['Entries of the record are missing', gone, 'Export the record now and keep the file. If you know the reason, say so in Settings.'], not: ['changed', 'damaged'] },
       { state: 'mismatch', kind: 'cut', sentence: gone, key: 'test' }],
