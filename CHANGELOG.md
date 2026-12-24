@@ -121,7 +121,7 @@ What is new in each version, in plain words. The full list of commits is on
   back your changes to single files with `git restore` needs no question: they are saved, and Undo brings them back.
 - **A tool that your project already has** is no longer called an install on Casual and Developer when an AI tool runs it
   with `npx`. If there is a question, it says what the tool does, or that AgentWarden does not know.
-- **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries, and a third of the memory.
+- **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries. It also needs less than half the memory.
 - **The spending limit counts better:** text that Claude reads from its cache is counted at each model's real price (it
   was up to four times too high), and a PDF as the provider counts it. Eight questions about a 500 kB PDF now fit into $2;
   before, it was one. A conversation that uses Claude's fallback models or its own summaries gets much further too.
