@@ -945,6 +945,35 @@ fn a_list_is_only_believed_where_its_names_lead_to_the_files() {
     assert!(!f.scope.can_undo() && !f.scope.asks() && f.scope.missing == 1);
 }
 
+/// cmd's patterns and `-Filter` are those of Windows' file system, PowerShell's own are not.
+#[test]
+fn a_pattern_takes_what_the_program_that_reads_it_takes() {
+    let w = World::new("dos");
+    for f in ["index.html", "page.htm", "a.txt", "ab.txt", "abc.txt", "my notes.txt", "notes", "notes.md", "sub/start.html"] {
+        w.put(f, 10);
+    }
+    // (cmd leaves what lies in a folder that a pattern fits. It is counted all the same.)
+    let every = ["a.txt", "ab.txt", "abc.txt", "index.html", "my notes.txt", "notes", "notes.md", "page.htm", "start.html"];
+    let lines: [(&str, &str, &[&str]); 12] = [
+        ("cmd", "del /q *.htm", &["index.html", "page.htm"]),
+        ("cmd", "del /s /q *.htm", &["index.html", "page.htm", "start.html"]),
+        ("cmd", "del /q ??.txt", &["a.txt", "ab.txt"]),
+        ("cmd", "del /q notes.*", &["notes", "notes.md"]),
+        ("cmd", "del /q *~1.txt", &["my notes.txt"]),
+        ("cmd", "del /q *.*", &every),
+        ("PowerShell", "cmd /c \"del /q *.htm\"", &["index.html", "page.htm"]),
+        ("PowerShell", "gci -Filter *.htm | ri", &["index.html", "page.htm"]),
+        ("PowerShell", "gci -r -Filter *.htm | ri", &["index.html", "page.htm", "start.html"]),
+        ("PowerShell", "ri *.htm", &["page.htm"]),
+        ("PowerShell", "gci -r -Include *.htm | ri", &["page.htm"]),
+        ("Bash", "rm -f *.htm ??.txt", &["ab.txt", "page.htm"]),
+    ];
+    for (shell, cmd, files) in lines {
+        let f = w.look(shell, cmd);
+        assert!(names(&f) == files && f.scope.can_undo(), "{cmd}: {:?} {:?}", names(&f), f.scope);
+    }
+}
+
 /// A list that starts at a link, or goes through the links it comes to, takes files that are not saved.
 #[cfg(windows)]
 #[test]

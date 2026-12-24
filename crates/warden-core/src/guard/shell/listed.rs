@@ -21,6 +21,8 @@ pub(crate) struct Worth {
     pub through: bool,
     /// A start that is no folder is a name looked for in every folder below (PowerShell's `-Recurse`).
     pub below: bool,
+    /// Windows' own file system picked them by a pattern (`-Filter`).
+    pub dos: bool,
     /// What `ls` was given: of a folder it prints what is in it, without the folder.
     pub opened: Vec<String>,
 }
@@ -33,6 +35,7 @@ impl Worth {
         self.links |= o.links;
         self.through |= o.through;
         self.below |= o.below;
+        self.dos |= o.dos;
         for x in &o.opened {
             if !self.opened.contains(x) {
                 self.opened.push(x.clone());
@@ -380,6 +383,7 @@ pub(super) fn get_child_item(args: &[String], ops: &[&str], deep: bool) -> Worth
         links: follow || (deep && (include || given(args, "-exclude", 3) || ops.iter().any(|o| wild(o) || o.contains('[')))),
         through: !here,
         below: deep,
+        dos: given(args, "-filter", 3),
         opened: vec![],
     }
 }

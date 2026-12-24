@@ -228,6 +228,8 @@ struct Walk {
     any_depth: bool,
     /// See [`dot_folders`].
     dot_folders: bool,
+    /// See [`Target::dos`].
+    dos: bool,
     /// How deep the command goes is the shell's choice: it can be less than was counted.
     at_most: bool,
     cuts: Cuts,
@@ -342,6 +344,12 @@ impl Walk {
         found
     }
 
+    /// Whether a part of the target fits the last name of `p`.
+    fn takes(&mut self, part: &str, written: Option<&str>, p: &Path) -> bool {
+        let Some(name) = p.file_name().map(|n| n.to_string_lossy()) else { return false };
+        core::part_matches_as(part, written, &name) || (self.dos && core::is_pattern(part) && core::dos::takes(part, &name))
+    }
+
     /// The entries of a folder that match one part of a target.
     fn matching(&mut self, dir: &Path, part: &str, named: Option<&str>, search: bool) -> Vec<(PathBuf, Kind)> {
         if !core::is_pattern(part) {
@@ -377,7 +385,7 @@ impl Walk {
             if !self.step() {
                 break;
             }
-            if p.file_name().is_some_and(|n| core::part_matches_as(part, named, &n.to_string_lossy())) {
+            if self.takes(part, named, &p) {
                 out.push((p, k));
             }
         }
@@ -476,6 +484,7 @@ impl Walk {
     fn target(&mut self, t: &Target) {
         let start: Vec<&str> = t.path.split('/').take_while(|p| !core::is_pattern(p)).collect();
         self.cuts = Cuts { signs: t.breaks.clone(), start: start.join("/"), inside: t.deep && EVERYTHING.contains(&t.path.rsplit('/').next().unwrap_or("")) };
+        self.dos = t.dos;
         if t.opens {
             return self.opened(t);
         }
@@ -644,7 +653,7 @@ impl Walk {
                 },
                 // `find a.txt -delete`: it starts at what it deletes.
                 kind => {
-                    if dir.file_name().is_some_and(|n| core::part_matches_as(name, written, &n.to_string_lossy())) {
+                    if self.takes(name, written, &dir) {
                         self.hit.push(dir.clone());
                         self.take(&dir, kind, false, false);
                     }
@@ -662,7 +671,7 @@ impl Walk {
                     if !self.step() {
                         return;
                     }
-                    let matches = p.file_name().is_some_and(|n| core::part_matches_as(name, written, &n.to_string_lossy()));
+                    let matches = self.takes(name, written, &p);
                     if matches {
                         self.named(&p);
                     }
@@ -684,7 +693,7 @@ impl Walk {
     /// found by their time of change (git is not run, and its own records are not read).
     fn git(&mut self, g: &warden_core::deletes::GitDiscard, started: Option<SystemTime>) {
         self.git = true;
-        self.cuts = Default::default();
+        (self.cuts, self.dos) = Default::default();
         let Some(folder) = g.folder.as_deref() else { return };
         let since = started.map(|s| s.checked_sub(SLACK).unwrap_or(s));
         let changed = |k: &Kind| matches!(k, Kind::File { mtime, .. } if since.is_none_or(|s| SystemTime::UNIX_EPOCH + Duration::from_nanos(*mtime) >= s));
