@@ -12,6 +12,17 @@
 //! is reported as a Critical integrity problem when the log was written by a
 //! version that keeps one.
 //!
+//! What must not look like that: a daemon that is killed. Every record is
+//! written before the head file names it, with one write each, so whenever the
+//! process ends the head file names the last record or the one before. The head
+//! file is never empty and never short: it is overwritten in place, and a new
+//! one gets its name only when its content is on the disk. When opening the log
+//! finds that the two do not fit, that is the first thing written into the log,
+//! before the head file is touched: ended in between, the next start finds the
+//! same again. A power cut is different, because nothing here waits for the
+//! disk: records can be lost then although the head file names them, and that
+//! is said, with this explanation too (`crate::auditcheck`).
+//!
 //! Opening a long log reads only its newest records, when they fit together and
 //! end with the record that the head file names. The rest is then unread
 //! ([`AuditLog::rest_unread`]) until somebody checks it, and nothing calls the
@@ -67,6 +78,8 @@ pub const ANCHOR_EVERY: u64 = 1000;
 pub const ANCHOR_INTERVAL: Duration = Duration::from_secs(600);
 /// Notices kept for a notifier that has not been set yet.
 const OUTBOX_CAP: usize = 1000;
+/// How long to wait before a head file that could not be made is tried again.
+const HEAD_AGAIN: Duration = Duration::from_secs(10);
 
 /// Receives what the audit log cannot keep safe on its own: the events it
 /// records about itself (they do not pass through the daemon's own record
@@ -102,6 +115,7 @@ pub struct AuditLog {
     limits: Limits,
     opened: Instant,
     rest_unread: bool,
+    begun_here: bool,
     /// Held while the file is checked: one reader at a time. Never together with `inner` for
     /// longer than it takes to copy a few values.
     turn: Mutex<()>,
@@ -166,8 +180,21 @@ struct Inner {
     /// Records that could not even be queued (PENDING_CAP reached).
     dropped: u64,
     degraded: Option<Degraded>,
-    /// Integrity problem found when the log was opened (head file mismatch).
-    startup_problem: Option<String>,
+    /// The record about what opening the log found (head file mismatch), until it is settled.
+    found: Option<Event>,
+    /// The head file on the disk is longer or shorter than what is written over it.
+    head_uneven: bool,
+    /// When a head file could last not be made.
+    head_failed: Option<Instant>,
+    /// The daemon has said its last word: whatever still follows gets a fingerprint of its own,
+    /// so that the last one always names the last record.
+    closing: bool,
+}
+
+impl Inner {
+    fn startup_problem(&self) -> Option<String> {
+        self.found.as_ref().map(|e| e.details["problem"].as_str().unwrap_or("the log does not end where it did").to_string())
+    }
 }
 
 struct Degraded {
@@ -198,6 +225,16 @@ pub struct VerifyReport {
     pub head_hash: String,
 }
 
+/// How the reason begins that only repeats what opening the log found. Nothing else is wrong then.
+const FROM_START: &str = "problem found when the daemon started: ";
+
+impl VerifyReport {
+    /// Whether everything fits now, and all that is wrong is what opening the log found.
+    pub fn only_from_start(&self) -> bool {
+        !self.ok && self.reason.as_ref().is_some_and(|r| r.starts_with(FROM_START))
+    }
+}
+
 /// What a check of the file found, and how much of the file was read for it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
@@ -210,6 +247,13 @@ pub struct Check {
     pub checked: String,
     /// How much of the file the answer covers.
     pub bytes: u64,
+    /// The last record that was there at that full reading.
+    #[serde(skip)]
+    pub checked_seq: u64,
+    /// Names the damage to the file: the same for the same damage, whatever is written after it.
+    /// Empty when the file is as it was left, also while records wait for the disk.
+    #[serde(skip)]
+    pub mark: String,
 }
 
 /// What is known about the record without reading anything (see [`AuditLog::standing`]).
@@ -222,6 +266,14 @@ pub struct Standing {
     pub state: Condition,
     /// When the whole file was last read. `None`: not yet since the daemon started.
     pub checked: Option<String>,
+    /// The last record that was there then. Those after it were written by this daemon since.
+    pub checked_seq: Option<u64>,
+    /// `Changed` only for what opening the log found: everything fits now.
+    #[serde(skip)]
+    pub only_from_start: bool,
+    /// The person said that they know about what is wrong. Set by the comparison, not here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -232,6 +284,13 @@ pub enum Condition {
     Checking,
     /// The last check found something, or records are not reaching the disk.
     Changed,
+    /// Something does not fit that can have a harmless reason. Like the next one, this comes
+    /// from the comparison with the fingerprints outside (`crate::auditcheck`), not from here.
+    Unclear,
+    /// It fits by itself, but there was nothing outside to compare it with.
+    Unconfirmed,
+    /// Everything fits now, but it is not all that was ever written, and the person knows that.
+    Gap,
 }
 
 /// Whether records are reaching the disk. Not `ok` means the durable log is
@@ -264,6 +323,8 @@ pub struct Snapshot {
     /// Since when writes have been failing, why, and from which record on.
     failing: Option<(String, String, u64)>,
     pub startup_problem: Option<String>,
+    /// The record about it.
+    pub found: Option<Event>,
 }
 
 /// The record serialized without its `hash` field; what the hash covers.
@@ -346,15 +407,111 @@ fn line_hash_ok(raw: &[u8], v: &serde_json::Value) -> Option<String> {
     None
 }
 
-fn read_head_file(p: &Path) -> Option<Option<(u64, String)>> {
-    let s = std::fs::read_to_string(p).ok()?;
-    let mut it = s.split_whitespace();
-    let parsed = (|| {
+/// What the head file says about where the log ends.
+#[derive(Debug, Clone, PartialEq)]
+enum Head {
+    /// There is none.
+    Missing,
+    /// The number and hash of the last record.
+    Names(u64, String),
+    /// There is one, and it says nothing.
+    Unreadable,
+}
+
+/// The head file's only line, always as long.
+fn head_line(seq: u64, hash: &str) -> String {
+    format!("{seq:020} {hash}\n")
+}
+
+fn read_head_file(p: &Path) -> std::io::Result<Head> {
+    let b = match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Head::Missing),
+        r => r?,
+    };
+    let named = || {
+        let mut it = std::str::from_utf8(&b).ok()?.split_whitespace();
         let seq = it.next()?.parse::<u64>().ok()?;
         let hash = it.next()?.to_string();
-        (hash == GENESIS || is_hex64(&hash)).then_some((seq, hash))
+        is_hex64(&hash).then_some(Head::Names(seq, hash))
+    };
+    Ok(named().unwrap_or(Head::Unreadable))
+}
+
+/// The same at the start. A virus scanner or a backup can hold a file for a moment, and that must
+/// not look like a damaged one.
+fn read_head_file_at_start(p: &Path) -> Head {
+    for _ in 0..20 {
+        match read_head_file(p) {
+            Ok(h) => return h,
+            Err(_) if p.is_dir() => break,
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    Head::Unreadable
+}
+
+/// Called before every change to a file. The tests end the "process" at any one of them.
+#[cfg(not(test))]
+fn step() {}
+#[cfg(test)]
+use tests::step;
+
+/// The name of a head file while it is made.
+fn unfinished(head: &Path) -> PathBuf {
+    head.with_extension("head.new")
+}
+
+/// Makes a head file. It gets its name only when its content is on the disk, so that there is
+/// never one that says nothing.
+fn new_head_file(p: &Path, line: &str) -> std::io::Result<File> {
+    let tmp = unfinished(p);
+    let made = (|| {
+        step();
+        let mut f = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+        step();
+        f.write_all(line.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        step();
+        std::fs::rename(&tmp, p)?;
+        OpenOptions::new().read(true).write(true).open(p)
     })();
-    Some(parsed)
+    if made.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    made
+}
+
+/// What is wrong when the log ends with record `seq` (its hash: `hash`) and the head file says
+/// `head`; `at_head` is the hash of the record that the head file names. It becomes a record, which
+/// holds all that is needed to tell it to the person later, at any start (`crate::auditcheck`).
+fn head_finding(head: &Head, seq: u64, hash: &str, at_head: Option<&str>, last_is_current: bool) -> Option<Draft> {
+    let draft = |action: &str, severity: Severity, problem: String, key: String| {
+        Draft::new("audit", action, "daemon").severity(severity).result("error")
+            .details(json!({ "problem": problem, "key": key, "log_seq": seq, "log_head_hash": hash }))
+    };
+    let without = |action: &str, severity: Severity, problem: &str| draft(action, severity, problem.to_string(), format!("nohead:{seq}:{hash}"));
+    Some(match head {
+        Head::Names(hs, hh) => {
+            let problem = if *hs > seq {
+                format!("head file says the log reached seq {hs} but the log ends at seq {seq}: records were removed from the end of the log, the file was replaced, or records were lost while writes were failing or when the PC lost power")
+            } else if *hs > 0 && at_head != Some(hh.as_str()) {
+                format!("record #{hs} in the log does not match the head file: the log was rewritten or replaced")
+            } else {
+                return None;
+            };
+            let mut d = draft("audit.head_mismatch", Severity::Critical, problem, format!("head:{hs}:{hh}"));
+            (d.details["head_file_seq"], d.details["head_file_hash"]) = (json!(hs), json!(hh));
+            d
+        }
+        // Nothing was ever written: there is nothing that could be missing.
+        _ if seq == 0 => return None,
+        Head::Unreadable => without("audit.head_mismatch", Severity::High, "the audit head file is unreadable, so truncation of the log before this start cannot be ruled out"),
+        Head::Missing if last_is_current => without("audit.head_mismatch", Severity::Critical, "the audit head file is missing although the log was written by a version that keeps one: it was deleted, so records removed from the end of the log (or a replaced log) before this start cannot be ruled out"),
+        // Every version that writes a log also writes its head file, so a missing head next to a
+        // non-empty log means it was deleted.
+        Head::Missing => without("audit.head_missing", Severity::Critical, "the log's head checkpoint file is missing; records may have been removed from the end of the log or the log replaced while AgentWarden was stopped"),
+    })
 }
 
 /// Finds the start of the bytes after the last '\n' (0 if there is none).
@@ -395,6 +552,7 @@ fn repair_tail(path: &Path) -> Result<Option<serde_json::Value>> {
     if tests::FAIL_REPAIR.with(|f| f.get()) {
         anyhow::bail!("injected repair failure");
     }
+    step();
     if trim_ws(&tail).is_empty() {
         OpenOptions::new().write(true).open(path)?.set_len(cut)?;
         return Ok(None);
@@ -407,6 +565,7 @@ fn repair_tail(path: &Path) -> Result<Option<serde_json::Value>> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "audit.jsonl".into());
     let q = path.with_file_name(format!("{name}.torn-{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"), crate::short_id()));
     std::fs::write(&q, &tail)?;
+    step();
     OpenOptions::new().write(true).open(path)?.set_len(cut)?;
     Ok(Some(json!({ "repair": "partial_record_removed", "dropped_bytes": tail.len(), "fragment_sha256": sha256_hex(&tail),
         "quarantine": q.to_string_lossy(),
@@ -544,7 +703,7 @@ impl AuditLog {
             std::fs::create_dir_all(dir)?;
         }
         let head_path = path.with_extension("head");
-        let head_on_disk = read_head_file(&head_path);
+        let head_on_disk = read_head_file_at_start(&head_path);
         // A torn tail that cannot be removed now (e.g. disk full) must not stop
         // the daemon: nothing is appended until a later write removes it.
         let (recovered, repair_error) = match repair_tail(path) {
@@ -554,7 +713,7 @@ impl AuditLog {
         // The usual start of a long log. Nothing was repaired, and its end is what the head file
         // says: then every record is read once the daemon answers, and not before.
         let end = match &head_on_disk {
-            Some(Some((seq, hash))) if recovered.is_none() && repair_error.is_none() => read_end(path, (*seq, hash.as_str()), limits.recent),
+            Head::Names(seq, hash) if recovered.is_none() && repair_error.is_none() => read_end(path, (*seq, hash.as_str()), limits.recent),
             _ => None,
         };
         let rest_unread = end.as_ref().is_some_and(|e| !e.whole);
@@ -565,7 +724,7 @@ impl AuditLog {
         let mut last_hash = GENESIS.to_string();
         let mut seq = 0;
         let mut skipped_lines = 0u64;
-        let head_seq = head_on_disk.as_ref().and_then(|h| h.as_ref()).map(|h| h.0);
+        let head_seq = if let Head::Names(seq, _) = &head_on_disk { Some(*seq) } else { None };
         let mut hash_at_head_seq: Option<String> = None;
         // Whether the last record is in the exact-bytes format, i.e. was
         // written by a version that keeps a head file.
@@ -600,54 +759,21 @@ impl AuditLog {
         }
 
         // Compare the log with the head written by the previous run.
-        let mut head_event: Option<Draft> = None;
-        let mut startup_problem = None;
-        match &head_on_disk {
-            Some(Some((hs, hh))) => {
-                let problem = if *hs > seq {
-                    Some(format!("head file says the log reached seq {hs} but the log ends at seq {seq}: records were removed from the end of the log, the file was replaced, or records were lost while writes were failing"))
-                } else if *hs > 0 && hash_at_head_seq.as_deref() != Some(hh.as_str()) {
-                    Some(format!("record #{hs} in the log does not match the head file: the log was rewritten or replaced"))
-                } else {
-                    None
-                };
-                if let Some(p) = problem {
-                    head_event = Some(Draft::new("audit", "audit.head_mismatch", "daemon").severity(Severity::Critical).result("error")
-                        .details(json!({ "problem": p, "head_file_seq": hs, "head_file_hash": hh, "log_seq": seq, "log_head_hash": last_hash })));
-                    startup_problem = Some(p);
-                }
-            }
-            Some(None) => {
-                let p = "the audit head file is unreadable, so truncation of the log before this start cannot be ruled out".to_string();
-                head_event = Some(Draft::new("audit", "audit.head_mismatch", "daemon").severity(Severity::High).result("error")
-                    .details(json!({ "problem": p, "log_seq": seq })));
-                startup_problem = Some(p);
-            }
-            None if seq > 0 && last_is_current => {
-                let p = "the audit head file is missing although the log was written by a version that keeps one: it was deleted, so records removed from the end of the log (or a replaced log) before this start cannot be ruled out".to_string();
-                head_event = Some(Draft::new("audit", "audit.head_mismatch", "daemon").severity(Severity::Critical).result("error")
-                    .details(json!({ "problem": p, "log_seq": seq, "log_head_hash": last_hash })));
-                startup_problem = Some(p);
-            }
-            None if seq > 0 => {
-                // Every version that writes a log also writes its head file, so a
-                // missing head next to a non-empty log means it was deleted.
-                let p = "the log's head checkpoint file is missing; records may have been removed from the end of the log or the log replaced while AgentWarden was stopped".to_string();
-                head_event = Some(Draft::new("audit", "audit.head_missing", "daemon").severity(Severity::Critical)
-                    .details(json!({ "log_seq": seq, "problem": p })));
-                startup_problem = Some(p);
-            }
-            None => {}
-        }
+        let head_event = head_finding(&head_on_disk, seq, &last_hash, hash_at_head_seq.as_deref(), last_is_current);
 
+        let begun_here = seq == 0 && skipped_lines == 0 && head_event.is_none();
+        step();
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         let good_len = file.metadata()?.len();
-        let head_file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&head_path).ok();
+        // Opened as it is. A missing one is made when there is something to say.
+        let head_file = OpenOptions::new().read(true).write(true).open(&head_path).ok();
+        let _ = std::fs::remove_file(unfinished(&head_path));
+        let head_uneven = head_file.as_ref().is_some_and(|f| f.metadata().map_or(true, |m| m.len() != head_line(0, GENESIS).len() as u64));
         let (tx, _) = broadcast::channel(4096);
         let mut checks = Checks::default();
         if all_read == Some(good_len) {
             let report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: last_hash.clone() };
-            let check = Check { report, full: true, checked: crate::now_rfc3339(), bytes: good_len };
+            let check = Check { report, full: true, checked: crate::now_rfc3339(), bytes: good_len, checked_seq: seq, mark: String::new() };
             checks = Checks {
                 seen: Seen::UpTo { len: good_len, seq, hash: last_hash.clone() },
                 full: Some(Full { began: Instant::now(), took: Duration::ZERO, check: check.clone() }),
@@ -673,7 +799,10 @@ impl AuditLog {
                 pending: VecDeque::new(),
                 dropped: 0,
                 degraded: None,
-                startup_problem,
+                found: None,
+                head_uneven,
+                head_failed: None,
+                closing: false,
             }),
             tx,
             notifier: Mutex::new(None),
@@ -681,21 +810,28 @@ impl AuditLog {
             limits,
             opened: Instant::now(),
             rest_unread,
+            begun_here,
             turn: Mutex::new(()),
             checks: Mutex::new(checks),
         });
         {
             let mut g = log.inner.lock().unwrap();
-            if let Some(hf) = g.head_file.as_mut() {
-                let _ = hf.set_len(0);
+            let found = head_event.is_some() || recovered.is_some();
+            // First of all, and before the head file is written: whoever ends the daemon between
+            // the two leaves the head file that shows it for the next start.
+            if let Some(d) = head_event {
+                g.found = Some(log.record_internal(&mut g, d));
             }
-            log.write_head(&mut g);
             if let Some(mut details) = recovered {
                 details["skipped_unreadable_lines"] = json!(skipped_lines);
                 log.record_internal(&mut g, Draft::new("audit", "audit.recovered", "daemon").severity(Severity::High).result("error").details(details));
             }
-            if let Some(d) = head_event {
-                log.record_internal(&mut g, d);
+            // It may name the record before the last one, when the last run was ended between two writes.
+            log.write_head(&mut g);
+            if found {
+                // Rare, and worth waiting for: a power cut must not take this away again.
+                let _ = g.file.sync_data();
+                let _ = g.head_file.as_ref().map(File::sync_data);
             }
             if let Some(e) = repair_error {
                 // Held in memory; its write retries the repair and reports
@@ -718,36 +854,60 @@ impl AuditLog {
 
     /// Hands the current head to the notifier (e.g. reason "shutdown").
     pub fn anchor_now(&self, reason: &str) {
+        let closing = reason == crate::auditcheck::SHUTDOWN;
         {
             let mut g = self.inner.lock().unwrap();
-            Self::push_anchor(&mut g, reason, false);
+            g.closing |= closing;
+            Self::push_anchor(&mut g, reason);
         }
         self.deliver();
+        if closing {
+            // The PC may be switched off next.
+            let g = self.inner.lock().unwrap();
+            let _ = g.file.sync_data();
+            let _ = g.head_file.as_ref().map(File::sync_data);
+        }
     }
 
-    /// Records `d` and hands out an anchor of exactly this record, with `reason`: proof
-    /// outside the data folder that the record was written, and when.
-    pub fn record_anchored(&self, d: Draft, reason: &str) -> Event {
-        let ev = {
+    /// What opening the log found is explained, when it is one of these findings (their keys): the
+    /// person knows about it, or a fingerprint outside shows that no record is missing. It is not
+    /// held against the record any more.
+    pub fn settle(&self, keys: &[String]) {
+        // A check that is under way may still say it: after that.
+        let _turn = lock(&self.turn);
+        {
             let mut g = self.inner.lock().unwrap();
-            let before = g.seq;
-            let ev = self.record_locked(&mut g, d);
-            if g.seq == before + 1 {
-                Self::push_anchor(&mut g, reason, true);
-            } else {
-                // Records about the log itself followed in the same moment: the anchor is
-                // still this record's.
-                g.outbox.push_back(Notice::Anchor { seq: ev.seq, hash: ev.hash.clone(), reason: reason.to_string(), keep: true });
+            if !g.found.as_ref().is_some_and(|e| keys.iter().any(|k| e.details["key"] == json!(k))) {
+                return;
             }
-            ev
-        };
-        self.deliver();
+            g.found = None;
+        }
+        let mut c = lock(&self.checks);
+        let Checks { full, last, .. } = &mut *c;
+        for r in full.iter_mut().map(|f| &mut f.check.report).chain(last.iter_mut().map(|l| &mut l.report)) {
+            if r.only_from_start() {
+                (r.ok, r.reason) = (true, None);
+            }
+        }
+    }
+
+    /// Records `d` and hands out an anchor of exactly this record, see [`Self::anchor_of`].
+    pub fn record_anchored(&self, d: Draft, reason: &str) -> Event {
+        let ev = self.record(d);
+        self.anchor_of(&ev, reason);
         ev
     }
 
-    fn push_anchor(g: &mut Inner, reason: &str, keep: bool) {
+    /// Hands out an anchor of exactly this record, whatever was recorded after it: proof
+    /// outside the data folder that it was written, and when.
+    pub fn anchor_of(&self, ev: &Event, reason: &str) {
+        self.inner.lock().unwrap().outbox.push_back(Notice::Anchor { seq: ev.seq, hash: ev.hash.clone(), reason: reason.to_string(), keep: true });
+        self.deliver();
+    }
+
+    fn push_anchor(g: &mut Inner, reason: &str) {
         g.outbox.retain(|n| !matches!(n, Notice::Anchor { keep: false, .. }));
-        g.outbox.push_back(Notice::Anchor { seq: g.seq, hash: g.last_hash.clone(), reason: reason.to_string(), keep });
+        g.outbox.push_back(Notice::Anchor { seq: g.seq, hash: g.last_hash.clone(), reason: reason.to_string(), keep: false });
         g.anchored_seq = g.seq;
         g.anchored_at = Instant::now();
     }
@@ -841,8 +1001,10 @@ impl AuditLog {
         // Broadcast under the lock so subscribers always see strictly increasing seq.
         // broadcast::Sender::send never blocks.
         let _ = self.tx.send(ev.clone());
-        if g.seq - g.anchored_seq >= ANCHOR_EVERY || g.anchored_at.elapsed() >= ANCHOR_INTERVAL {
-            Self::push_anchor(g, "periodic", false);
+        if g.closing {
+            Self::push_anchor(g, crate::auditcheck::SHUTDOWN);
+        } else if g.seq - g.anchored_seq >= ANCHOR_EVERY || g.anchored_at.elapsed() >= ANCHOR_INTERVAL {
+            Self::push_anchor(g, "periodic");
         }
         for d in follow_ups {
             self.record_internal(g, d);
@@ -879,6 +1041,7 @@ impl AuditLog {
         }
         if err.is_none() {
             while let Some(l) = g.pending.front() {
+                step();
                 match g.file.write_all(l) {
                     Ok(()) => {
                         g.good_len += l.len() as u64;
@@ -927,9 +1090,20 @@ impl AuditLog {
     }
 
     fn write_head(&self, g: &mut Inner) {
-        let line = format!("{:020} {}\n", g.seq, g.last_hash);
+        let line = head_line(g.seq, &g.last_hash);
         if let Some(f) = g.head_file.as_mut() {
-            let _ = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(line.as_bytes()));
+            step();
+            let written = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(line.as_bytes()));
+            if written.is_ok() && g.head_uneven {
+                step();
+                g.head_uneven = f.set_len(line.len() as u64).is_err();
+            }
+        } else if g.head_failed.is_none_or(|t| t.elapsed() >= HEAD_AGAIN) {
+            // Not at every record: where it cannot be made, trying takes its time.
+            match new_head_file(&self.head_path, &line) {
+                Ok(f) => (g.head_file, g.head_failed) = (Some(f), None),
+                Err(_) => g.head_failed = Some(Instant::now()),
+            }
         }
     }
 
@@ -946,13 +1120,13 @@ impl AuditLog {
     pub fn write_health(&self) -> WriteHealth {
         let g = self.inner.lock().unwrap();
         WriteHealth {
-            ok: g.degraded.is_none() && g.pending.is_empty() && g.dropped == 0 && g.startup_problem.is_none(),
+            ok: g.degraded.is_none() && g.pending.is_empty() && g.dropped == 0 && g.found.is_none(),
             pending: g.pending.len(),
             dropped: g.dropped,
             failing_since: g.degraded.as_ref().map(|d| d.since.clone()),
             first_unwritten_seq: g.degraded.as_ref().map(|d| d.first_seq),
             last_error: g.degraded.as_ref().map(|d| d.error.clone()),
-            startup_problem: g.startup_problem.clone(),
+            startup_problem: g.startup_problem(),
         }
     }
 
@@ -1073,7 +1247,8 @@ impl AuditLog {
             pending: g.pending.len() as u64 + g.dropped,
             dropped: g.dropped,
             failing: g.degraded.as_ref().map(|d| (d.since.clone(), d.error.clone(), d.first_seq)),
-            startup_problem: g.startup_problem.clone(),
+            startup_problem: g.startup_problem(),
+            found: g.found.clone(),
         }
     }
 
@@ -1081,6 +1256,12 @@ impl AuditLog {
     /// file. Nobody knows yet then whether the rest is unchanged: a check has to follow.
     pub fn rest_unread(&self) -> bool {
         self.rest_unread
+    }
+
+    /// Whether the record begins with this run: nothing in it was written before, so nobody can
+    /// have changed it while the daemon was stopped.
+    pub fn begun_here(&self) -> bool {
+        self.begun_here
     }
 
     /// What is wrong that can be seen without reading the log: records that do not reach the
@@ -1141,18 +1322,27 @@ impl AuditLog {
 
     /// What is known about the record without reading anything, for status displays.
     pub fn standing(&self) -> Standing {
-        let (seq, head_hash, bytes, trouble) = {
+        let (seq, head_hash, bytes, failing, at_start) = {
             let g = self.inner.lock().unwrap();
-            (g.seq, g.last_hash.clone(), g.good_len, g.degraded.is_some() || g.startup_problem.is_some())
+            (g.seq, g.last_hash.clone(), g.good_len, g.degraded.is_some(), g.found.is_some())
         };
         let c = lock(&self.checks);
+        let found = c.last.as_ref().map(|l| &l.report).filter(|r| !r.ok);
         let state = match &c.last {
-            _ if trouble => Condition::Changed,
-            Some(l) if !l.report.ok => Condition::Changed,
+            _ if failing || at_start || found.is_some() => Condition::Changed,
             Some(_) => Condition::Intact,
             None => Condition::Checking,
         };
-        Standing { seq, head_hash, bytes, state, checked: c.full.as_ref().map(|f| f.check.checked.clone()) }
+        Standing {
+            seq,
+            head_hash,
+            bytes,
+            state,
+            checked: c.full.as_ref().map(|f| f.check.checked.clone()),
+            checked_seq: c.full.as_ref().map(|f| f.check.checked_seq),
+            only_from_start: state == Condition::Changed && !failing && found.is_none_or(VerifyReport::only_from_start),
+            known: false,
+        }
     }
 
     /// The whole file, from the first record on. Only with the turn taken.
@@ -1170,7 +1360,9 @@ impl AuditLog {
             false => Seen::Broken,
         };
         self.judge(&mut report, &at);
-        let check = Check { report, full: true, checked, bytes: at.len };
+        let checked_seq = read.as_ref().ok().and_then(|r| r.last.as_ref()).map_or(0, |l| l.0.min(at.seq));
+        let mark = read.as_ref().map_or_else(|_| "file".into(), |r| r.digest((at.pending == 0).then_some((at.seq, at.hash.as_str()))));
+        let check = Check { report, full: true, checked, bytes: at.len, checked_seq, mark };
         let full = Some(Full { began, took: began.elapsed(), check: check.clone() });
         *lock(&self.checks) = Checks { seen, full, last: Some(check.clone()), ended: Some(Instant::now()) };
         (check, at, read)
@@ -1179,10 +1371,10 @@ impl AuditLog {
     /// What was added since the last check. `None`: the whole file has to be read, because it
     /// is time for that or because something is not as it was. Only with the turn taken.
     fn read_new(&self) -> Option<Check> {
-        let (seen, checked, last) = {
+        let (seen, checked, checked_seq, last) = {
             let c = lock(&self.checks);
             let full = c.full.as_ref().filter(|f| f.began.elapsed() < self.limits.full_after.max(f.took * FULL_SHARE))?;
-            (c.seen.clone(), full.check.checked.clone(), c.last.clone())
+            (c.seen.clone(), full.check.checked.clone(), full.check.checked_seq, c.last.clone())
         };
         let check = match seen {
             Seen::Nothing => return None,
@@ -1196,7 +1388,7 @@ impl AuditLog {
                 let mut report = VerifyReport { ok: true, records: seq, first_bad_seq: None, reason: None, head_hash: hash.clone() };
                 self.judge(&mut report, &at);
                 lock(&self.checks).seen = Seen::UpTo { len: at.len, seq, hash };
-                Check { report, full: false, checked, bytes: at.len }
+                Check { report, full: false, checked, bytes: at.len, checked_seq, mark: String::new() }
             }
         };
         let mut c = lock(&self.checks);
@@ -1223,7 +1415,7 @@ impl AuditLog {
         } else if !self.head_file_fits() {
             Some((None, "the audit head file does not match the log head (head file modified, deleted or unwritable)".into()))
         } else {
-            at.startup_problem.as_ref().map(|p| (None, format!("problem found when the daemon started: {p}")))
+            at.startup_problem.as_ref().map(|p| (None, format!("{FROM_START}{p}")))
         };
         if let Some((first, why)) = problem {
             r.ok = false;
@@ -1235,11 +1427,10 @@ impl AuditLog {
     /// Whether the head file names the log's newest record. New ones may be written meanwhile,
     /// so only what does not fit is looked at again with the lock held.
     fn head_file_fits(&self) -> bool {
-        let read = || read_head_file(&self.head_path).flatten();
-        let first = read();
+        let first = read_head_file(&self.head_path).ok();
         let g = self.inner.lock().unwrap();
-        let now = Some((g.seq, g.last_hash.clone()));
-        first == now || read() == now
+        let now = Some(Head::Names(g.seq, g.last_hash.clone()));
+        first == now || read_head_file(&self.head_path).ok() == now
     }
 }
 
@@ -1548,6 +1739,151 @@ pub(crate) mod tests {
 
     thread_local! {
         pub(crate) static FAIL_REPAIR: Cell<bool> = const { Cell::new(false) };
+        /// How many more changes to files there are before the "process" ends.
+        static STEPS: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    pub(super) fn step() {
+        STEPS.with(|s| match s.get() {
+            usize::MAX => {}
+            0 => {
+                s.set(usize::MAX);
+                std::panic::resume_unwind(Box::new("killed"))
+            }
+            n => s.set(n - 1),
+        });
+    }
+
+    /// A start, three records and an orderly end, killed before the change to a file number `n`.
+    /// Answers whether there were that many.
+    fn killed_at(n: usize, p: &Path) -> bool {
+        STEPS.with(|s| s.set(n));
+        let r = std::panic::catch_unwind(|| {
+            let log = AuditLog::open(p, "test").unwrap();
+            for _ in 0..3 {
+                log.record(Draft::new("process", "process.start", "test"));
+            }
+            log.anchor_now("shutdown");
+        });
+        STEPS.with(|s| s.set(usize::MAX));
+        r.is_err()
+    }
+
+    /// The keys of what the starts so far have found.
+    fn found(p: &Path) -> Vec<String> {
+        lines(p).iter().filter(|e| e.action.starts_with("audit.head_")).map(|e| e.details["key"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn killed_between_any_two_changes_no_start_reports_a_loss_that_was_none() {
+        type Prepare = fn(&Path);
+        let run = |p: &Path, n: usize| {
+            let log = AuditLog::open(p, "test").unwrap();
+            for _ in 0..n {
+                log.record(Draft::new("process", "process.start", "test"));
+            }
+        };
+        fn append(p: &Path, b: &[u8]) {
+            OpenOptions::new().append(true).open(p).unwrap().write_all(b).unwrap();
+        }
+        fn keep(p: &Path, n: usize) {
+            let s = std::fs::read_to_string(p).unwrap();
+            std::fs::write(p, s.lines().take(n).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        }
+        // What a start can find, and the beginning of the key when something is really wrong.
+        let cases: [(&str, Prepare, Option<&str>); 10] = [
+            ("the first start ever", |p| std::fs::remove_dir_all(p.parent().unwrap()).unwrap(), None),
+            ("an ordinary one", |_| {}, None),
+            ("a record that a power cut tore", |p| append(p, br#"{"seq":11,"id":"x","ts"#), None),
+            ("zeros that a power cut left", |p| append(p, &[0; 300]), None),
+            ("no line end", |p| { let b = std::fs::read(p).unwrap(); std::fs::write(p, &b[..b.len() - 1]).unwrap() }, None),
+            ("a head file that is too long", |p| append(&p.with_extension("head"), b"0000\n"), None),
+            ("the newest are missing", |p| keep(p, 6), Some("head:10:")),
+            ("another record", |p| { std::fs::remove_file(p).unwrap(); let h = std::fs::read(p.with_extension("head")).unwrap(); let log = AuditLog::open(p, "other").unwrap(); (0..12).for_each(|_| { log.record(Draft::new("process", "x", "test")); }); drop(log); keep(p, 12); std::fs::write(p.with_extension("head"), h).unwrap() }, Some("head:10:")),
+            ("no head file", |p| std::fs::remove_file(p.with_extension("head")).unwrap(), Some("nohead:")),
+            ("a head file that says nothing", |p| std::fs::write(p.with_extension("head"), [0; 86]).unwrap(), Some("nohead:")),
+        ];
+        for (what, prepare, wrong) in cases {
+            let mut n = 0;
+            loop {
+                let (dir, p) = tmp();
+                run(&p, 10);
+                prepare(&p);
+                let killed = killed_at(n, &p);
+                // The next one too, at some other place. Then two that end as they should.
+                killed_at(n * 5 % 7, &p);
+                run(&p, 1);
+                run(&p, 1);
+                let (f, v) = (found(&p), verify_file(&p));
+                match wrong {
+                    None => assert_eq!(f, [""; 0], "{what}, killed before change {n}"),
+                    // Never forgotten, whatever moment the first start got to.
+                    Some(key) => assert!(!f.is_empty() && f.iter().all(|k| k.starts_with(key)), "{what}, killed before change {n}: {f:?}"),
+                }
+                if wrong == Some("head:10:") {
+                    // Found twice because the first was killed right then: one key, one finding.
+                    assert!(f.iter().all(|k| *k == f[0]), "{what}, {n}: {f:?}");
+                }
+                assert!(v.ok, "{what}, killed before change {n}: {v:?}");
+                assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".new")).count(), 0);
+                let _ = std::fs::remove_dir_all(dir);
+                if !killed {
+                    break;
+                }
+                n += 1;
+            }
+            assert!(n >= 7, "{what}: only {n} changes");
+        }
+    }
+
+    /// The process that the next test kills.
+    #[test]
+    #[ignore = "started by the test below"]
+    fn writes_until_it_is_killed() {
+        let Some(p) = std::env::var_os("WARDEN_TEST_KILLED_LOG").map(PathBuf::from) else { return };
+        for round in 0u64.. {
+            let log = AuditLog::open(&p, "test").unwrap();
+            log.set_notifier(Arc::new(Collect::default()));
+            for i in 0..round % 17 {
+                log.record(Draft::new("process", "process.start", "test").details(json!({ "text": "x".repeat(i as usize * 90) })));
+            }
+            // (It waits for the disk, which takes longer than all the rest together.)
+            if round % 8 == 5 {
+                log.anchor_now("shutdown");
+            }
+        }
+    }
+
+    #[test]
+    fn a_killed_process_loses_nothing_and_no_start_says_so() {
+        // More with WARDEN_TEST_KILLS=500.
+        let rounds = std::env::var("WARDEN_TEST_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(25u32);
+        let (dir, p) = tmp();
+        let mut before = 0;
+        for n in 0..rounds {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "audit::tests::writes_until_it_is_killed", "--ignored"]).env("WARDEN_TEST_KILLED_LOG", &p);
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // no window
+            let mut child = c.spawn().unwrap();
+            let len = || std::fs::metadata(&p).map_or(0, |m| m.len());
+            let (began, t) = (len(), Instant::now());
+            while len() == began && t.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_micros((uuid::Uuid::new_v4().as_u128() % 60_000) as u64));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let log = AuditLog::open(&p, "test").unwrap();
+            assert_eq!(log.snapshot().startup_problem, None, "round {n}");
+            let r = log.verify();
+            assert!(r.ok && r.records > before, "round {n}: {r:?}");
+            before = r.records;
+        }
+        assert_eq!(found(&p), [""; 0]);
+        println!("killed {rounds} times, {before} records");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn tmp() -> (PathBuf, PathBuf) {

@@ -3098,7 +3098,10 @@ async fn a_long_list_names_the_git_hook_and_reads_only_what_it_needs() {
 /// A cleaner removes one of the small files a hook needs while the daemon runs: it is back
 /// within seconds, and the person is told. What cannot be put back stays on the light.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // a test has a thread of its own
 async fn what_a_hook_needs_is_put_back_while_the_daemon_runs() {
+    #[cfg(unix)]
+    let _turn = super::trial::TAKE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
     let (app, proj) = setup("g-putback");
     let g = of(&app);
     let exe = proj.join(super::PROGRAM);

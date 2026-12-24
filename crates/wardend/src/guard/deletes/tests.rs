@@ -344,7 +344,7 @@ fn no_shell_takes_more_than_is_counted() {
     let globstar: &[&str] = if cfg!(target_os = "macos") { &["-c"] } else { &["-O", "globstar", "-c"] };
     let shells: Vec<(&str, &[&str])> = [("/bin/zsh", &["-fc"][..]), ("/usr/bin/zsh", &["-fc"][..]), ("/bin/bash", globstar)].into_iter().filter(|(shell, _)| Path::new(shell).exists()).collect();
     let mut taken = vec![];
-    for pattern in ["**/*.txt", "a/**/two.txt", "a/b/**", "**", "*/*.txt", "**/\u{dc}bung.*", "**/U\u{308}bung.*", "caf? ?.txt", "caf\u{e9}*.txt", "cafe\u{301}*.txt", "cafe*.txt", "[cd]af* [12].txt"] {
+    for pattern in ["**/*.txt", "a/**/two.txt", "a/b/**", "**", "*/*.txt", "**/\u{dc}bung.*", "**/U\u{308}bung.*", r"caf?\ ?.txt", "caf\u{e9}*.txt", "cafe\u{301}*.txt", "cafe*.txt", r"[cd]af*\ [12].txt"] {
         let counted: Vec<String> = w.look("Bash", &format!("rm -f {pattern}")).save.iter().map(|p| id_of(p)).collect();
         for (shell, args) in &shells {
             let list = format!("for f in {pattern}; do [ -f \"$f\" ] && printf '%s\\n' \"$f\"; done");
@@ -358,9 +358,8 @@ fn no_shell_takes_more_than_is_counted() {
     // accent in the other form.
     let took = |pattern: &str| taken.iter().filter(|t| t.1 == pattern).map(|t| t.2).max();
     assert_eq!((took("**/*.txt"), took("a/**/two.txt"), took("a/b/**")), (Some(7), Some(1), Some(if cfg!(target_os = "macos") { 2 } else { 3 })), "{taken:?}");
-    if cfg!(target_os = "macos") {
-        assert_eq!((took("**/\u{dc}bung.*"), took("caf\u{e9}*.txt"), took("caf? ?.txt")), (Some(2), Some(2), Some(3)), "{taken:?}");
-    }
+    let both = if cfg!(target_os = "macos") { 2 } else { 1 };
+    assert_eq!((took("**/\u{dc}bung.*"), took("caf\u{e9}*.txt"), took(r"caf?\ ?.txt")), (Some(both), Some(both), Some(both + 1)), "{taken:?}");
 }
 
 #[test]
