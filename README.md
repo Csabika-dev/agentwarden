@@ -7,7 +7,7 @@ Your AI coding tool can delete your files, read your passwords and obey a senten
 
 - **[Watch the video](https://youtu.be/Eo_7oKUtc90)** (2 min 37 s)
 - **[Download for Windows, Linux and macOS](https://github.com/Csabika-dev/agentwarden/releases/latest)**, no administrator rights needed ([how to install](#install))
-- **[Try it in your browser](https://csabika-dev.github.io/agentwarden/)**: the real rules on a pretend computer <!-- TRY-LINK -->
+- **[Try it in your browser](https://csabika-dev.github.io/agentwarden/)**: the real rules on a pretend computer
 
 **What you get:**
 
@@ -96,10 +96,10 @@ with your API key does Claude get something: the requests and steps of an agent 
 
 ## Measured
 
-AgentWarden's own Guard mode check, version {{VERSION}}, Developer level (the middle one of three): of {{CHECK_TOTAL}} pretend attacks,
-{{CHECK_ASKED}} are asked about, {{CHECK_REFUSED}} refused and {{CHECK_WARNED}} warned about; one has its key hidden from the
-AI, and one is not tried because decoy keys are off. All {{QUIET_ACTIONS}} everyday actions pass without a question. Each check
-adds about {{HOOK_MS}} ms on one test PC. A new install starts with the milder Casual level. These are our own test messages,
+AgentWarden's own Guard mode check, version 0.3.0, Developer level (the middle one of three): of 19 pretend attacks,
+13 are asked about, 3 refused and 1 warned about; one has its key hidden from the
+AI, and one is not tried because decoy keys are off. All six everyday actions pass without a question. Each check
+adds about 32 ms on one test PC. A new install starts with the milder Casual level. These are our own test messages,
 not an independent benchmark. [Repeat it on your PC](docs/TESTING.md#measured-the-guard-mode-check).
 
 ## Install
@@ -183,7 +183,7 @@ AI model. They run on GitHub's Ubuntu, macOS and Windows 11, and by hand on one 
 1. **Guard mode is cooperation, not a wall.** The tool asks because its settings say so. Scripts it starts are not checked,
    and by default nothing is while AgentWarden is off.
 2. **Cursor, Antigravity and Grok Build were never tried for real** in Guard mode, so details there may be wrong. Codex, GitHub Copilot
-   and Gemini CLI were tried in the terminal; each leaves [gaps of its own](docs/features/integrations.md#limits-honest). <!-- REAL-TOOLS -->
+   and Gemini CLI were tried in the terminal; each leaves [gaps of its own](docs/features/integrations.md#limits-honest).
 3. **Patterns have gaps.** Hidden instructions and disguised commands in a new wording can slip through.
 4. **Not everything is visible.** Single file reads in a sandbox are not logged, and the contents of HTTPS traffic are not looked at.
 5. **Linux and macOS:** only tested on GitHub's machines, with the real Claude Code and a stand-in for its AI. No other AI
@@ -198,4 +198,4 @@ AI model. They run on GitHub's Ubuntu, macOS and Windows 11, and by hand on one 
 [What works on which system](docs/PLATFORMS.md) · [Security reviews](docs/SECURITY-REVIEW.md) ·
 [Report a security problem](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [What changed in each version](CHANGELOG.md)
 
-No licence has been chosen yet. <!-- LICENCE -->
+No licence has been chosen yet.

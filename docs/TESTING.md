@@ -2,8 +2,8 @@
 
 ## Test numbers
 
-Version {{VERSION}}, on GitHub's machines: **{{TESTS_WINDOWS}}** tests passed on Windows, **{{TESTS_LINUX}}** on Ubuntu 24.04 and
-**{{TESTS_MAC}}** on macOS. None failed. The few that a run counts as "ignored" are helpers that another test starts, and one that
+Version 0.3.0, on GitHub's machines: **1,835** tests passed on Windows, **1,830** on Ubuntu 24.04 and
+**1,839** on macOS. None failed. The few that a run counts as "ignored" are helpers that another test starts, and one that
 prints questions for a person to read. Some of the Linux and macOS sandbox tests run twice and are counted twice, and the macOS number
 includes one test that skipped itself ([see below](#what-ci-proves-and-what-not)).
 
@@ -83,8 +83,8 @@ stands in for it. This is what that leaves open:
 | Local AI, reading the task | A stand-in for Ollama (`tests/mock-ollama.mjs`), and 12 requests to a real local model ([measured](features/localai.md#measured)) | Other models |
 | Second opinion | The same stand-in; and the whole path with one real local model, 172 actions ([measured](features/second-opinion.md#measured)) | Other models |
 | Automatic updates | A local server that answers like GitHub's downloads | An update from GitHub |
-| Codex CLI (0.180.0), GitHub Copilot CLI (1.0.129) and Gemini CLI (0.74.1) in Guard mode, the real programs on Windows | A script that plays the AI model. Each test prints what does not work yet <!-- REAL-TOOLS --> | How the real models word their commands; Codex's desktop app; Copilot in VS Code |
-| Cursor, Antigravity and Grok Build in Guard mode | Messages written from their documentation <!-- REAL-TOOLS --> | The real programs |
+| Codex CLI (0.180.0), GitHub Copilot CLI (1.0.129) and Gemini CLI (0.74.1) in Guard mode, the real programs on Windows | A script that plays the AI model. Each test prints what does not work yet | How the real models word their commands; Codex's desktop app; Copilot in VS Code |
+| Cursor, Antigravity and Grok Build in Guard mode | Messages written from their documentation | The real programs |
 
 ## Measured: the Guard mode check
 

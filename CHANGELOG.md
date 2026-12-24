@@ -3,7 +3,7 @@
 What is new in each version, in plain words. The full list of commits is on
 [GitHub](https://github.com/Csabika-dev/agentwarden/commits/main).
 
-## 0.3.0 ({{DATE}})
+## 0.3.0 (December 24, 2026)
 
 ### Security fixes: please update
 

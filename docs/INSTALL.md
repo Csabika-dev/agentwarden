@@ -18,7 +18,7 @@ No Rust, no compiler and no administrator rights needed.
 2. Unpack the whole zip (right-click > **Extract All**). Setup does not work from inside the zip.
 3. Double-click **`Setup.cmd`** in the folder `AgentWarden-<version>` inside the unpacked folder. If you see two files named
    **Setup**, take the one with the gear wheels. A window with text shows what it does. It installs for your Windows user, adds an icon next to the clock (maybe behind the small arrow **^**) and opens the dashboard.
-   The first install also turns on **Start with Windows**; you can turn it off in the menu of the icon. <!-- POLISH-ROUND -->
+   The first install also turns on **Start with Windows**; you can turn it off in the menu of the icon.
 4. Go on with the [first steps](#first-steps).
 
 **What Windows will probably say.** The programs are not code-signed yet, so Windows does not know who made them: "Windows
@@ -41,9 +41,9 @@ No Rust, no compiler and no administrator rights needed. Which download fits you
 1. In the terminal, download the file and its checksum. Write your download into the first line:
 
    ```bash
-   F=AgentWarden-{{VERSION}}-linux-x64.tar.gz
-   curl -fLO https://github.com/Csabika-dev/agentwarden/releases/download/v{{VERSION}}/$F
-   curl -fLO https://github.com/Csabika-dev/agentwarden/releases/download/v{{VERSION}}/$F.sha256
+   F=AgentWarden-0.3.0-linux-x64.tar.gz
+   curl -fLO https://github.com/Csabika-dev/agentwarden/releases/download/v0.3.0/$F
+   curl -fLO https://github.com/Csabika-dev/agentwarden/releases/download/v0.3.0/$F.sha256
    ```
 
 2. Check it with `sha256sum -c $F.sha256`, on a Mac with `shasum -a 256 -c $F.sha256`. It must say `OK`.
@@ -51,7 +51,7 @@ No Rust, no compiler and no administrator rights needed. Which download fits you
 
    ```bash
    tar -xzf $F
-   cd AgentWarden-{{VERSION}}
+   cd AgentWarden-0.3.0
    ./setup.sh
    ```
 
