@@ -64,7 +64,7 @@ async function measure(name, list, limits) {
 await api('POST', '/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
 for (const [name, list, limits] of [
   ['14 commands in 3 answers', rounds], ['the same again', rounds],
-  ['the same with a tenth of a processor', rounds, { cpu_percent: 10 }],
+  ['the same with a tenth of a processor', rounds, { memory_mb: 2048, cpu_percent: 10, max_processes: 64 }],
   ['make, one after the other', [['make -C small-c']]], ['make -j4', [['make -C small-c clean; rm -f small-c/*.o; make -j4 -C small-c']]],
 ]) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
