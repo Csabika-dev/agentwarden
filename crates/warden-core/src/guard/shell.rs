@@ -682,7 +682,9 @@ fn split(cmd: &str, sh: Sh) -> Split {
                 quoted.push((start, word.len()));
             }
             '\\' if sh == Sh::Bash => match next {
-                Some('\r') if c.get(i + 2) == Some(&'\n') => i += 2,
+                // Git Bash drops every `\r` and goes on in the next line. On Linux and macOS the
+                // backslash belongs to the `\r`: the line ends, and the next one is a command.
+                Some('\r') if cfg!(windows) && c.get(i + 2) == Some(&'\n') => i += 2,
                 Some('\n') => i += 1,
                 // `C:\Users\me`: a Windows path, not an escaped letter.
                 Some(n) if n.is_alphanumeric() => {
@@ -706,7 +708,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     mark.plain |= n == '$';
                     in_word = true;
                 }
-                i += 1;
+                i += 1 + usize::from(c[i + 1..].starts_with(&['\r', '\n']));
             }
             '^' if sh == Sh::Cmd => {
                 if let Some(n) = next.filter(|n| !matches!(n, '\n' | '\r')) {
@@ -714,7 +716,7 @@ fn split(cmd: &str, sh: Sh) -> Split {
                     word.push(n);
                     in_word = true;
                 }
-                i += 1;
+                i += 1 + usize::from(c[i + 1..].starts_with(&['\r', '\n']));
             }
             // `git rev-parse --git-dir`/hooks/x: a part of the word that can be worked out.
             '`' if sh == Sh::Bash && place_end(&c, i + 1, '`').is_some() => {
