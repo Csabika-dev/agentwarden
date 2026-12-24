@@ -1,4 +1,4 @@
-# Temporary: the tests that were red on polish-all f918434.
+# Temporary: the tests that were red on polish-all f918434, and their neighbours.
 name: Try tests
 on:
   push:
