@@ -1,0 +1,67 @@
+# Temporary: can a sandbox on GitHub's Windows machine open the NUL device, and is that why Claude Code's commands fail?
+name: Try windows
+on:
+  push:
+    branches: [unix-tests]
+    paths: [.github/workflows/try-windows.yml]
+permissions:
+  contents: read
+concurrency:
+  group: try-windows-${{ github.sha }}
+jobs:
+  many:
+    name: many windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --locked -p wardend -p warden-analyzer -p warden-platform
+      - run: npm ci --prefix agent --ignore-scripts --no-audit --no-fund
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.337"
+          ls -la "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin"
+          echo "CLAUDE_EXE=$(cygpath -w "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe")" >> "$GITHUB_ENV"
+      - name: As it is
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"; ps() { powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/try-nul.ps1 "$@" | tr -d '\r'; }
+          ps
+          cp tests/claude-first-run.mjs "$RUNNER_TEMP/first.mjs"; cp tests/try-nul.mjs tests/claude-first-run.mjs
+          node tests/all.mjs target/debug --only claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/nul-as-it-is" || true
+          grep -h NULTEST "$RUNNER_TEMP/logs/nul-as-it-is/claude-first-run.log" | cut -c1-260
+      - name: With the two entries that Windows 11 has
+        run: |
+          ps() { powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/try-nul.ps1 "$@" | tr -d '\r'; }
+          ps -Add
+          node tests/all.mjs target/debug --only claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/nul-with" || true
+          grep -h NULTEST "$RUNNER_TEMP/logs/nul-with/claude-first-run.log" | cut -c1-260
+          cp "$RUNNER_TEMP/first.mjs" tests/claude-first-run.mjs
+          node tests/all.mjs target/debug --only claude-no-folder,claude-allowed,claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/with" || true
+          grep -h -i -E 'FAIL|EPERM|checks passed' "$RUNNER_TEMP"/logs/with/*.log | cut -c1-300 | head -30
+      - name: Who takes them away
+        shell: powershell
+        run: |
+          foreach ($s in 'vmcompute', 'hns', 'docker') {
+            try { Restart-Service $s -Force -ErrorAction Stop; "restarted $s" } catch { "$s : " + $_.Exception.Message }
+            Start-Sleep 4; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/try-nul.ps1
+          }
+          docker version --format '{{.Server.Version}}'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: many-windows
+          path: ${{ runner.temp }}/logs
+          retention-days: 3
