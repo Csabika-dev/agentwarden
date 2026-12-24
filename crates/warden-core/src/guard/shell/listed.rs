@@ -29,7 +29,24 @@ pub(crate) struct Worth {
     pub opened: Vec<String>,
 }
 
+/// Of more folders than this, which one a name comes from is not looked for: each name would be
+/// compared with each of them.
+const MAX_OPENED: usize = 64;
+
 impl Worth {
+    /// What `ls` was given.
+    pub(super) fn opens(&mut self, folders: impl Iterator<Item = String>) {
+        self.opened = folders.take(MAX_OPENED + 1).collect();
+        self.not_too_many();
+    }
+
+    fn not_too_many(&mut self) {
+        if self.opened.len() > MAX_OPENED {
+            self.opened.clear();
+            self.loose = true;
+        }
+    }
+
     pub(super) fn join(&mut self, o: &Worth) {
         self.loose |= o.loose;
         self.bare |= o.bare;
@@ -44,6 +61,7 @@ impl Worth {
                 self.opened.push(x.clone());
             }
         }
+        self.not_too_many();
     }
 }
 
@@ -423,12 +441,22 @@ pub(super) fn makes_name(w: &str) -> Makes {
 /// Whether a program between two pipes hands on the names as they come, or leaves some out. `here`:
 /// they are files right in the folder the line runs in, whose names alone are enough.
 pub(super) fn hands_on(p: &str, args: &[String], sh: Sh, here: bool) -> bool {
+    // With a file of its own (`sort - more.txt`, `head other.txt`) other names come out as well.
     match p {
-        "head" | "tail" => !args.iter().any(|a| a.starts_with("-c") || a.starts_with("--bytes")),
-        "uniq" => !letters(args).any(|c| c == 'c') && !has(args, &["--count"]),
+        "head" | "tail" => !args.iter().any(|a| a.starts_with("-c") || a.starts_with("--bytes")) && no_file(args, "n", &["--lines"]),
+        "uniq" => !letters(args).any(|c| c == 'c') && !has(args, &["--count"]) && no_file(args, "fsw", &["--skip-fields", "--skip-chars", "--check-chars"]),
         "grep" | "egrep" | "rg" => hands_on_lines(args),
         // (In PowerShell it gets a printed table.)
-        "findstr" => sh != Sh::Ps && !has(args, &["/n", "/o", "/m"]),
+        "findstr" => sh != Sh::Ps && !has(args, &["/n", "/o", "/m"]) && {
+            let given = args.iter().any(|a| ["/c:", "/g:"].iter().any(|o| a.to_ascii_lowercase().starts_with(o)));
+            args.iter().filter(|a| !a.starts_with('/')).count() <= usize::from(!given)
+        },
+        // (In PowerShell it is `Sort-Object`, and in cmd Windows' own.)
+        "sort" if sh == Sh::Bash => {
+            let printed = !args.iter().any(|a| a.starts_with("--output") || a.starts_with("--files0-from") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o')));
+            printed && no_file(args, "ktST", &["--key", "--field-separator", "--buffer-size", "--temporary-directory", "--parallel", "--batch-size"])
+        }
+        "sort" if sh == Sh::Cmd => args.iter().all(|a| a.starts_with('/')),
         "select" | "select-object" => hands_on_objects(args, here),
         "sort" | "tee" | "where" | "where-object" | "?" | "sort-object" | "get-item" | "gi" | "resolve-path" => true,
         // `% { ... }`: what its block makes of a file is seen there.
@@ -447,21 +475,48 @@ pub(super) fn makes_texts(p: &str, args: &[String]) -> bool {
     matches!(p, "select" | "select-object" | "foreach-object" | "%" | "foreach") && args.iter().any(property)
 }
 
-/// `grep -v x`, but not `grep -o x`.
-fn hands_on_lines(args: &[String]) -> bool {
-    const LONG: [&str; 14] = ["invert-match", "ignore-case", "extended-regexp", "fixed-strings", "perl-regexp", "basic-regexp", "word-regexp", "line-regexp", "regexp", "file", "max-count", "line-buffered", "null-data", "text"];
+/// Whether a filter only reads what comes through the pipe: no word is left over beside its options.
+/// `letters`, `long`: those with a value, which can be the next word.
+fn no_file(args: &[String], letters: &str, long: &[&str]) -> bool {
     let mut value = false;
     args.iter().all(|a| {
         if std::mem::take(&mut value) {
             return true;
         }
+        if a.starts_with("--") {
+            value = long.contains(&a.as_str());
+            return true;
+        }
+        let Some(short) = a.strip_prefix('-') else {
+            // `tail +6`
+            return a.strip_prefix('+').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        };
+        value = short.find(|c| letters.contains(c)).is_some_and(|k| k + 1 == short.len());
+        true
+    })
+}
+
+/// `grep -v x`, but not `grep -o x`, and not `grep x other.txt`.
+fn hands_on_lines(args: &[String]) -> bool {
+    const LONG: [&str; 14] = ["invert-match", "ignore-case", "extended-regexp", "fixed-strings", "perl-regexp", "basic-regexp", "word-regexp", "line-regexp", "regexp", "file", "max-count", "line-buffered", "null-data", "text"];
+    let (mut value, mut pattern, mut words) = (false, false, 0);
+    let options = args.iter().all(|a| {
+        if std::mem::take(&mut value) {
+            return true;
+        }
+        if !a.starts_with('-') || a == "-" {
+            words += usize::from(a != "-");
+            return true;
+        }
         if let Some(long) = a.strip_prefix("--") {
             value = matches!(long, "regexp" | "file" | "max-count");
+            pattern |= matches!(long.split('=').next(), Some("regexp" | "file"));
             return matches!(long, "" | "color=never" | "color=auto") || LONG.contains(&long.split('=').next().unwrap_or(long));
         }
         for (k, c) in a.strip_prefix('-').unwrap_or("").char_indices() {
             if "efm".contains(c) {
                 value = k + 2 == a.len();
+                pattern |= c != 'm';
                 return true;
             }
             if !"viyEFGPwxsaz".contains(c) {
@@ -469,7 +524,8 @@ fn hands_on_lines(args: &[String]) -> bool {
             }
         }
         true
-    })
+    });
+    options && words <= usize::from(!pattern)
 }
 
 /// `select -First 3`, `select -ExpandProperty FullName`: what comes out still knows its file.

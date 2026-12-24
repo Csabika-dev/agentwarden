@@ -1395,7 +1395,40 @@ fn of_zsh(w: &str) -> bool {
 /// it is one of the letters.
 fn odd_pattern(cmd: &str, segs: &[Seg]) -> bool {
     let numbers = |f: &String| f.matches('-').count() == 1 && f.bytes().all(|c| c.is_ascii_digit() || c == b'-');
-    segs.iter().any(|s| s.ins.iter().any(numbers)) || ["[\\!", "[\\^", "['!", "['^", "[\"!", "[\"^"].iter().any(|q| cmd.contains(q))
+    segs.iter().any(|s| s.ins.iter().any(numbers)) || odd_bracket(cmd)
+}
+
+/// The bracket of [`odd_pattern`]. In quotes it is no pattern (`echo '["!x"]'`, `sed 's/[\^$]//'`).
+fn odd_bracket(cmd: &str) -> bool {
+    let odd = |rest: &str| ["[\\!", "[\\^", "['!", "['^", "[\"!", "[\"^"].iter().any(|q| rest.starts_with(q));
+    if !cmd.match_indices('[').any(|(at, _)| odd(&cmd[at..])) {
+        return false;
+    }
+    // Where quotes are not simply opened and closed, every such bracket counts.
+    if cmd.contains("<<") || cmd.contains("$'") {
+        return true;
+    }
+    let (mut quote, mut escaped, mut comment, mut before) = (None, false, false, ' ');
+    for (at, c) in cmd.char_indices() {
+        if comment {
+            comment = c != '\n';
+        } else if std::mem::take(&mut escaped) {
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote.is_some() {
+            if quote == Some(c) {
+                quote = None;
+            }
+        } else if matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if c == '#' && (before.is_whitespace() || matches!(before, ';' | '&' | '|' | '(')) {
+            comment = true;
+        } else if c == '[' && odd(&cmd[at..]) {
+            return true;
+        }
+        before = c;
+    }
+    quote.is_some()
 }
 
 /// A Bash word with a brace list or range left in it (one too long to expand here).
@@ -4231,7 +4264,7 @@ impl Look<'_> {
                 } else if p == "ls" && !listed::ls_opens_folders(&args) {
                     flow.lists = roots.iter().map(|r| r.to_string()).collect();
                 } else if p == "ls" {
-                    flow.worth.opened = roots.iter().filter(|r| !matches!(**r, "." | "./" | "*" | "./*")).map(|r| r.to_string()).collect();
+                    flow.worth.opens(roots.iter().filter(|r| !matches!(**r, "." | "./" | "*" | "./*")).map(|r| r.to_string()));
                 }
                 flow.worth.loose |= sh != Sh::Ps && (p != "ls" || !listed::ls_prints_names(&args));
                 flow.names = flow.lists.clone();
@@ -4612,7 +4645,8 @@ impl Look<'_> {
             flow.names.extend(self.names.iter().cloned());
             flow.lists_deep |= self.listed_deep;
             let mut worth = self.seen.now.piped.clone().unwrap_or_default();
-            let as_they_are = listed::hands_on(p, &args, sh, !worth.away);
+            // (`sort < other.txt` does not read the pipe.)
+            let as_they_are = seg.ins.is_empty() && listed::hands_on(p, &args, sh, !worth.away);
             worth.loose |= !as_they_are;
             worth.text |= sh == Sh::Ps && listed::makes_texts(p, &args);
             flow.worth.join(&worth);

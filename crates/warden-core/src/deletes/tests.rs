@@ -486,11 +486,45 @@ fn what_only_zsh_expands_is_not_known() {
     for cmd in ["rm *~", "rm notes.txt~", "rm [^a-z]*", "rm [!a-z]*", "rm ~/x.txt", "rm docume~1/x.txt", "rm a.txt < list.txt", "rm x=1.txt", "rm a-1.txt"] {
         assert!(of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
     }
+    // In quotes such a bracket is no pattern.
+    for cmd in [r#"echo '{"files":["!src/test"]}' > pack.json && rm a.txt"#, r"sed 's/[\^$]//g' b.txt; rm a.txt", "grep \"['^]\" b.txt; rm a.txt", "echo a # it's ['!x']\nrm a.txt"] {
+        assert!(of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
+    for cmd in [r"echo '[' && rm [\!a]*", r#"echo "it's" && rm ["!"a]*"#, "echo a # it's\nrm ['!'a]* # it's", r#"x="$(rm [\!a]*)""#, "cat <<X\nit's\nX\nrm [\\!a]* 'b'"] {
+        assert!(!of("Bash", cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", cmd));
+    }
     // `=rm` is where the program `rm` is.
     assert_eq!(of("Bash", "=rm keep.txt").targets.first().map(|t| t.path.clone()), Some(format!("{P}/keep.txt")));
     for (tool, cmd) in [("PowerShell", "Remove-Item ^keep.txt"), ("cmd", "del x~keep.txt")] {
         assert!(of(tool, cmd).unclear.is_empty(), "{cmd}");
     }
+}
+
+/// A filter that reads a file of its own prints names that were never listed.
+#[test]
+fn a_filter_with_a_file_of_its_own_hands_on_other_names() {
+    for filter in ["sort - keep.txt | uniq -u", "sort keep.txt", "sort -r keep.txt", "sort -k 2 keep.txt", "sort -o keep.txt", "sort --files0-from=x", "sort < keep.txt", "head keep.txt", "head -n 5 keep.txt", "head -5 keep.txt", "tail -n +2 - keep.txt", "uniq keep.txt", "uniq -f 1 keep.txt", "grep x keep.txt", "grep -e x keep.txt", "grep -ve x keep.txt", "grep x - keep.txt", "grep -f keep.txt more.txt", "rg x keep.txt"] {
+        let cmd = format!("ls *.jpg | {filter} | xargs rm");
+        let p = of("Bash", &cmd);
+        assert!(!p.unclear.is_empty(), "{cmd}: {p:?}");
+        assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.jpg")), "what was listed is saved all the same: {cmd}: {p:?}");
+    }
+    for filter in ["sort", "sort -", "sort -r", "sort -k 2", "sort -rk 2", "sort -k2 -t ,", "sort --key 2", "sort --key=2 -u", "head", "head -5", "head -n 5", "head -n5", "head --lines 5", "tail -n +6", "tail +6", "uniq", "uniq -u", "uniq -f 1", "uniq -w 3 -d", "grep x", "grep -v x", "grep -e x", "grep -ve x", "grep -m 1 x", "grep x -", "grep -vf keep.txt", "grep --file keep.txt -v", "grep --regexp=x"] {
+        let cmd = format!("ls *.jpg | {filter} | xargs rm");
+        assert!(of("Bash", &cmd).unclear.is_empty(), "{cmd}: {:?}", of("Bash", &cmd));
+    }
+    for (cmd, open) in [("Get-ChildItem *.jpg | sort Length | select -First 3 | Remove-Item", false), ("Get-ChildItem *.jpg | sort -Property Name | Remove-Item", false)] {
+        assert_eq!(!of("PowerShell", cmd).unclear.is_empty(), open, "{cmd}: {:?}", of("PowerShell", cmd));
+    }
+}
+
+/// Of a list out of very many folders is said that it is not known.
+#[test]
+fn a_list_out_of_very_many_folders_is_not_known() {
+    let of_many = |n: usize| of("Bash", &format!("ls {}| xargs rm", (0..n).map(|k| format!("d{k} ")).collect::<String>()));
+    assert!(!of_many(200).unclear.is_empty());
+    let few = of("Bash", "ls d1 | xargs rm");
+    assert!(few.targets.iter().any(|t| t.opens) || !few.unclear.is_empty(), "{few:?}");
 }
 
 /// What a program writes again goes without a copy when a pattern names it. A backup is not that,
