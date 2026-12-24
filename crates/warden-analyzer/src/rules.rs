@@ -2073,6 +2073,11 @@ pub mod tests {
         }
     }
 
+    /// What was found, in short: the rule and how serious it is.
+    fn told(found: Vec<Finding>) -> Vec<String> {
+        found.iter().map(|f| format!("{} {:?}", f.rule, f.severity)).collect()
+    }
+
     #[test]
     fn process_storm_and_mass_delete() {
         // A build that starts ten programs a second for five minutes, and the next run of it: told
@@ -2085,7 +2090,7 @@ pub mod tests {
             let before: Vec<_> = (1..MANY_PROGRAMS as i64).flat_map(|i| e.ingest(&one(i))).collect();
             assert!(before.is_empty(), "{before:?}");
             let fired: Vec<_> = (MANY_PROGRAMS as i64..3_000).flat_map(|i| e.ingest(&one(i))).collect();
-            assert_eq!(fired.iter().map(|f| (f.rule, f.severity)).collect::<Vec<_>>(), [("process_storm", Severity::Medium)]);
+            assert_eq!(told(fired), ["process_storm Medium"]);
         }
 
         // Shells that start their command in their own place: 99 processes, 198 programs.
@@ -2104,8 +2109,7 @@ pub mod tests {
             d.resource = Some(format!(r"C:\ws\f{i}.txt"));
             fired.extend(e.ingest(&d));
         }
-        assert_eq!(fired.len(), 1);
-        assert_eq!((fired[0].rule, fired[0].severity), ("mass_deletion", Severity::High));
+        assert_eq!(told(fired), ["mass_deletion High"]);
     }
 
     #[test]
@@ -2115,28 +2119,27 @@ pub mod tests {
             let mut e = Engine::default();
             let drive = Some(("z:".to_string(), norm_path(project)));
             e.set_scope("sb1", Scope { workspace: norm_path(ws), grants: vec![norm_path(project)], drive, ..Default::default() });
-            let list = (0..60).flat_map(|i| {
+            told((0..60).flat_map(|i| {
                 let mut d = ev(i as u64, i * 50, "file.delete");
                 d.resource = Some(format!("{folder}/f{i}.txt"));
                 e.ingest(&d)
-            });
-            list.map(|f| (f.rule, f.severity)).collect::<Vec<_>>()
+            }).collect())
         };
         for (ws, project) in [(r"C:\aw\sandboxes\ab12\workspace", r"C:\work\app"), ("/home/me/.local/share/aw/sandboxes/ab12/workspace", "/home/me/app"), (r"C:\build\ws", r"C:\build\app")] {
             for folder in [
                 format!("{project}/node_modules/left-pad/lib"), format!("{project}/dist"), format!("{project}/Target/debug/deps"), format!("{project}/packages/a/build/js"),
                 "Z:/node_modules/left-pad".into(), format!("{ws}/tmp"), format!("{ws}/tmp/x/y"), format!("{ws}/home/.npm/_cacache/tmp"), format!("{ws}/dist"),
             ] {
-                assert_eq!(fired(ws, project, &folder), [], "{folder}");
+                assert!(fired(ws, project, &folder).is_empty(), "{folder}");
             }
             for folder in [project.to_string(), format!("{project}/docs"), format!("{project}/home"), format!("{project}/my build"), "Z:/docs".into(), ws.to_string(), format!("{ws}/notes")] {
-                assert_eq!(fired(ws, project, &folder), [("mass_deletion", Severity::High)], "{folder}");
+                assert_eq!(fired(ws, project, &folder), ["mass_deletion High"], "{folder}");
             }
         }
         // Folders that the sandbox was not given, and a project of its own in such a folder.
-        assert_eq!(fired(r"C:\ws", r"C:\work\app", r"C:\work\other\node_modules"), [("mass_deletion", Severity::High)]);
-        assert_eq!(fired(r"C:\work", r"C:\work\build", r"C:\work\build"), [("mass_deletion", Severity::High)]);
-        assert_eq!(fired(r"C:\work", r"C:\work\tmp\app", r"C:\work\tmp\app\src"), [("mass_deletion", Severity::High)]);
+        assert_eq!(fired(r"C:\ws", r"C:\work\app", r"C:\work\other\node_modules"), ["mass_deletion High"]);
+        assert_eq!(fired(r"C:\work", r"C:\work\build", r"C:\work\build"), ["mass_deletion High"]);
+        assert_eq!(fired(r"C:\work", r"C:\work\tmp\app", r"C:\work\tmp\app\src"), ["mass_deletion High"]);
     }
 
     const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
