@@ -392,6 +392,17 @@ pub fn added(file: &str, before: Option<&str>, now: &str) -> Option<Vec<String>>
     }
 }
 
+/// The lists that a list for pip names itself: `-r more.txt`, `-c constraints.txt`.
+pub fn lists_in(text: &str) -> Vec<String> {
+    let of = |l: &str| {
+        let l = l.split(" #").next().unwrap_or_default().trim();
+        let rest = ["--requirement", "--constraint", "-r", "-c"].iter().find_map(|o| l.strip_prefix(o))?;
+        let file = rest.trim_start_matches(['=', ' ', '\t']).trim_matches(['"', '\'']);
+        (rest.starts_with(['=', ' ', '\t']) || !l.starts_with("--")).then(|| file.replace('\\', "/")).filter(|f| !f.is_empty() && !f.contains("://") && !f.starts_with('/') && !f.contains(':'))
+    };
+    text.lines().filter_map(of).collect()
+}
+
 /// All names a list of the project holds, for a look at the names alone: whatever else is wrong with
 /// it, these are read. (Only `package.json` and the lists for `pip`.)
 pub fn names_in(file: &str, text: &str) -> Vec<Named> {
@@ -945,6 +956,11 @@ mod tests {
         for line in ["npm i zod && npm run build", "npm ci && npm test", "pnpm add zod && pnpm lint", "yarn install && yarn build", "npm uninstall x && npm i zod", "pnpm uninstall x && pnpm add zod", "npm i zod"] {
             assert!(!has(line), "{line}");
         }
+    }
+
+    #[test]
+    fn the_lists_that_a_list_names() {
+        assert_eq!(lists_in("requests\n-r more/extra.txt # the rest\n--requirement=base.txt\n-c ../constraints.txt\n-rdev.txt\n--requirement-x y\n-r https://evil.example/r.txt\n-r /etc/x\n-r //server/x.txt\n-r C:/x.txt\n"), ["more/extra.txt", "base.txt", "../constraints.txt", "dev.txt"]);
     }
 
     #[test]
