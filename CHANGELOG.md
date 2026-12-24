@@ -147,6 +147,8 @@ What is new in each version, in plain words. The full list of commits is on
   within 10 seconds (before: 20), once in a run and without a pause, and what Claude Code starts by itself does not count.
   "Many files deleted" leaves out the sandbox's own temporary files and folders that a command makes again, such as
   `node_modules` and `target`.
+- On Linux and macOS, a suspicious command of Claude Code in a sandbox could be over before the alert watcher saw it. Now
+  its commands are checked before they run.
 - With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
 - An agent that you stop, or that ends, takes its open questions with it. Before, they stayed on the page, and a late
   "Always allow" still put the site on its list.
