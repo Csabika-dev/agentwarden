@@ -16,4 +16,4 @@ send real keys or passwords.
 
 **Already known:** Guard mode is not a wall. A script that a tool starts is not checked, and a program running as you can switch it off.
 
-This is a student project. You get an answer as soon as I can, but I cannot promise a fixed time.
+This is one person's project. You get an answer as soon as I can, but I cannot promise a fixed time.

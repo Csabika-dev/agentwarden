@@ -1,6 +1,6 @@
 # How AgentWarden was built
 
-One student, many AI agents. I decided what to build, what matters and when it ships, and said so in plain words. AI coding agents (Claude
+One person, many AI agents. I decided what to build, what matters and when it ships, and said so in plain words. AI coding agents (Claude
 Code) wrote the code, the tests and most of the texts. Other AI agents tried to break what the first ones had written.
 
 This page says how that went, also where it went wrong. What was built on which day is in [SUBMISSION.md](SUBMISSION.md).

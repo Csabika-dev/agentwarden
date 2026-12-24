@@ -52,7 +52,7 @@ questions on: AgentWarden comes on top of them.
   [architecture picture](#architecture). For details: [Guard mode](docs/features/guard.md) and the
   [check with pretend attacks](docs/features/testlab.md#check-guard-mode).
 - **Tests:** [![CI](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml) [![CI on macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml) ([what they prove, and what not](docs/TESTING.md#what-ci-proves-and-what-not))
-- **How it was built:** one student decided, AI agents wrote and reviewed the code. [The whole story](docs/HOW-IT-WAS-BUILT.md).
+- **How it was built:** one person decided, AI agents wrote and reviewed the code. [The whole story](docs/HOW-IT-WAS-BUILT.md).
 
 | Hidden instructions found in a README | A local AI's second opinion on a step | Lockdown |
 |---|---|---|
