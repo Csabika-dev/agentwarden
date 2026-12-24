@@ -160,8 +160,9 @@ What is new in each version, in plain words. The full list of commits is on
   `node_modules` and `target`.
 - Files that come with a package are no longer reported as your secrets, for example `credentials.js` in `node_modules` or
   `cacert.pem` in a virtual environment. Your own files with such names still are.
-- `git add`, `git checkout` and `git stash` of many files, and `make` on a Mac, no longer look like ransomware to the alert
-  watcher. Before, they paused the agent.
+- Everyday work with many files no longer looks like ransomware or a mass deletion to the alert watcher: `git add`,
+  `checkout`, `stash`, `pull` and `gc`, `git clone` on Windows, `pip install` in a virtual environment that is not called
+  `venv` or `.venv`, and `make` on a Mac. Before, they paused the agent.
 - On Linux and macOS, a suspicious command of Claude Code in a sandbox could be over before the alert watcher saw it. Now
   its commands are checked before they run.
 - With another address for the AI (`WARDEN_UPSTREAM`) the alert watcher uses it as well. Before, it asked the usual one.
