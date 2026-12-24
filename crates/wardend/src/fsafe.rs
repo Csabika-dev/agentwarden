@@ -635,11 +635,26 @@ pub(crate) mod cloud {
         management: u32,
     }
 
+    /// A file to make whose content is only there.
+    #[repr(C)]
+    struct OnlyThere {
+        name: *const u16,
+        times: [i64; 4],
+        attributes: u32,
+        size: i64,
+        identity: *const c_void,
+        identity_len: u32,
+        flags: u32,
+        result: i32,
+        usn: i64,
+    }
+
     #[link(name = "cldapi", kind = "raw-dylib")]
     extern "system" {
         fn CfRegisterSyncRoot(root: *const u16, registration: *const Registration, policies: *const Policies, flags: u32) -> i32;
         fn CfUnregisterSyncRoot(root: *const u16) -> i32;
         fn CfConvertToPlaceholder(file: *mut c_void, identity: *const c_void, identity_len: u32, flags: u32, usn: *mut i64, overlapped: *mut c_void) -> i32;
+        fn CfCreatePlaceholders(folder: *const u16, files: *mut OnlyThere, count: u32, flags: u32, done: *mut u32) -> i32;
     }
 
     fn wide(s: &OsStr) -> Vec<u16> {
@@ -650,8 +665,8 @@ pub(crate) mod cloud {
     pub(crate) struct Kept(PathBuf);
 
     impl Kept {
-        /// `only_there`: files whose content is not on this disk afterwards. None: this Windows
-        /// has no such folders.
+        /// `only_there`: files whose content is gone from this disk afterwards. None: this Windows
+        /// makes no such folders.
         pub(crate) fn new(root: &Path, only_there: &[&Path]) -> Option<Kept> {
             let (name, version, at) = (wide(OsStr::new("AgentWarden test")), wide(OsStr::new("1")), wide(root.as_os_str()));
             let registration = Registration {
@@ -673,19 +688,27 @@ pub(crate) mod cloud {
                 return None;
             }
             let kept = Kept(root.to_path_buf());
+            let sizes: Vec<i64> = only_there.iter().map(|p| std::fs::metadata(p).unwrap().len() as i64).collect();
+            only_there.iter().for_each(|p| std::fs::remove_file(p).unwrap());
             let mut folders = vec![root.to_path_buf()];
             while let Some(folder) = folders.pop() {
                 for p in std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()) {
-                    let flags = if only_there.contains(&p.as_path()) { 1 | 2 } else { 1 };
                     // (GENERIC_WRITE; a folder is opened, and a link not followed.)
                     let f = std::fs::OpenOptions::new().access_mode(0x4000_0000).share_mode(7).custom_flags(0x0200_0000 | 0x0020_0000).open(&p).unwrap();
                     // SAFETY: the handle is open for the call, and its other places may be null.
-                    let done = unsafe { CfConvertToPlaceholder(f.as_raw_handle(), std::ptr::null(), 0, flags, std::ptr::null_mut(), std::ptr::null_mut()) };
+                    let done = unsafe { CfConvertToPlaceholder(f.as_raw_handle(), std::ptr::null(), 0, 1, std::ptr::null_mut(), std::ptr::null_mut()) };
                     assert!(done >= 0, "{}: {done:#x}", p.display());
                     if p.is_dir() {
                         folders.push(p);
                     }
                 }
+            }
+            for (p, size) in only_there.iter().zip(sizes) {
+                let (folder, name, mut done) = (wide(p.parent().unwrap().as_os_str()), wide(p.file_name().unwrap()), 0);
+                let mut file = OnlyThere { name: name.as_ptr(), times: [133_000_000_000_000_000; 4], attributes: 0x80, size, identity: c"id".as_ptr().cast(), identity_len: 2, flags: 2, result: 0, usn: 0 };
+                // SAFETY: as above; one file is told and one is given.
+                let made = unsafe { CfCreatePlaceholders(folder.as_ptr(), &mut file, 1, 0, &mut done) };
+                assert!(made >= 0 && done == 1, "{}: {made:#x}", p.display());
             }
             Some(kept)
         }
