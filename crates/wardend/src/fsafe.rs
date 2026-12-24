@@ -150,12 +150,14 @@ fn attributes(_md: &std::fs::Metadata) -> u32 {
     0
 }
 
-const REPARSE_POINT: u32 = 0x400;
 /// Offline, recall on open, recall on data access: reading would fetch the file from a server.
 const NOT_ON_THIS_DISK: u32 = 0x1000 | 0x0004_0000 | 0x0040_0000;
 
+/// A symbolic link, a junction or a mounted disk: the name of another place. (What OneDrive and
+/// other cloud programs keep in step carries the same mark on Windows, a "reparse point", and is no
+/// link: it is where its name says. On many PCs that is all of Documents and the desktop.)
 fn is_link(md: &std::fs::Metadata) -> bool {
-    md.file_type().is_symlink() || attributes(md) & REPARSE_POINT != 0
+    md.file_type().is_symlink()
 }
 
 /// Linux and macOS: a link the operating system put at the top of the disk (`/var` on macOS,
@@ -173,7 +175,7 @@ fn system_link(_path: &Path, _md: &std::fs::Metadata) -> bool {
 }
 
 /// `s` as a real folder on a local disk: [`local_path`], and neither the folder nor any
-/// folder above it is a link or junction.
+/// folder above it is a link or junction, or only on a cloud's server.
 pub fn plain_dir(s: &str) -> Option<PathBuf> {
     let p = local_path(s)?;
     // From the drive downwards, so nothing behind a link is touched before the link is seen.
@@ -184,7 +186,7 @@ pub fn plain_dir(s: &str) -> Option<PathBuf> {
         if system_link(a, &md) {
             continue;
         }
-        if is_link(&md) || !md.is_dir() {
+        if is_link(&md) || !md.is_dir() || attributes(&md) & NOT_ON_THIS_DISK != 0 {
             return None;
         }
     }
@@ -223,13 +225,12 @@ fn kind_of(md: &std::fs::Metadata) -> Kind {
     let mtime = || md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
     if attributes(md) & NOT_ON_THIS_DISK != 0 {
         Kind::Elsewhere
-    } else if md.file_type().is_symlink() || (md.is_dir() && is_link(md)) {
+    } else if is_link(md) {
         Kind::Link
     } else if md.is_dir() {
         Kind::Folder
     } else if md.is_file() {
-        // A file that is a reparse point but not a link (a synced cloud file that is on this
-        // disk): its content is here and reading it reads that.
+        // Also a synced cloud file that is on this disk: reading it reads what is here.
         Kind::File { size: md.len(), mtime: mtime() }
     } else {
         Kind::Other
@@ -605,9 +606,128 @@ pub fn refused_folder(p: &Path, own: &[PathBuf]) -> Option<&'static str> {
     unix_refusal(p, home.to_str(), &mine, &on_path, cfg!(target_os = "macos"))
 }
 
+/// Folders as OneDrive keeps them, made by the part of Windows that OneDrive uses as well.
+#[cfg(all(test, windows))]
+pub(crate) mod cloud {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use std::path::{Path, PathBuf};
+
+    #[repr(C)]
+    struct Registration {
+        size: u32,
+        name: *const u16,
+        version: *const u16,
+        identity: *const c_void,
+        identity_len: u32,
+        file_identity: *const c_void,
+        file_identity_len: u32,
+        provider: [u32; 4],
+    }
+
+    #[repr(C)]
+    struct Policies {
+        size: u32,
+        hydration: [u16; 2],
+        population: [u16; 2],
+        in_sync: u32,
+        hard_link: u32,
+        management: u32,
+    }
+
+    #[link(name = "cldapi", kind = "raw-dylib")]
+    extern "system" {
+        fn CfRegisterSyncRoot(root: *const u16, registration: *const Registration, policies: *const Policies, flags: u32) -> i32;
+        fn CfUnregisterSyncRoot(root: *const u16) -> i32;
+        fn CfConvertToPlaceholder(file: *mut c_void, identity: *const c_void, identity_len: u32, flags: u32, usn: *mut i64, overlapped: *mut c_void) -> i32;
+    }
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain([0]).collect()
+    }
+
+    /// A folder and everything in it, kept in step with a cloud until this is dropped.
+    pub(crate) struct Kept(PathBuf);
+
+    impl Kept {
+        /// `only_there`: files whose content is not on this disk afterwards. None: this Windows
+        /// has no such folders.
+        pub(crate) fn new(root: &Path, only_there: &[&Path]) -> Option<Kept> {
+            let (name, version, at) = (wide(OsStr::new("AgentWarden test")), wide(OsStr::new("1")), wide(root.as_os_str()));
+            let registration = Registration {
+                size: std::mem::size_of::<Registration>() as u32,
+                name: name.as_ptr(),
+                version: version.as_ptr(),
+                identity: std::ptr::null(),
+                identity_len: 0,
+                file_identity: std::ptr::null(),
+                file_identity_len: 0,
+                provider: [0xA6E7_3A5D, 1, 2, 3],
+            };
+            // Files may be only there; the list of a folder is always here.
+            let policies = Policies { size: std::mem::size_of::<Policies>() as u32, hydration: [2, 0], population: [3, 0], in_sync: 0, hard_link: 0, management: 0 };
+            // SAFETY: the texts end with a zero and the structures are the documented ones; all outlive the call.
+            let made = unsafe { CfRegisterSyncRoot(at.as_ptr(), &registration, &policies, 0) };
+            if made < 0 {
+                eprintln!("skipped: this Windows makes no cloud folder ({made:#x})");
+                return None;
+            }
+            let kept = Kept(root.to_path_buf());
+            let mut folders = vec![root.to_path_buf()];
+            while let Some(folder) = folders.pop() {
+                for p in std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()) {
+                    let flags = if only_there.contains(&p.as_path()) { 1 | 2 } else { 1 };
+                    // (GENERIC_WRITE; a folder is opened, and a link not followed.)
+                    let f = std::fs::OpenOptions::new().access_mode(0x4000_0000).share_mode(7).custom_flags(0x0200_0000 | 0x0020_0000).open(&p).unwrap();
+                    // SAFETY: the handle is open for the call, and its other places may be null.
+                    let done = unsafe { CfConvertToPlaceholder(f.as_raw_handle(), std::ptr::null(), 0, flags, std::ptr::null_mut(), std::ptr::null_mut()) };
+                    assert!(done >= 0, "{}: {done:#x}", p.display());
+                    if p.is_dir() {
+                        folders.push(p);
+                    }
+                }
+            }
+            Some(kept)
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            // SAFETY: the text ends with a zero and outlives the call.
+            unsafe { CfUnregisterSyncRoot(wide(self.0.as_os_str()).as_ptr()) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Documents and the desktop are in OneDrive on many PCs.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_kept_in_step_with_a_cloud_is_an_ordinary_folder() {
+        let root = std::env::temp_dir().join(format!("aw-cloud-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("shop").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let (here, there) = (src.join("here.txt"), src.join("there.txt"));
+        std::fs::write(&here, "hello").unwrap();
+        std::fs::write(&there, "x".repeat(20_000)).unwrap();
+        if let Some(kept) = cloud::Kept::new(&root, &[&there]) {
+            let marked = |p: &Path| attributes(&std::fs::symlink_metadata(p).unwrap()) & 0x400 != 0;
+            assert!(marked(&src) && marked(&here), "as OneDrive does it");
+            assert_eq!(plain_dir(src.to_str().unwrap()), Some(src.clone()));
+            assert_eq!(entry(&src), Some(Kind::Folder));
+            assert!(matches!(entry(&here), Some(Kind::File { size: 5, .. })));
+            assert_eq!(read_file(&here, 100).as_deref(), Some(&b"hello"[..]));
+            assert_eq!(children(&src, 10), [(here.clone(), false)]);
+            // What is only there is not fetched.
+            assert_eq!((entry(&there), read_file(&there, 100_000)), (Some(Kind::Elsewhere), None));
+            drop(kept);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn unix_paths_are_absolute_and_plain() {

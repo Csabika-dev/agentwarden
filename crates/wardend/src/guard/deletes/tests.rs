@@ -496,6 +496,28 @@ fn a_junction_is_never_followed() {
     let _ = std::fs::remove_dir(&link);
 }
 
+/// Windows marks a folder in OneDrive the way it marks a link. It is none, and on many PCs all of
+/// Documents and the desktop is in there.
+#[cfg(windows)]
+#[test]
+fn a_project_in_onedrive_is_saved_like_any_other() {
+    let mut w = World::new("onedrive");
+    w.project = w.home.join("OneDrive").join("Documents").join("shop");
+    w.put("old/a.txt", 10);
+    w.put("old/deep/b.txt", 20);
+    w.put("notes.txt", 5);
+    let there = w.put("film.bin", 20_000);
+    let Some(_kept) = fsafe::cloud::Kept::new(&w.home.join("OneDrive"), &[&there]) else { return };
+    for (shell, command, files) in [("Bash", "rm -rf old", 2), ("PowerShell", "Remove-Item -Recurse old", 2), ("Bash", "rm notes.txt", 1), ("Bash", "rm old/deep/*.txt", 1)] {
+        let f = w.look(shell, command);
+        assert_eq!((f.scope.files, f.scope.saved, f.lost.len()), (files, files, 0), "{command}: {:?}", f.lost);
+        assert!(f.scope.can_undo() && !f.scope.asks(), "{command}");
+    }
+    // A file that is only in the cloud cannot be copied without fetching it.
+    let f = w.look("Bash", "rm film.bin");
+    assert_eq!(f.lost.iter().map(|(_, w)| *w).collect::<Vec<_>>(), vec![Why::Cloud]);
+}
+
 /// Sets a file's time of change.
 fn age(p: &Path, t: SystemTime) {
     std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();

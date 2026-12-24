@@ -80,8 +80,6 @@ fn follow(base: &Path, way: &Path) -> Option<PathBuf> {
         }
         let next = at.join(&part);
         match fsafe::entry(&next)? {
-            // (A folder that OneDrive keeps in step is marked like a link and is none.)
-            Kind::Link if !next.is_symlink() => at = next,
             Kind::Link if links < MAX_LINKS => {
                 links += 1;
                 let mut to = std::fs::read_link(&next).ok()?;
