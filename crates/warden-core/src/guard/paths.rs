@@ -349,6 +349,11 @@ fn first_group(f: &str) -> Option<(usize, usize)> {
     first
 }
 
+/// The path of a folder as it stands in a text that is taken apart at its blanks (`cut`).
+fn as_put(folder: &str, cut: bool) -> String {
+    folder.chars().map(|c| if cut && CUT_AT.contains(&c) { c } else { super::vars::kept_of_a_folder(c) }).collect()
+}
+
 /// Replaces a variable where its name ends (`$home/x`, not `$homework`).
 fn replace_var(s: &str, name: &str, value: &str) -> String {
     let open = name.ends_with(|c: char| c.is_ascii_alphanumeric());
@@ -361,6 +366,24 @@ fn replace_var(s: &str, name: &str, value: &str) -> String {
         rest = after;
     }
     out + rest
+}
+
+/// Where a shell takes a text apart. (A blank of another kind is a letter to it.)
+const CUT_AT: [char; 3] = [' ', '\t', '\n'];
+
+/// [`replace_var`] in a text that keeps its letter case: `%cd%` is `%CD%`, too.
+fn put_in(s: &str, name: &str, value: &str) -> String {
+    let low = s.to_ascii_lowercase();
+    let open = name.ends_with(|c: char| c.is_ascii_alphanumeric());
+    let (mut out, mut from) = (String::new(), 0);
+    while let Some(at) = low[from..].find(name).map(|k| from + k) {
+        let end = at + name.len();
+        let ends_here = !open || !low[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(&s[from..at]);
+        out.push_str(if ends_here { value } else { &s[at..end] });
+        from = end;
+    }
+    out + &s[from..]
 }
 
 pub(crate) fn file_name(p: &str) -> &str {
@@ -526,6 +549,43 @@ impl Places {
             }
         }
         s
+    }
+
+    /// Whether the path of the project or of the home folder has a blank in it.
+    pub fn has_a_blank(&self) -> bool {
+        std::iter::once(&self.home_named).chain(&self.cwd_named).any(|p| p.contains(CUT_AT))
+    }
+
+    /// The text with the folders in it whose path has a blank, as the shell puts them there:
+    /// `$PWD/old` is `C:/code/my shop/old`. (`~` is taken apart by none, so it stays.)
+    pub fn in_full(&self, text: &str, cut: bool) -> String {
+        let h = &self.home_named;
+        let folders: [(&[&str], String); 4] = [
+            (&["%cd%", "${pwd}", "$pwd", "$(pwd)"], self.cwd_named.clone().unwrap_or_default()),
+            (&["%homedrive%%homepath%", "%userprofile%", "$env:userprofile", "${env:userprofile}", "$userprofile", "${userprofile}", "${home}", "$home", "%home%"], h.clone()),
+            (&["%localappdata%", "$env:localappdata", "$localappdata", "${localappdata}"], format!("{h}/AppData/Local")),
+            (&["%appdata%", "$env:appdata", "$appdata", "${appdata}"], format!("{h}/AppData/Roaming")),
+        ];
+        let mut out = text.to_string();
+        for (names, folder) in folders.iter().filter(|(_, f)| f.contains(CUT_AT)) {
+            names.iter().for_each(|n| out = put_in(&out, n, &as_put(folder, cut)));
+        }
+        out
+    }
+
+    /// The same for what a program prints that prints whole paths (`realpath x`).
+    pub fn whole(&self, text: &str, cut: bool) -> String {
+        let text = self.in_full(text, cut);
+        let here = match &*self.base.borrow() {
+            Base::At(dir) => Some(dir.clone()),
+            Base::Project => self.cwd_named.clone(),
+            Base::Unknown => None,
+        };
+        let relative = !text.starts_with(['$', '~', '%', '`']) && !is_absolute(&tidy_as(&text, false, self.system));
+        match here.filter(|h| relative && h.contains(CUT_AT)) {
+            Some(here) => format!("{}/{text}", as_put(&here, cut)),
+            None => text,
+        }
     }
 
     /// The normal form of a path as written in a command. None: it contains something

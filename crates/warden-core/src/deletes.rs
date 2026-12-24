@@ -52,6 +52,13 @@ pub struct Target {
     /// A file whose name holds one of these signs does not go under its own name (`xargs rm` cuts
     /// it at a blank, and what comes of that can be another file's name).
     pub breaks: String,
+    /// It goes besides what the command names: the shell takes a path without quotes apart at the
+    /// blank in a folder's name. In `C:\\code\\my shop`, `rm -rf $PWD/old` takes `C:\\code\\my`.
+    pub apart: bool,
+    /// Of these: zsh, which takes no variable apart, leaves it where it is.
+    pub but_zsh: bool,
+    /// Of these: it is moved away, not deleted, into this folder (empty: not known).
+    pub moved: Option<String>,
 }
 
 /// A git command that throws away work that was never committed.
@@ -127,6 +134,22 @@ impl Plan {
         let raw = clip(&hide_secrets(raw), 120);
         if self.unclear.len() < 8 && !self.unclear.contains(&raw) {
             self.unclear.push(raw);
+        }
+    }
+
+    /// Whether `t` is among what the command names, with as much of it.
+    pub(crate) fn takes(&self, t: &Target) -> bool {
+        self.targets.iter().any(|x| x.path == t.path && x.recursive >= t.recursive && x.contents >= t.contents)
+    }
+
+    /// What the same command takes besides where its shell takes a path apart ([`Target::apart`]),
+    /// and what of it goes in zsh.
+    pub(crate) fn besides(&mut self, there: Vec<Target>, in_zsh: &[Target]) {
+        for t in there {
+            if self.targets.len() < MAX_TARGETS {
+                let but_zsh = !in_zsh.iter().any(|z| z.path == t.path);
+                self.targets.push(Target { apart: true, but_zsh, at_most: true, breaks: String::new(), ..t });
+            }
         }
     }
 
@@ -300,6 +323,10 @@ pub struct Scope {
     pub behind: Vec<String>,
     /// Places the command names that are not there now (nothing of them is lost).
     pub missing: u64,
+    /// What goes besides, because the path has a blank and no quotes ([`Target::apart`]).
+    pub apart: Vec<String>,
+    /// The same for what is moved away.
+    pub moved: Vec<String>,
 }
 
 impl Scope {
@@ -312,9 +339,15 @@ impl Scope {
 
     /// The delete loses something AgentWarden cannot put back: worth a question in every
     /// profile. Not for a git command whose project is too big to look through (that would
-    /// ask about every `git checkout .` there), nor when the person turned copies off.
+    /// ask about every `git checkout .` there), nor when the person turned copies off. And it takes
+    /// something that nobody meant: that is asked about in any case.
     pub fn asks(&self) -> bool {
-        !self.copies_off && (!self.lost.is_empty() || (self.stopped.is_some() && !self.git))
+        self.takes_more() || (!self.copies_off && (!self.lost.is_empty() || (self.stopped.is_some() && !self.git)))
+    }
+
+    /// It takes more than what the command names, because of a blank in a path.
+    pub fn takes_more(&self) -> bool {
+        !(self.apart.is_empty() && self.moved.is_empty())
     }
 
     /// Files that were to be saved first, and in the end could not be.
@@ -362,6 +395,13 @@ impl Scope {
     /// One plain sentence or two for the question; None when there is nothing to say.
     pub fn line(&self) -> Option<String> {
         let mut out = vec![];
+        for (what, takes, away) in [(&self.apart, "deletes", ""), (&self.moved, "moves", " away")] {
+            if !what.is_empty() {
+                let mut names: Vec<String> = what.iter().take(3).map(|n| quoted(n, 120)).collect();
+                names.extend(what.len().checked_sub(4).map(|n| format!("{} more", n + 1)));
+                out.push(format!("This also {takes} {}{away}, because the path has a blank and no quotes around it.", list(&names)));
+            }
+        }
         let links = match self.links {
             0 => String::new(),
             1 => "1 link".into(),

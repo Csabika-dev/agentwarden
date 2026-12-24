@@ -3,7 +3,7 @@
 //! the bracket ends, and what the bracket prints is put in where its own words say it.
 use std::collections::HashMap;
 
-use super::super::vars::{assignment, sign, Mark};
+use super::super::vars::{assignment, sign, Mark, Opens};
 use super::{printed, program, read_line, Room, Seg, Sh};
 
 /// How much of a bracket's text stays in the word it stands in when there is no room for all of it.
@@ -109,7 +109,9 @@ fn prints(seg: &Seg, room: &mut Room) -> Option<(String, Mark)> {
         _ => return None,
     };
     let text = text.trim_end_matches('\n');
-    let mark = seg.marks.iter().skip(1).fold(Mark::default(), |a, m| Mark { bare: a.bare | m.bare, quoted: a.quoted | m.quoted, plain: a.plain | m.plain, text: false });
+    let mark = seg.marks.iter().skip(1).fold(Mark::default(), |a, m| Mark { bare: a.bare | m.bare, quoted: a.quoted | m.quoted, plain: a.plain | m.plain, ..Mark::default() });
+    let open = if matches!(program(first).as_str(), "realpath" | "readlink") { Opens::Paths } else { Opens::Nothing };
+    let mark = Mark { open, ..mark };
     room.takes(text.len()).then(|| (text.to_string(), mark))
 }
 

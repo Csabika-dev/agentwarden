@@ -134,7 +134,8 @@ pub fn look(ask: &Ask, a: &Action, ctx: &Context, disk: &Disk) -> Option<Found> 
         return None;
     }
     let mut w = Walk { disk: Some(disk), project: norm(&ask.session.cwd), ..Default::default() };
-    plan.targets.iter().for_each(|t| w.target(t));
+    // (No project on this page has a blank in its path: see `Target::apart`.)
+    plan.targets.iter().filter(|t| !t.apart).for_each(|t| w.target(t));
     plan.git.iter().for_each(|g| w.git(g, ask.session.started));
     Some(w.finish(&plan, ask, ctx))
 }
@@ -388,6 +389,6 @@ pub fn summary(s: &Scope) -> Value {
     json!({
         "files": s.files, "bytes": s.bytes, "place": s.place, "saved": s.saved, "can_undo": s.can_undo(),
         "lost": s.lost, "stopped": s.stopped, "unclear": s.unclear.len(), "rebuilt": s.rebuilt, "git": s.git, "at_most": s.at_most,
-        "links": s.links, "behind": s.behind.len(), "missing": s.missing,
+        "links": s.links, "behind": s.behind.len(), "missing": s.missing, "apart": s.apart.len() + s.moved.len(),
     })
 }

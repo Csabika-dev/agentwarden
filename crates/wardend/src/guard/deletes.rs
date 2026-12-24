@@ -117,16 +117,38 @@ pub fn may_be_quiet(action: &Action, fixed: &Assessment) -> bool {
     fixed.rule != Rule::Block && matches!(&action.kind, ActionKind::Shell { command } if names(command))
 }
 
+/// Whether a shell may take a path of the line apart at a blank ([`core::Target::apart`]): by its
+/// text and the folders only, what it really takes is looked up then.
+pub fn may_be_apart(action: &Action, home: &Path) -> bool {
+    let blank = |p: &Path| p.to_string_lossy().contains(char::is_whitespace);
+    matches!(&action.kind, ActionKind::Shell { command } if command.contains(['$', '%', '`', '|'])) && (blank(home) || action.cwd.as_deref().is_some_and(blank))
+}
+
+/// Whether the tool runs the command in zsh, a Mac's own shell: Claude Code and Codex take the one
+/// of the person's account.
+fn in_zsh(action: &Action) -> bool {
+    let own = std::env::var("SHELL").map_or(cfg!(target_os = "macos"), |s| s.ends_with("/zsh"));
+    cfg!(unix) && own && matches!(action.app.as_str(), "claude-code" | "codex")
+}
+
 /// Works out what a delete hits and what can be saved first. Blocking file work, bounded by `limits`.
 pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, limits: Limits) -> Option<Found> {
-    let plan = core::plan(action, cfg, ctx);
-    if plan.is_empty() {
-        return None;
-    }
+    let mut plan = core::plan(action, cfg, ctx);
+    let (besides, named): (Vec<Target>, Vec<Target>) = std::mem::take(&mut plan.targets).into_iter().partition(|t| t.apart);
+    plan.targets = named;
     let project = action.cwd.as_deref().map(norm_of);
     let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), home: norm_of(&ctx.home), other_rights: other_rights(action), any_depth: any_depth(action), dot_folders: dot_folders(action), ..Default::default() };
     for t in &plan.targets {
         w.target(t);
+    }
+    let zsh = in_zsh(action);
+    for t in besides.into_iter().filter(|t| !(zsh && t.but_zsh)) {
+        if w.besides(&t) {
+            plan.targets.push(t);
+        }
+    }
+    if plan.is_empty() {
+        return None;
     }
     for g in &plan.git {
         w.git(g, facts.started);
@@ -218,6 +240,9 @@ struct Walk {
     behind: Vec<String>,
     /// Targets named that are not there.
     missing: u64,
+    /// See [`Scope::apart`] and [`Scope::moved`].
+    apart: Vec<String>,
+    moved: Vec<String>,
     /// A folder was among what the command names (for git: anything but a file).
     folder: bool,
     /// What a git command names lies outside the project.
@@ -521,6 +546,38 @@ impl Walk {
         }
     }
 
+    /// What goes besides, because a path has a blank and no quotes ([`core::Target::apart`]). False:
+    /// nothing of it is there, and then nothing is said of it.
+    fn besides(&mut self, t: &Target) -> bool {
+        let shown = |p: &Path| backup::pretty(p).to_string_lossy().into_owned();
+        if let Some(to) = &t.moved {
+            // (Of a folder of Git Bash's own, `/tmp`, nobody knows here where it is.)
+            let not_known = to.is_empty() || (cfg!(windows) && to.starts_with('/'));
+            let folder = not_known || self.resolve(to).iter().any(|(_, k)| matches!(k, Kind::Folder | Kind::Link));
+            let there: Vec<PathBuf> = if folder { self.resolve_named(&t.path, &t.named).into_iter().map(|(p, _)| p).collect() } else { vec![] };
+            self.moved.extend(there.iter().map(|p| shown(p)));
+            self.hit.extend(there.iter().cloned());
+            return !there.is_empty();
+        }
+        let before = (self.files.len(), self.lost.len(), self.links.len(), self.rebuilt.len());
+        let (missing, hit, stopped) = (self.missing, self.hit.len(), self.stopped.is_some());
+        self.target(t);
+        self.missing = missing;
+        if before == (self.files.len(), self.lost.len(), self.links.len(), self.rebuilt.len()) && stopped == self.stopped.is_some() {
+            self.hit.truncate(hit);
+            return false;
+        }
+        // (`find $PWD -name '*.tmp' -delete` takes no folder, only these in it.)
+        let named = t.path.rsplit('/').next().filter(|n| t.deep && !EVERYTHING.contains(n));
+        for p in self.hit[hit..].to_vec() {
+            let name = shown(&named.map_or(p.clone(), |n| p.join(n)));
+            if !self.apart.contains(&name) {
+                self.apart.push(name);
+            }
+        }
+        true
+    }
+
     /// `ls x | xargs rm`: x goes if it is a file. Of a folder `ls` prints what is in it, without the
     /// folder, and the files go that have these names where the delete runs.
     fn opened(&mut self, t: &Target) {
@@ -781,6 +838,7 @@ impl Walk {
         scope.links = self.links.len() as u64;
         scope.behind = self.behind.clone();
         scope.missing = self.missing;
+        (scope.apart, scope.moved) = (self.apart.clone(), self.moved.clone());
         for what in &self.not_known {
             if !scope.unclear.iter().any(|u| u == what) {
                 scope.unclear.push(what.to_string());
@@ -1051,7 +1109,7 @@ pub fn summary(found: &Found) -> serde_json::Value {
     serde_json::json!({
         "files": s.files, "bytes": s.bytes, "place": s.place, "saved": s.saved, "can_undo": s.can_undo(),
         "lost": s.lost, "stopped": s.stopped, "unclear": s.unclear.len(), "rebuilt": s.rebuilt, "git": s.git, "at_most": s.at_most,
-        "links": s.links, "behind": s.behind.len(), "missing": s.missing,
+        "links": s.links, "behind": s.behind.len(), "missing": s.missing, "apart": s.apart.len() + s.moved.len(),
     })
 }
 

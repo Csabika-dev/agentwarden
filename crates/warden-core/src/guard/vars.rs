@@ -33,6 +33,87 @@ pub(super) struct Mark {
     pub plain: bool,
     /// The word begins with a quote.
     pub text: bool,
+    /// What the first `$` or bracket in it is, where that stands outside quotes.
+    pub open: Opens,
+}
+
+/// What a word can stand for that its shell takes apart at the blanks in there.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub(super) enum Opens {
+    #[default]
+    Nothing,
+    /// `$PWD/x`, and in cmd `%CD%\\x`.
+    Variable,
+    /// `$(pwd)/x`: what a command prints.
+    Output,
+    /// The same for one that prints whole paths: `$(realpath x)`.
+    Paths,
+}
+
+/// Which of these a shell takes apart. That is asked in a second look at a line only
+/// ([`super::shell::Look::taken_apart`]): the first one reads each word as it was meant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Cuts {
+    /// All of them: Bash and its like, and cmd.
+    All,
+    /// zsh: what a command prints, but no variable.
+    Printed,
+    /// fish.
+    Nothing,
+    /// The same look at the line without any of it, to compare with: the blanks of the folders are
+    /// signs like others, for `xargs` as well.
+    Whole,
+}
+
+impl Cuts {
+    /// How the shell of this name does it.
+    pub fn of(shell: &str) -> Cuts {
+        match shell {
+            "zsh" => Cuts::Printed,
+            "fish" => Cuts::Nothing,
+            _ => Cuts::All,
+        }
+    }
+
+    fn takes(self, what: Opens, sh: Sh) -> bool {
+        match (what, sh) {
+            (Opens::Nothing, _) | (_, Sh::Ps) => false,
+            (_, Sh::Cmd) => true,
+            (Opens::Variable, _) => matches!(self, Cuts::All | Cuts::Whole),
+            _ => self != Cuts::Nothing,
+        }
+    }
+}
+
+impl Mark {
+    /// The word goes on with this, outside quotes. The first one counts.
+    pub fn begins(&mut self, what: Opens) {
+        if !(self.bare || self.quoted || self.plain) {
+            self.open = what;
+        }
+    }
+}
+
+/// A blank at which nothing is taken apart has another sign for as long as that is done: one that
+/// stands in the word itself, and one in the path of a folder.
+const OF_A_WORD: u32 = 0xf_0000;
+const OF_A_FOLDER: u32 = 0x10_0000;
+
+fn kept(c: char, whose: u32) -> char {
+    if c.is_whitespace() { char::from_u32(whose + c as u32).unwrap_or(c) } else { c }
+}
+
+fn back(c: char, whose: u32) -> char {
+    (c as u32).checked_sub(whose).and_then(char::from_u32).filter(|w| w.is_whitespace()).unwrap_or(c)
+}
+
+pub(super) fn kept_of_a_folder(c: char) -> char {
+    kept(c, OF_A_FOLDER)
+}
+
+/// The text with all of its blanks.
+pub(super) fn given_back(s: &str) -> String {
+    s.chars().map(|c| back(back(c, OF_A_FOLDER), OF_A_WORD)).collect()
 }
 
 /// Whether a variable is certain to be set by the command that sets it.
@@ -82,11 +163,13 @@ pub(crate) struct Vars {
     splits: String,
     /// One name can stand for another (`declare -n`): nothing is certain any more.
     linked: bool,
+    /// The line is looked at a second time, with its words taken apart like this.
+    pub cuts: Option<Cuts>,
 }
 
 impl Default for Vars {
     fn default() -> Self {
-        Vars { by_name: HashMap::new(), left: Cell::new(MAX_TEXT), missed: RefCell::default(), sure: Sure::No, several: false, chained: vec![], level: 0, splits: String::new(), linked: false }
+        Vars { by_name: HashMap::new(), left: Cell::new(MAX_TEXT), missed: RefCell::default(), sure: Sure::No, several: false, chained: vec![], level: 0, splits: String::new(), linked: false, cuts: None }
     }
 }
 
@@ -524,10 +607,20 @@ impl Vars {
     /// are written. `anyway`: what the word means without the line's variables is known too
     /// (`$HOME`), and the line may never get to setting it.
     pub fn forms(&self, words: &[String], marks: &[Mark], sh: Sh, anyway: impl Fn(&str) -> bool) -> Option<Vec<Vec<String>>> {
+        self.forms_in_full(words, marks, sh, anyway, |x, _| x.to_string())
+    }
+
+    /// [`Vars::forms`]. In a second look at the line a word outside quotes is taken apart at the
+    /// blanks in `full`, its text with the paths of the folders in it.
+    pub fn forms_in_full(&self, words: &[String], marks: &[Mark], sh: Sh, anyway: impl Fn(&str) -> bool, full: impl Fn(&str, Opens) -> String) -> Option<Vec<Vec<String>>> {
         // PowerShell: `Get-Content @p` takes what `$p` holds as its arguments.
         let splat = |w: &str| sh == Sh::Ps && w.len() > 1 && w.starts_with('@') && name_len(&w[1..]) == w.len() - 1;
         let uses = |w: &String| w.contains(['$', '%', '!']) || splat(w);
-        if !words.iter().any(uses) {
+        let opens = |k: usize, w: &str| {
+            let open = marks.get(k).map_or(Opens::Nothing, |m| m.open);
+            (self.cuts.is_some_and(|c| c.takes(open, sh)) && assignment(w).is_none()).then_some(open)
+        };
+        if !words.iter().enumerate().any(|(k, w)| uses(w) || opens(k, w).is_some()) {
             return None;
         }
         let set_here = sets(words);
@@ -540,6 +633,18 @@ impl Vars {
                 Some(Some(eq)) if k == 0 => eq,
                 _ => 0,
             };
+            if let Some(open) = opens(k, w) {
+                // (The blanks in the word itself stood in quotes.)
+                let own: String = w.chars().map(|c| kept(c, OF_A_WORD)).collect();
+                let mut all = self.fill(&own, sh);
+                if !all.contains(&own) && anyway(w) {
+                    all.push(own);
+                }
+                let all: Vec<Vec<String>> = all.iter().map(|x| pieces(&full(x, open), &self.splits).iter().map(|p| p.chars().map(|c| back(c, OF_A_WORD)).collect()).collect()).collect();
+                other |= all.len() > 1 || all[0].as_slice() != std::slice::from_ref(w);
+                each.push(all);
+                continue;
+            }
             // In single quotes `$` is only a sign (a shell inside may still read it as more).
             if !uses(w) || from == w.len() || (mark.plain && !mark.bare && !mark.quoted) {
                 each.push(vec![vec![w.clone()]]);
@@ -554,7 +659,7 @@ impl Vars {
                 all.push(w.clone());
             }
             other |= all.len() > 1 || all[0] != *w;
-            let split = sh != Sh::Ps && mark.bare && assignment(w).is_none();
+            let split = sh != Sh::Ps && mark.bare && assignment(w).is_none() && (sh == Sh::Cmd || self.cuts.is_none_or(|c| matches!(c, Cuts::All | Cuts::Whole)));
             let cut = |x: String| pieces(&x, &self.splits);
             each.push(all.into_iter().map(|x| if split { cut(x) } else { vec![x] }).collect());
         }
