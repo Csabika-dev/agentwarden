@@ -1,6 +1,6 @@
 # What works on which system
 
-- **Windows 10 and 11** (Home included): the complete product. It is developed and tried out on Windows 11 Home only,
+- **Windows 10 and 11** (Home included): the complete product. It is developed and tried out on Windows 11,
   not yet on Windows 10.
 - **Linux and macOS**: Guard mode, the sandbox, the dashboard and the alerts. They are tested on GitHub's Ubuntu 24.04 and
   macOS machines with the real Claude Code, whose AI is a script ([what that proves](TESTING.md#what-ci-proves-and-what-not)).
