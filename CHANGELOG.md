@@ -63,8 +63,8 @@ What is new in each version, in plain words. The full list of commits is on
   `git push https://<key>@github.com/me/x`. Now everything in front of the `@` is hidden.
 - **A very long command was checked only up to a certain point,** and one nested very deeply could end the program that
   answers. Now AgentWarden asks about a command that it cannot check to the end, and Strict refuses it.
-- **A yes to a command with many steps also counted for another one** that began with the same six steps. Now it counts
-  for that command only.
+- **A yes to a command with many steps also counted for another one** that began with the same six steps, and a yes to a
+  very long address for every other that began like it. Now it counts for that command, or that address, only.
 - **A risky step could pass when AgentWarden was too slow to answer** in Codex, Copilot, Gemini CLI and other tools. Now
   it is refused. And a "no" that AgentWarden's helper program gives by itself, for example during a lockdown while
   AgentWarden is closed, now has the form that each tool understands: Antigravity, Cursor and Grok could go on after it.
