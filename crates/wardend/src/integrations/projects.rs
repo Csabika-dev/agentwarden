@@ -132,14 +132,15 @@ fn off_in(folder: &Path, home: Option<&Path>) -> Option<Off> {
 
 /// The folders Claude Code keeps notes about, the latest first. Nothing else is taken from the file.
 fn listed(home: &Path) -> Vec<String> {
-    type Known = (PathBuf, u64, SystemTime, Vec<String>);
-    static LAST: Mutex<Option<Known>> = Mutex::new(None);
+    type Known = (u64, SystemTime, Vec<String>);
+    // (By file: in the tests, several services share one process.)
+    static LAST: Mutex<BTreeMap<PathBuf, Known>> = Mutex::new(BTreeMap::new());
     let file = home.join(".claude.json");
     // (The person's own file, wherever they keep it: read as every tool's own settings are.)
     let Ok(md) = std::fs::metadata(&file) else { return vec![] };
     let (size, changed) = (md.len(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH));
-    let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(f, ..)| *f == file);
-    if let Some((.., folders)) = last.as_ref().filter(|(_, s, c, _)| (*s, *c) == (size, changed)) {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).get(&file).cloned();
+    if let Some((.., folders)) = last.as_ref().filter(|(s, c, _)| (*s, *c) == (size, changed)) {
         return folders.clone();
     }
     let new = || {
@@ -150,7 +151,7 @@ fn listed(home: &Path) -> Vec<String> {
     };
     match new() {
         Some(folders) => {
-            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, size, changed, folders.clone()));
+            LAST.lock().unwrap_or_else(|e| e.into_inner()).insert(file, (size, changed, folders.clone()));
             folders
         }
         // Claude Code is writing it, or another program has it open: what it said before still counts.

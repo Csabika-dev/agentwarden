@@ -1118,6 +1118,20 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
         let text = if output.len() > MAX_OUTPUT { &output[..(0..=MAX_OUTPUT).rev().find(|i| output.is_char_boundary(*i)).unwrap_or(0)] } else { output.as_str() };
         let scan = warden_core::inject::scan_injection(text);
         if let Some(severity) = scan.severity {
+            // One file, by its full path. (Linux and macOS have files that are called `read?me.md`.)
+            let file = match &seen.kind {
+                ActionKind::Read { paths } if paths.len() == 1 && Path::new(&paths[0]).is_absolute() && (!paths[0].contains(['*', '?']) || Path::new(&paths[0]).is_file()) => Some(paths[0].clone()),
+                _ => None,
+            };
+            // The person looked at this very text and called it a false alarm: it is only recorded.
+            let cleared = match file.clone().filter(|_| severity >= Severity::High) {
+                Some(path) => {
+                    let app = app.clone();
+                    tokio::task::spawn_blocking(move || crate::memory::is_false_alarm(&app, &path)).await.unwrap_or(false)
+                }
+                None => false,
+            };
+            let severity = if cleared { Severity::Low } else { severity };
             // Clear signs taint the session; weaker ones (a text about prompt injection, a
             // test file) only warn.
             let taints = severity >= Severity::High;
@@ -1169,26 +1183,28 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             });
             // Where it was found, for security memory: a file by its full path (and whether
             // this session changed it), a page by its address. What a command printed is not evidence.
-            match &seen.kind {
-                // (Linux and macOS have files that are called `read?me.md`.)
-                ActionKind::Read { paths } if paths.len() == 1 && Path::new(&paths[0]).is_absolute() && (!paths[0].contains(['*', '?']) || Path::new(&paths[0]).is_file()) => {
-                    let path = &paths[0];
+            match (&seen.kind, &file) {
+                (_, Some(path)) => {
                     details["source"] = json!("file");
                     details["path"] = json!(path);
                     details["written_by_session"] = json!(g.session(&key, |s| s.files.iter().any(|f| f.path.to_string_lossy().eq_ignore_ascii_case(path))).unwrap_or(false));
+                    if cleared {
+                        details["false_alarm"] = json!(true);
+                    }
                 }
-                ActionKind::Web { url } if !searched => {
+                (ActionKind::Web { url }, _) if !searched => {
                     details["source"] = json!("web");
                     details["url"] = json!(clip(url, 2000));
                 }
                 _ => details["source"] = json!(kind_name(&seen)),
             }
             let ev = app.record(Draft::new("guard", "guard.injection", "daemon").resource(target.clone()).severity(severity).details(details));
-            g.note(&ev, &key, &[if taints { Counted::Injection } else { Counted::InjectionHint }]);
+            let counts = if taints { Counted::Injection } else { Counted::InjectionHint };
+            g.note(&ev, &key, if cleared { &[] } else { std::slice::from_ref(&counts) });
             // The taint is saved at once, off the hook's path.
             let g = g.clone();
             tokio::task::spawn_blocking(move || g.flush());
-            outcome.warning = Some(warning);
+            outcome.warning = (!cleared).then_some(warning);
         }
         scanned = Some(scan);
     }

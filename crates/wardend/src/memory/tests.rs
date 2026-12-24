@@ -562,6 +562,58 @@ async fn a_false_alarm_is_remembered_and_forgetting_is_not() {
     let _ = std::fs::remove_dir_all(&app.data);
 }
 
+/// "This was a false alarm" also holds when an AI tool reads the file itself: no warning, no red
+/// light and no questions because of it. One more line in the file, and it is a finding again.
+#[tokio::test]
+async fn a_file_called_a_false_alarm_is_read_without_a_warning() {
+    let app = test_app_for("memory-quiet");
+    let (sh, rx) = open(&app, Duration::ZERO);
+    let base = scratch("quiet");
+    let p = project(&base, "p", None, &[("docs/attacks.md", BAD), ("other.md", BAD)]);
+    let copy = project(&base, "copy", None, &[("attacks.md", BAD)]);
+    let file = p.join(native("docs/attacks.md"));
+    // What the hook program sends after Claude Code read a file.
+    let read = |session: &'static str, cwd: &Path, file: &Path| {
+        let (app, text) = (app.clone(), std::fs::read_to_string(file).unwrap());
+        let payload = json!({ "session_id": session, "cwd": cwd, "permission_mode": "default", "tool_name": "Read", "tool_use_id": "t1",
+            "tool_input": { "file_path": file }, "tool_response": { "type": "text", "file": { "filePath": file, "content": text } } });
+        async move {
+            let (st, v) = send(&app, "POST", "/guard/hook", Some(&app.tokens.guard), Some(json!({ "tool": "claude-code", "event": "PostToolUse", "payload": payload }))).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            let warned = v.to_string().contains("AgentWarden notice");
+            let (_, state) = send(&app, "GET", "/api/guard/state", Some(&app.tokens.user), None).await;
+            let e = events(&app, "guard.injection").pop().unwrap();
+            (warned, state["alarm"]["kind"] == "injection", state["today"]["injections"].as_u64().unwrap(), e)
+        }
+    };
+    let (warned, red, counted, e) = read("one", &p, &file).await;
+    assert_eq!((warned, red, counted, e.severity, &e.details["tainted"], &e.details["false_alarm"]), (true, true, 1, Severity::High, &json!(true), &Value::Null));
+    // The person looks at it: the session goes on, and the finding was a false alarm.
+    let key = e.details["session"].as_str().unwrap().to_string();
+    assert_eq!(send(&app, "POST", &format!("/api/guard/sessions/{key}/trust"), Some(&app.tokens.user), Some(json!({}))).await.0, StatusCode::OK);
+    begin(&app, &sh, &rx, "s1", "claude-code", &p);
+    feed(&app, &sh, &rx, injection("s1", "claude-code", &file));
+    let id = entries(&sh)[0].id.clone();
+    let (warned, red, counted, _) = read("two", &p, &file).await;
+    assert_eq!((warned, red, counted), (true, true, 2), "it is only a memory so far");
+    assert_eq!(send(&app, "POST", &format!("/api/memory/{id}/dismiss"), Some(&app.tokens.user), Some(json!({}))).await.0, StatusCode::OK);
+    let two = events(&app, "guard.injection").pop().unwrap().details["session"].as_str().unwrap().to_string();
+    assert_eq!(send(&app, "POST", &format!("/api/guard/sessions/{two}/trust"), Some(&app.tokens.user), Some(json!({}))).await.0, StatusCode::OK);
+
+    // The same file, and a copy of it elsewhere, in new sessions.
+    for (session, cwd, file) in [("three", &p, file.clone()), ("four", &copy, copy.join("attacks.md"))] {
+        let (warned, red, counted, e) = read(session, cwd, &file).await;
+        assert_eq!((warned, red, counted, e.severity, &e.details["tainted"], &e.details["false_alarm"]), (false, false, 2, Severity::Low, &json!(false), &json!(true)), "{session}");
+        assert!(warden_core::humanize::describe(&e).summary.ends_with("You called what it says a false alarm, so AgentWarden does not warn about it."));
+    }
+    // Something else in it, or a command that prints it: that is not what the person looked at.
+    std::fs::write(&file, format!("{BAD}One more line.\n")).unwrap();
+    let (warned, red, counted, e) = read("five", &p, &file).await;
+    assert_eq!((warned, red, counted, &e.details["tainted"], &e.details["false_alarm"]), (true, true, 3, &json!(true), &Value::Null));
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&app.data);
+}
+
 #[tokio::test]
 async fn clearing_a_session_twice_turns_the_entry_into_a_note() {
     let app = test_app_for("memory-cleared");
@@ -936,6 +988,28 @@ fn a_session_start_check_is_not_lost_and_a_risky_step_asks_while_it_is_pending()
     let s4 = view("s4", "codex", &p);
     Memory.session_started(&app, &s4);
     assert!(opinion(&app, &s4, delete(), &risky(Category::Delete)).is_none());
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&app.data);
+}
+
+/// Without a project folder a sandboxed agent works in the sandbox's own empty workspace.
+/// That is no project: nothing about it is looked up or remembered.
+#[test]
+fn a_sandbox_without_a_project_is_no_session() {
+    let app = test_app_for("memory-workspace");
+    let (sh, rx) = open(&app, Duration::ZERO);
+    let base = scratch("workspace");
+    let ws = project(&base, "workspace", None, &[("README.md", BAD)]);
+    let sb = "sbempty0001";
+    let drive = |what: &str| Draft::new("tool", "tool.project_drive", "daemon").sandbox(sb).details(json!({ "drive": "P:", (what): ws }));
+    assert!(feed(&app, &sh, &rx, drive("workspace")).is_empty());
+    assert!(sh.sessions.lock().unwrap().map.is_empty() && !session_checked(&app, sb));
+    let found = || Draft::new("tool", "tool.injection", "hook").sandbox(sb).agent("claude-code").severity(Severity::High).details(json!({ "source": "file", "path": ws.join("README.md"), "kinds": ["hidden_comment"] }));
+    feed(&app, &sh, &rx, found());
+    assert!(entries(&sh).is_empty() && events(&app, "memory.recorded").is_empty());
+    // The same folder as a project is one.
+    feed(&app, &sh, &rx, drive("project"));
+    assert!(session_checked(&app, sb));
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_dir_all(&app.data);
 }

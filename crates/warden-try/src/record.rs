@@ -56,6 +56,7 @@ pub fn verify(q: &Value) -> Result<Value, String> {
         "ok": r.first.is_none(), "records": r.good, "head_hash": r.good_hash,
         "first_bad_seq": r.first.as_ref().and_then(|b| b.seq), "reason": r.first.as_ref().map(|b| b.reason.clone()),
         // The words of `wardend::auditcheck::with_comparison`. There is no log outside to compare with.
+        "fits": r.first.is_none(),
         "state": if r.first.is_none() { "unchanged" } else { "changed" },
         "says": match &r.first {
             None => format!("All {} entries fit together.", r.good),

@@ -15,14 +15,16 @@ allowed silently (see "Honest limits" for what it recognises):
 - In the **Casual** and **Developer** profiles AgentWarden **asks you first**, even where the profile
   would normally let the step pass quietly. A small delete inside the project, which Casual allows, is
   asked about when the task did not call for deleting. Up to 5 files named one by one pass quietly when
-  AgentWarden saved every one of them first, until a session has deleted 20 files; a folder, a pattern
-  (`*.csv`), a file that cannot be saved or a git command that throws work away does not.
+  AgentWarden saved every one of them first, until a session has deleted 20 files. The same holds where git
+  throws away what was changed in them (`git restore cart.ts`, `git checkout -- cart.ts`). A folder, a pattern
+  (`*.csv`), a file that cannot be saved, or a git command that throws away more than that
+  (`git restore .`, `git reset --hard`) does not.
 - In the **Strict** profile a step outside the plan is **refused**. If the task does need it, say so in
   your next message, naming the step: the refusal suggests the words, for example "you can also delete
   files". A bare "ok, do it" adds nothing.
 - **The project's own tools and packages** are part of every plan in Casual and Developer (of a plan for
-  a question only what changes nothing, such as running the tests): running a
-  well-known build or test tool that is already in the project's `node_modules` (`npx vitest`), and
+  a question only what leaves the project's own files as they are, such as running the tests or a build):
+  running a well-known build or test tool that is already in the project's `node_modules` (`npx vitest`), and
   fetching the exact versions the project already names. That is `npm install`, `pnpm install`,
   `yarn install`, `bun install`, `composer install` and `poetry install` in the project's folder, while
   the list and that program's lock file (`package.json` and `package-lock.json`) were there before the
