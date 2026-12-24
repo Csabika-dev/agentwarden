@@ -250,32 +250,44 @@ enum Stop {
     Soon,
 }
 
-async fn asked_to_stop() -> Stop {
+/// Listens from the moment of the call, not only from the first time that somebody waits for the
+/// answer: until then, everything that is listened for here ends the service on the spot. It would
+/// do so again after the answer, so what must not be missing when the service ends comes `first`.
+/// (A person presses Ctrl+C twice, or signs out right after "Quit".)
+fn asked_to_stop<T>(first: impl FnOnce() -> T) -> impl std::future::Future<Output = (Stop, T)> {
     #[cfg(unix)]
-    {
+    let heard = {
         use tokio::signal::unix::{signal, SignalKind};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            return tokio::select! {
-                _ = tokio::signal::ctrl_c() => Stop::Asked,
+        (signal(SignalKind::interrupt()), signal(SignalKind::terminate()))
+    };
+    #[cfg(windows)]
+    let heard = {
+        use tokio::signal::windows as w;
+        (w::ctrl_c(), w::ctrl_break(), w::ctrl_close(), w::ctrl_logoff(), w::ctrl_shutdown())
+    };
+    async move {
+        #[cfg(unix)]
+        if let (Ok(mut asked), Ok(mut term)) = heard {
+            let stop = tokio::select! {
+                _ = asked.recv() => Stop::Asked,
                 _ = term.recv() => Stop::Alone,
             };
+            return (stop, first());
         }
-    }
-    #[cfg(windows)]
-    {
-        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
-        if let (Ok(mut now), Ok(mut close), Ok(mut logoff), Ok(mut shutdown)) = (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown()) {
-            return tokio::select! {
-                _ = tokio::signal::ctrl_c() => Stop::Asked,
+        #[cfg(windows)]
+        if let (Ok(mut asked), Ok(mut now), Ok(mut close), Ok(mut logoff), Ok(mut shutdown)) = heard {
+            let stop = tokio::select! {
+                _ = asked.recv() => Stop::Asked,
                 _ = now.recv() => Stop::Soon,
                 _ = close.recv() => Stop::Soon,
                 _ = logoff.recv() => Stop::Soon,
                 _ = shutdown.recv() => Stop::Soon,
             };
+            return (stop, first());
         }
+        let _ = tokio::signal::ctrl_c().await;
+        (Stop::Asked, first())
     }
-    let _ = tokio::signal::ctrl_c().await;
-    Stop::Asked
 }
 
 /// Windows tells a program without a window nothing about a sign-out when it uses user32, and this
@@ -367,8 +379,18 @@ async fn main() -> anyhow::Result<()> {
     };
     let data2 = data.clone();
     tokio::task::spawn_blocking(move || state::remove_unfinished(&data2, std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent)));
+    let app2 = app.clone();
+    let asked = asked_to_stop(move || last_entry(app2));
     app.record(Draft::new("control", "daemon.start", "daemon").severity(if ok == Some(false) { Severity::Critical } else { Severity::Info })
         .details(json!({ "version": env!("CARGO_PKG_VERSION"), "audit_chain_ok": ok, "audit_records": records, "audit_problem": problem, "data_dir": data })));
+    // From here on a record that says "started" also says "stopped" when the service ends in order.
+    // On a task of its own, because all that follows here can take a while.
+    let (tell, stopped) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (stop, agents) = asked.await;
+        end_in_order(stop, agents).await;
+        let _ = tell.send(());
+    });
     sandbox::load_all(&app);
     update::start(&app);
     guard::start(&app, args.port); // [Guard mode] the hook program's small file, saved sessions, the pause
@@ -440,40 +462,44 @@ async fn main() -> anyhow::Result<()> {
     }
     // In the background, and last of all: the whole record, and its fingerprints in the system's log.
     auditcheck::start(&app, &args.data);
-    let app2 = app.clone();
-    api::serve(listener, app.clone(), async move {
-        let stop = asked_to_stop().await;
-        // The agents at once: on macOS nothing else ends them, and launchd gives this process
-        // only a few seconds. What the record needs does not wait for them: at a sign-out there
-        // is even less time. (What their end adds to it gets fingerprints of its own.)
-        let app3 = app2.clone();
-        let agents = tokio::task::spawn_blocking(move || sandbox::stop_all_agents(&app3, "AgentWarden stopped"));
-        app2.record(Draft::new("control", "daemon.stop", "daemon"));
-        app2.audit.anchor_now("shutdown");
-        netwatch::save_now();
-        #[cfg(windows)]
-        if stop == Stop::Soon {
-            let _ = tokio::time::timeout(Duration::from_secs(2), agents).await;
-            crate::agents::unmap_all_drives();
-            std::process::exit(0);
-        }
-        let _ = tokio::time::timeout(Duration::from_secs(8), agents).await;
-        netwatch::save_now();
-        crate::agents::unmap_all_drives();
-        #[cfg(unix)]
-        if stop == Stop::Alone {
-            // An open dashboard page holds its connection for as long as it is open.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(5));
-                std::process::exit(0);
-            });
-        }
-    })
-    .await?;
+    api::serve(listener, app.clone(), async move { drop(stopped.await) }).await?;
     if let Some(c) = analyzer.as_mut() {
         let _ = c.kill();
     }
     Ok(())
+}
+
+/// The record says that the service stopped, and the system's log has its fingerprint. The agents
+/// are asked to stop at once: on macOS nothing else ends them, and launchd gives this process only
+/// a few seconds. The record does not wait for them: at a sign-out there is even less time. (What
+/// their end adds to it gets fingerprints of its own.)
+fn last_entry(app: Arc<state::App>) -> tokio::task::JoinHandle<usize> {
+    let app2 = app.clone();
+    let agents = tokio::task::spawn_blocking(move || sandbox::stop_all_agents(&app2, "AgentWarden stopped"));
+    app.record(Draft::new("control", "daemon.stop", "daemon"));
+    app.audit.anchor_now("shutdown");
+    netwatch::save_now();
+    agents
+}
+
+async fn end_in_order(stop: Stop, agents: tokio::task::JoinHandle<usize>) {
+    #[cfg(windows)]
+    if stop == Stop::Soon {
+        let _ = tokio::time::timeout(Duration::from_secs(2), agents).await;
+        crate::agents::unmap_all_drives();
+        std::process::exit(0);
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(8), agents).await;
+    netwatch::save_now();
+    crate::agents::unmap_all_drives();
+    #[cfg(unix)]
+    if stop == Stop::Alone {
+        // An open dashboard page holds its connection for as long as it is open.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(5));
+            std::process::exit(0);
+        });
+    }
 }
 
 #[cfg(test)]
@@ -482,6 +508,15 @@ mod tests {
 
     fn read(args: &[&str]) -> Result<Asked, String> {
         read_args(args.iter().map(|a| a.to_string()))
+    }
+
+    /// The start still takes a moment after the call. Not listening yet would end this test's process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn it_listens_for_its_end_before_anybody_waits_for_it() {
+        let asked = asked_to_stop(|| "written");
+        unsafe { libc::raise(libc::SIGTERM) };
+        assert!(matches!(asked.await, (Stop::Alone, "written")));
     }
 
     #[test]

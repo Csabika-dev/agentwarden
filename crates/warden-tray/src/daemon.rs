@@ -5,16 +5,17 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler, CTRL_C_EVENT};
+use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Threading::*;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How long a sign-out waits for the daemon at most. With all else the tray needs, about 3 seconds.
-pub const SIGN_OUT_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+const SIGN_OUT_WAIT_MS: u32 = 2500;
 
 /// An open handle to a process: it cannot be confused with a later process that gets the same pid.
 pub struct Proc {
@@ -23,6 +24,7 @@ pub struct Proc {
 }
 
 unsafe impl Send for Proc {}
+unsafe impl Sync for Proc {}
 
 impl Drop for Proc {
     fn drop(&mut self) {
@@ -85,17 +87,78 @@ pub fn last_log_line(data: &Path) -> Option<String> {
     text.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.contains("auth?t=")).map(|l| crate::look::clean(l, 300))
 }
 
+/// Ctrl+C and Ctrl+Break reach every program of a console.
+unsafe extern "system" fn not_meant_for_the_tray(_event: u32) -> i32 {
+    1
+}
+
+/// Sends Ctrl+C or Ctrl+Break to the daemon. False when it has no console to send it to.
+fn ask(pid: u32, event: u32) -> bool {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        if AttachConsole(pid) == 0 {
+            return false;
+        }
+        // The tray shares the console for a moment, and gets the event as well. Perhaps only
+        // later, so this is never taken back.
+        SetConsoleCtrlHandler(Some(not_meant_for_the_tray), 1);
+        let sent = GenerateConsoleCtrlEvent(event, 0) != 0;
+        FreeConsole();
+        sent
+    }
+}
+
+/// The daemon that this tray has started or found. The worker shares it with the window, which
+/// stops it at a sign-out: the worker may just be waiting, up to 10 seconds, for the answer of a
+/// daemon that has only started.
+#[derive(Clone, Default)]
+pub struct Watched(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    proc_: Option<Arc<Proc>>,
+    signing_out: bool,
+}
+
+impl Watched {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn signing_out(&self) -> bool {
+        self.lock().signing_out
+    }
+
+    /// Windows is signing out or shutting down, and ends the daemon soon. Asks it to stop, waits
+    /// a moment for that, and no other is started from here on. Says how it went, for the log.
+    pub fn sign_out(&self) -> &'static str {
+        let running = {
+            let mut g = self.lock();
+            g.signing_out = true;
+            g.proc_.clone().filter(|p| p.alive())
+        };
+        // Ctrl+Break, not Ctrl+C: the daemon does not wait for open dashboard pages then.
+        match running {
+            None => "it does not run",
+            Some(p) if !ask(p.pid, CTRL_BREAK_EVENT) => "it could not be asked, and Windows ends it",
+            Some(p) if p.wait(SIGN_OUT_WAIT_MS) => "it stopped",
+            Some(_) => "it was still busy, and Windows ends it",
+        }
+    }
+}
+
 pub struct Daemon {
     pub exe: PathBuf,
     pub data: PathBuf,
     pub port: u16,
     pub agent_dir: Option<PathBuf>,
-    proc_: Option<Proc>,
+    pub watched: Watched,
 }
 
 impl Daemon {
     pub fn new(exe: PathBuf, data: PathBuf, port: u16, agent_dir: Option<PathBuf>) -> Self {
-        Daemon { exe, data, port, agent_dir, proc_: None }
+        Daemon { exe, data, port, agent_dir, watched: Watched::default() }
     }
 
     fn run_file(&self) -> PathBuf {
@@ -113,7 +176,7 @@ impl Daemon {
         }
         let Some(p) = Proc::open(pid as u32) else { return false };
         if p.alive() && p.image().is_some_and(|img| same_file(&img, &self.exe)) {
-            self.proc_ = Some(p);
+            self.watched.lock().proc_ = Some(Arc::new(p));
             return true;
         }
         false
@@ -121,21 +184,27 @@ impl Daemon {
 
     /// Whether this tray started (or took over) the daemon, so Quit stops it.
     pub fn ours(&self) -> bool {
-        self.proc_.is_some()
+        self.watched.lock().proc_.is_some()
     }
 
     pub fn running(&self) -> bool {
-        self.proc_.as_ref().is_some_and(Proc::alive)
+        self.watched.lock().proc_.as_ref().is_some_and(|p| p.alive())
     }
 
     /// The daemon this tray watches has ended: its exit code (and it is forgotten).
     pub fn exited(&mut self) -> Option<u32> {
-        let code = self.proc_.as_ref().filter(|p| !p.alive()).map(Proc::exit_code)?;
-        self.proc_ = None;
+        let mut g = self.watched.lock();
+        let code = g.proc_.as_ref().filter(|p| !p.alive()).map(|p| p.exit_code())?;
+        g.proc_ = None;
         Some(code)
     }
 
     pub fn start(&mut self) -> Result<(), String> {
+        // Held until the new one is known: a sign-out either prevents it, or finds it.
+        let mut g = self.watched.lock();
+        if g.signing_out {
+            return Err("Windows is signing out.".into());
+        }
         if !self.exe.is_file() {
             return Err(format!("its program is missing ({}). Run Setup again to repair it.", self.exe.display()));
         }
@@ -161,38 +230,30 @@ impl Daemon {
             .spawn().map_err(|e| format!("it could not be started ({e})."))?;
         let p = Proc::open(child.id()).ok_or("it started but cannot be watched.")?;
         let _ = std::fs::write(self.run_file(), json!({ "pid": p.pid, "port": self.port }).to_string());
-        self.proc_ = Some(p);
+        g.proc_ = Some(Arc::new(p));
         Ok(())
     }
 
     /// Asks the daemon to stop (Ctrl+C, so it records that it stopped and closes its audit log),
     /// and ends it after 8 seconds if it is still there (open dashboard pages keep it waiting).
-    /// `signing_out`: Windows does that itself then, and must not be held up for long. The daemon
-    /// writes its last entry before anything else.
     /// Says how it went, for the log.
-    pub fn stop(&mut self, signing_out: bool) -> String {
-        let Some(p) = self.proc_.take() else { return String::new() };
-        let mut how = "it had already stopped".to_string();
+    pub fn stop(&mut self) -> &'static str {
+        // Not taken out before it has ended: Windows may sign out in the meantime.
+        let Some(p) = self.watched.lock().proc_.clone() else { return "" };
+        let mut how = "it had already stopped";
         if p.alive() {
-            unsafe {
-                if AttachConsole(p.pid) != 0 {
-                    SetConsoleCtrlHandler(None, 1); // the tray shares the console for a moment: ignore it here
-                    GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
-                    FreeConsole();
+            how = "it stopped";
+            ask(p.pid, CTRL_C_EVENT);
+            if !p.wait(8000) {
+                // It hears Ctrl+Break also when Ctrl+C was switched off for it by whoever started it.
+                if !ask(p.pid, CTRL_BREAK_EVENT) || !p.wait(3000) {
+                    p.kill();
+                    p.wait(3000);
                 }
+                how = "it did not stop within 8 seconds and was ended";
             }
-            how = "it stopped".into();
-            if signing_out {
-                if !p.wait(SIGN_OUT_WAIT.as_millis() as u32) {
-                    how = "it was still busy, and Windows ends it".into();
-                }
-            } else if !p.wait(8000) {
-                p.kill();
-                p.wait(3000);
-                how = "it did not stop within 8 seconds and was ended".into();
-            }
-            unsafe { SetConsoleCtrlHandler(None, 0) };
         }
+        self.watched.lock().proc_ = None;
         if std::fs::read_to_string(self.run_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|r| r["pid"].as_u64() == Some(p.pid as u64)) {
             let _ = std::fs::remove_file(self.run_file());
         }
@@ -237,6 +298,14 @@ mod tests {
         let mut d = Daemon::new(me, data.clone(), 7897, None);
         assert!(!d.adopt(), "another port");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn after_a_sign_out_no_other_is_started() {
+        let data = std::env::temp_dir().join(format!("aw-tray-signout-{}", std::process::id()));
+        let mut d = Daemon::new(std::env::current_exe().unwrap(), data.clone(), 7896, None);
+        assert_eq!((d.watched.sign_out(), d.watched.signing_out()), ("it does not run", true));
+        assert!(d.start().unwrap_err().contains("signing out") && !d.ours() && !data.exists());
     }
 
     #[test]

@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::api::{Api, Error};
-use crate::daemon::{self, Daemon};
+use crate::daemon::{self, Daemon, Watched};
 use crate::look::{self, cmd, Conn, Note, Notifier, Restarts, View};
 use crate::win::{self, Icons};
 use crate::Config;
@@ -36,8 +36,6 @@ enum Cmd {
     StopSandboxes,
     Lockdown(bool),
     Quit,
-    /// Windows is signing out or shutting down: stop the daemon in order, and do not start it again.
-    Ending,
 }
 
 #[derive(Default)]
@@ -47,8 +45,6 @@ struct Shared {
     notes: Vec<Note>,
     open: Option<String>,
     done: bool,
-    /// What there is to do at a sign-out is done.
-    ended: bool,
 }
 
 struct Ui {
@@ -56,6 +52,7 @@ struct Ui {
     hwnd: AtomicIsize,
     tx: Mutex<Sender<Cmd>>,
     shared: Mutex<Shared>,
+    daemon: Watched,
     icons: Icons,
     taskbar_created: u32,
     icon_added: Mutex<bool>,
@@ -118,12 +115,14 @@ pub fn run(mut cfg: Config) -> i32 {
     log(&cfg.data, &format!("tray started (port {}, version {})", cfg.port, env!("CARGO_PKG_VERSION")));
     win::dpi_aware();
 
+    let daemon = Daemon::new(cfg.exe.with_file_name("wardend.exe"), cfg.data.clone(), cfg.port, cfg.agent_dir.clone());
     let (tx, rx) = mpsc::channel();
     let state = Ui {
         cfg: cfg.clone(),
         hwnd: AtomicIsize::new(0),
         tx: Mutex::new(tx),
         shared: Mutex::new(Shared::default()),
+        daemon: daemon.watched.clone(),
         icons: Icons::new(),
         taskbar_created: win::taskbar_created_msg(),
         icon_added: Mutex::new(false),
@@ -140,7 +139,7 @@ pub fn run(mut cfg: Config) -> i32 {
     ui().hwnd.store(hwnd as isize, Ordering::SeqCst);
     apply_view(&look::view(&Conn::Starting));
 
-    let worker = std::thread::spawn(move || Worker::new(cfg, rx).run());
+    let worker = std::thread::spawn(move || Worker::new(cfg, rx, daemon).run());
     win::run_loop();
     let _ = worker.join();
     log(&ui().cfg.data, "tray stopped");
@@ -309,13 +308,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wparam != 0 {
-                ui.send(Cmd::Ending);
-                // When this returns, Windows may end this program and the daemon at once. The
-                // worker answers a little later than the daemon when it was busy.
-                let began = Instant::now();
-                while !ui.shared.lock().unwrap().ended && began.elapsed() < daemon::SIGN_OUT_WAIT + Duration::from_millis(400) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                log(&ui.cfg.data, "Windows is signing out or shutting down");
+                // When this returns, Windows may end this program and the daemon at once.
+                let how = ui.daemon.sign_out();
+                log(&ui.cfg.data, &format!("the daemon: {how}"));
             }
             0
         }
@@ -346,13 +342,10 @@ struct Worker {
     retry_at: Option<Instant>,
     gave_up: Option<String>,
     open_when_up: bool,
-    ending: bool,
 }
 
 impl Worker {
-    fn new(cfg: Config, rx: Receiver<Cmd>) -> Self {
-        let exe = cfg.exe.with_file_name("wardend.exe");
-        let mut daemon = Daemon::new(exe, cfg.data.clone(), cfg.port, cfg.agent_dir.clone());
+    fn new(cfg: Config, rx: Receiver<Cmd>, mut daemon: Daemon) -> Self {
         if daemon.adopt() {
             log(&cfg.data, "found the AgentWarden daemon started earlier; watching it");
         }
@@ -368,7 +361,6 @@ impl Worker {
             started_at: None,
             retry_at: None,
             gave_up: None,
-            ending: false,
         }
     }
 
@@ -385,7 +377,7 @@ impl Worker {
         self.publish(Conn::Stopping, vec![]);
         if self.daemon.ours() {
             log(&self.cfg.data, "stopping the AgentWarden daemon");
-            let how = self.daemon.stop(false);
+            let how = self.daemon.stop();
             log(&self.cfg.data, &format!("the daemon was asked to stop: {how}"));
         }
         ui().shared.lock().unwrap().done = true;
@@ -412,7 +404,7 @@ impl Worker {
     fn tick(&mut self) {
         let now = Instant::now();
         if let Some(code) = self.daemon.exited() {
-            if !self.ending {
+            if !self.daemon.watched.signing_out() {
                 let last = daemon::last_log_line(&self.cfg.data).unwrap_or_default();
                 log(&self.cfg.data, &format!("the daemon stopped by itself (exit code {code}); its last words: {last}"));
                 match self.restarts.after_crash(now) {
@@ -464,7 +456,7 @@ impl Worker {
                 _ => Conn::Starting,
             };
         }
-        if self.ending {
+        if self.daemon.watched.signing_out() {
             return Conn::Stopping;
         }
         if let Some(why) = &self.gave_up {
@@ -540,15 +532,6 @@ impl Worker {
                     Ok(_) => log(&self.cfg.data, if on { "lockdown started" } else { "lockdown ended" }),
                     Err(e) => self.say(if on { "Lockdown did not start" } else { "Lockdown is still on" }, format!("{e}."), true),
                 }
-            }
-            Cmd::Ending => {
-                self.ending = true;
-                log(&self.cfg.data, "Windows is signing out or shutting down");
-                if self.daemon.ours() {
-                    let how = self.daemon.stop(true);
-                    log(&self.cfg.data, &format!("the daemon was asked to stop: {how}"));
-                }
-                ui().shared.lock().unwrap().ended = true;
             }
             Cmd::Quit => {}
         }
