@@ -172,6 +172,8 @@ What is new in each version, in plain words. The full list of commits is on
 - The incident report can be read in a narrow window.
 - When you sign out of Windows or shut it down, AgentWarden writes its last entry first. Before, the record ended in the
   middle, as if something had stopped it.
+- When the activity record cannot be opened, for example because another program is using it, AgentWarden names the file
+  and says what to do. Before, it was "Access is denied" and nothing else.
 - The record no longer says "You" for what the security test did with its own sandbox.
 - A Claude Code that is too old for the checks says so in its row before you click "Protect", not after.
 - In Claude Code, the line about what a task may do now says that it comes from AgentWarden.
