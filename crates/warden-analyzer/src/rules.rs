@@ -2619,7 +2619,8 @@ pub mod tests {
             fired((0..60).flat_map(one).collect())
         };
         assert!(compiled(|i| format!("f{i}.o")).is_empty(), "{:?}", compiled(|i| format!("f{i}.o")));
-        for to in [|i| format!("doc{i}.docx"), |i| format!("doc{i}.o"), |i| format!("f{i}.o.locked")] as [fn(i32) -> String; 3] {
+        let elsewhere: [fn(i32) -> String; 3] = [|i| format!("doc{i}.docx"), |i| format!("doc{i}.o"), |i| format!("f{i}.o.locked")];
+        for to in elsewhere {
             assert_eq!(compiled(to), ["ransomware_like Critical"], "{}", to(1));
         }
     }
