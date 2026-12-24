@@ -930,6 +930,41 @@ fn a_file_is_judged_by_its_place_and_by_the_name_the_tool_gave() {
     assert_eq!((a.rule, a.findings.len(), a.findings[0].category), (Rule::Ask, 1, Category::OutsideProject), "a link in the project that leads out of it");
 }
 
+/// `~/work/shop` can be a link to the project's folder: its `.env` is the project's own by that
+/// name, too. A link out of the project, and one that a program looks for, say more than that.
+#[test]
+fn the_projects_own_files_are_its_own_through_a_link_to_it() {
+    use ActionKind::*;
+    let paths = |p: &str| vec![p.to_string()];
+    let inside = |rel: &str| format!(r"{PROJECT}\{rel}");
+    for profile in ["casual", "developer", "strict"] {
+        let judge = |write: bool, seen: &str, given: &str| {
+            let of = |p: &str| act(if write { Write { paths: paths(p) } } else { Read { paths: paths(p) } });
+            assess_both(&of(seen), &of(given), &cfg(profile), &ctx())
+        };
+        for file in [".env", ".npmrc", r"web\.env.local", "credentials.json", r"src\a.ts"] {
+            for write in [true, false] {
+                let (by_link, by_name) = (judge(write, &inside(file), &format!(r"D:\links\shop\{file}")), judge(write, &inside(file), &inside(file)));
+                assert_eq!((by_link.rule, by_link.findings.len()), (by_name.rule, by_name.findings.len()), "{profile} {file} {write}: {:?}", by_link.findings);
+                let by_link = judge(write, &inside(file), &format!(r"C:\Users\me\work\shop\{file}"));
+                assert_eq!(by_link.rule, by_name.rule, "{profile} {file} {write}: {:?}", by_link.findings);
+            }
+        }
+        for (seen, given) in [
+            // It leads out of the project.
+            (r"C:\Users\me\private\.env".to_string(), inside(".env")),
+            (inside(".npmrc"), r"C:\Users\me\.npmrc".into()),
+            (inside(r".ssh\id_rsa"), r"C:\Users\me\.ssh\id_rsa".into()),
+            (inside(r"gh\hosts.yml"), r"C:\Users\me\.config\gh\hosts.yml".into()),
+            (inside(r"aws\credentials"), r"C:\Users\me\.aws\credentials".into()),
+            (inside(r"kube\config"), r"C:\Users\me\.kube\config".into()),
+        ] {
+            assert!(judge(true, &seen, &given).rule >= Rule::Ask, "{profile}: {given}");
+            assert!(judge(false, &seen, &given).rule >= Rule::Ask, "{profile}: {given}");
+        }
+    }
+}
+
 #[test]
 fn a_folder_named_through_a_link_or_a_short_name_is_the_same_folder() {
     let ctx = ctx().also_named(std::path::Path::new(r"D:\Work"), PROJECT.into()).also_named(std::path::Path::new(r"C:\Users\ME~1"), HOME.into()).also_named(std::path::Path::new(PROJECT), PROJECT.into());

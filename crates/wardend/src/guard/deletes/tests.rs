@@ -779,3 +779,42 @@ fn names_from_a_pipe_are_all_found_or_it_cannot_be_undone() {
     // A pipe behind it says nothing about its files.
     assert!(w.look("Bash", "rm -f old.txt | tail -1").scope.can_undo());
 }
+
+/// A shell without a language set compares bytes, so `??.txt` takes `ñ.txt`; with one it is `?.txt`.
+#[test]
+fn a_letter_with_an_accent_is_one_sign_or_its_bytes() {
+    let w = World::new("bytes");
+    for rel in ["1.txt", "ab.txt", "abc.txt", "ñ.txt"] {
+        w.put(rel, 5);
+    }
+    for (cmd, all) in [("rm ??.txt", ["ab.txt", "ñ.txt"]), ("rm ?.txt", ["1.txt", "ñ.txt"])] {
+        let f = w.look("Bash", cmd);
+        assert_eq!((names(&f), f.scope.can_undo()), (all.map(String::from).to_vec(), true), "{cmd}");
+    }
+}
+
+/// `[!a-z]*` leaves out what begins with a small letter, and takes `README.md`.
+#[test]
+fn a_class_leaves_out_letters_as_it_is_written() {
+    let w = World::new("left-out");
+    for rel in ["README.md", "Makefile", "notes.md", "1.txt"] {
+        w.put(rel, 5);
+    }
+    for (cmd, all) in [("rm [!a-z]*", vec!["1.txt", "makefile", "readme.md"]), ("rm [^a-z]*", vec!["1.txt", "makefile", "readme.md"]), ("rm [!A-Z]*", vec!["1.txt", "notes.md"]), ("find . -name '[!a-z]*.md' -delete", vec!["readme.md"])] {
+        let f = w.look("Bash", cmd);
+        assert_eq!((names(&f), f.scope.can_undo()), (all.into_iter().map(String::from).collect::<Vec<_>>(), true), "{cmd}");
+    }
+}
+
+/// Folders that begin with a dot are left out by `**`, unless the command says otherwise.
+#[test]
+fn two_stars_go_into_dot_folders_where_the_command_says_so() {
+    let w = World::new("dots");
+    for rel in [".dot/x.txt", "old/.dot/y.txt", "old/z.txt", "top.txt"] {
+        w.put(rel, 5);
+    }
+    assert_eq!(names(&w.look("Bash", "shopt -s globstar; rm -f **/*.txt")), ["top.txt", "z.txt"]);
+    for cmd in ["shopt -s globstar dotglob; rm -f **/*.txt", "shopt -s dotglob globstar\nrm -f **/*.txt", "# globstar\nsetopt globdots; rm -f **/*.txt", "# globstar\nsetopt GLOB_DOTS && rm -f **/*.txt", "# globstar\nrm -f **/*.txt(D)"] {
+        assert_eq!(names(&w.look("Bash", cmd)), ["top.txt", "x.txt", "y.txt", "z.txt"], "{cmd}");
+    }
+}
