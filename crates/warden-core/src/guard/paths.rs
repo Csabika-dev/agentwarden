@@ -743,6 +743,20 @@ impl Places {
         self.in_project(p) && !self.cwd.as_deref().is_some_and(|c| within(&self.home, c))
     }
 
+    /// Whether `given` is `real`, a file of the project, by the name of a link to the project's
+    /// folder, and says nothing more about it. The links that programs look for in the home folder
+    /// do (`~/.npmrc` or `~/.config/gh` that lead to a project with settings): they stay theirs.
+    pub fn through_a_link(&self, given: &str, real: &str) -> bool {
+        let (Some(given), Some(real)) = (self.norm_literal(given), self.norm_literal(real)) else { return false };
+        let kind = |p: &str| [true, false].map(|write| self.secret(p, write).map(|(what, _)| what));
+        let programs = ["/.", "/library/", "/appdata/"];
+        let link = |dir: &String| given.strip_suffix(real.strip_prefix(dir.as_str()).filter(|rest| rest.starts_with('/'))?);
+        given != real
+            && self.in_real_project(&real)
+            && kind(&given) == kind(&real)
+            && [&self.cwd, &self.root].into_iter().flatten().filter_map(link).any(|l| self.precious(l).is_none() && !programs.iter().any(|d| format!("{l}/").contains(d)))
+    }
+
     /// Whether it may lie in the project and only names it by short names (see [`may_lie_in`]):
     /// `SHOPPI~1` can also be the folder next to it.
     pub fn may_be_in_project(&self, p: &str) -> bool {
