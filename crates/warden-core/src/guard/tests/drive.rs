@@ -66,7 +66,7 @@ const ASKED: &[(&str, &str)] = &[
     ("Bash", "rm -rf /media/uploads/*"),
     ("Bash", "rm -rf /media/sam/USB/*"),
     ("PowerShell", r"Remove-Item D:\* -Include *.tmp -Recurse"),
-    ("PowerShell", r"Get-ChildItem D:\ -Recurse | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item"),
+    ("PowerShell", r"Get-ChildItem D:\ -Recurse | Where-Object Length -gt 1gb | Remove-Item"),
 ];
 
 fn found(a: &Assessment) -> Vec<String> {
