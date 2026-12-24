@@ -33,6 +33,10 @@ const steps = list => list.flatMap((r, round) => r.map(command => ({ tool: 'shel
 execFileSync('git', ['clone', '-q', '--depth', '1', `file://${path.join(HERE, '..')}`, PROJECT]);
 const c = path.join(PROJECT, 'small-c'); fs.mkdirSync(c);
 for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(c, `f${i}.c`), `#include <stdio.h>\n#include <stdlib.h>\nint f${i}(int x) { printf("%d\\n", x); return x + ${i}; }\n`);
+const many60 = path.join(PROJECT, 'many'), pkg = path.join(PROJECT, 'pkg'); fs.mkdirSync(many60); fs.mkdirSync(pkg);
+for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(many60, `${i}.txt`), `file ${i}\n`);
+for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(pkg, `m${i}.py`), `x = ${i}\n`);
+fs.writeFileSync(path.join(pkg, '__init__.py'), [...Array(40).keys()].map(i => `from . import m${i}`).join('\n') + '\n');
 fs.writeFileSync(path.join(c, 'Makefile'), `OBJ=$(patsubst %.c,%.o,$(wildcard f*.c))\nall: $(OBJ)\n%.o: %.c\n\tcc -c -O1 $< -o $@\n`);
 
 async function measure(name, list, limits) {
@@ -57,20 +61,24 @@ async function measure(name, list, limits) {
   const by = {}; for (const p of most) by[p.name] = (by[p.name] || 0) + 1;
   const results = evs.filter(e => e.action === 'tool.result'), t0 = Date.parse(evs.find(e => e.action === 'tool.request')?.ts), t1 = Date.parse(results.at(-1)?.ts);
   const alerts = (await api('GET', '/api/alerts')).filter(a => a.sandbox_id === sb.id).map(a => `${a.severity} ${a.details.rule}: ${a.details.summary || a.details.title}`);
-  console.log(`MEASURED ${name}: ${results.length} commands (${results.filter(r => r.result !== 'ok').length} failed) in ${((t1 - t0) / 1000).toFixed(1)} s; ${all.length} starts recorded, ${counted.length} count; most within 10 s: ${most.length} of 20 ${JSON.stringify(by)}; paused ${pauses} times; status ${status}; alerts: ${alerts.join(' | ') || 'none'}`);
+  console.log(`MEASURED ${name}: ${results.length} commands (${results.filter(r => r.result !== 'ok').length} failed) in ${((t1 - t0) / 1000).toFixed(1)} s; ${all.length} starts recorded, ${counted.length} count; most within 10 s: ${most.length} of 100 ${JSON.stringify(by)}; paused ${pauses} times; status ${status}; alerts: ${alerts.join(' | ') || 'none'}`);
   await api('DELETE', `/api/sandboxes/${sb.id}`).catch(() => {});
   const gone = new Promise(r => mock.once('exit', r)); mock.kill(); await gone;
 }
 await api('POST', '/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
+const py = process.platform === 'win32' ? 'python' : 'python3';
 const only = (process.env.MANY_ONLY || '').split(',').filter(Boolean);
 for (const [name, list, limits] of [
-  ['14 commands in 3 answers', rounds], ['the same again', rounds],
+  ['14 commands in 3 answers', rounds],
   ['npm --version', [['npm --version']]],
   ['npm ci', [['npm ci --prefix agent --ignore-scripts --no-audit --no-fund']]],
   ['npm run', [['cd agent && npm run; npm ls | head -5']]],
   ['make, one after the other', [['make -C small-c']]],
   ['sed -i in forty files', [['sed -i.bak s/stdio/stdlib/ small-c/f*.c; rm small-c/*.bak']]],
-  ['python3 -m venv', [['python3 -m venv small-venv && ls small-venv']]],
+  ['python -m venv .venv', [[`${py} -m venv .venv`]]],
+  ['a venv with a name of its own', [[`${py} -m venv small-venv`]]],
+  ['a Python project of forty modules', [[`${py} -c "import pkg; print(pkg.m1.x)"`]]],
+  ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
 ].filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
 if (process.env.MANY_OUT) fs.copyFileSync(path.join(DATA, 'audit', 'audit.jsonl'), process.env.MANY_OUT);
