@@ -583,19 +583,34 @@ style.textContent = `[data-aw-point] { outline: 3px solid var(--accent-strong) !
 @media (prefers-reduced-motion: no-preference) { [data-aw-point] { animation: aw-point 1.4s ease-in-out infinite; } @keyframes aw-point { 50% { outline-color: transparent; } } }`;
 document.head.append(style);
 
+const download = text => Object.assign(document.createElement('a'), { href: LATEST, target: '_blank', rel: 'noopener', textContent: text });
+/** In a dialog or on a page the message stays as it is, and its last sentence becomes the link. */
+function linked(node) {
+  const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), last = 'You can download it for free.';
+  for (let t = node.nodeType === 3 ? node : texts.nextNode(); t; t = texts.nextNode()) {
+    const at = t.data.indexOf(ONLY_REAL);
+    if (at < 0 || !t.parentElement) continue;
+    const rest = t.splitText(at + ONLY_REAL.length - last.length);
+    rest.data = rest.data.slice(last.length);
+    rest.before(download(last));
+    return;
+  }
+}
 /** Turns the dashboard's "Couldn't …" message about something only the real program can do
  *  into one friendly sentence with the link. */
 function friendly(node) {
-  const box = node.nodeType === 1 && node.textContent.includes(ONLY_REAL) && (node.closest('.toast') || node.querySelector('.toast'));
-  if (!box || box.dataset.friendly) return;
+  if (![1, 3].includes(node.nodeType) || !node.textContent.includes(ONLY_REAL)) return;
+  const inside = node.nodeType === 1 ? node : node.parentElement;
+  const box = inside && (inside.closest('.toast') || inside.querySelector('.toast'));
+  if (!box) { linked(node); return; }
+  if (box.dataset.friendly) return;
   box.dataset.friendly = '1';
   box.className = 'toast warn';
   const close = box.querySelector('button');
-  const title = document.createElement('strong'), msg = document.createElement('div'), a = document.createElement('a');
+  const title = document.createElement('strong'), msg = document.createElement('div');
   title.textContent = 'Only in the real program';
   msg.className = 'msg';
-  Object.assign(a, { href: LATEST, target: '_blank', rel: 'noopener', textContent: 'Download AgentWarden' });
-  msg.append('This needs a real computer. ', a, ' (free, for Windows).');
+  msg.append('This needs a real computer. ', download('Download AgentWarden'), ' (free, for Windows, Linux and macOS).');
   box.replaceChildren(...[title, close, msg].filter(Boolean));
 }
 new MutationObserver(all => { for (const m of all) m.addedNodes.forEach(friendly); }).observe(document, { childList: true, subtree: true });
