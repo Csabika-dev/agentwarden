@@ -67,6 +67,7 @@ fn set_job_frozen(job: HANDLE, freeze: bool) -> Result<()> {
     Ok(())
 }
 
+const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
 const MSG_SHUTDOWN: u32 = 0xFFFF_0001;
 // Job object completion-port message ids (winnt.h).
@@ -713,27 +714,14 @@ fn command_line(h: HANDLE) -> Option<String> {
     None
 }
 
-fn parent_pid(pid: u32) -> Option<u32> {
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let snap = H(snap);
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        if Process32FirstW(snap.0, &mut e) == 0 {
-            return None;
-        }
-        loop {
-            if e.th32ProcessID == pid {
-                return Some(e.th32ParentProcessID);
-            }
-            if Process32NextW(snap.0, &mut e) == 0 {
-                return None;
-            }
-        }
-    }
+/// Asked by its handle, so it is known of a program that has ended since, too: many end sooner
+/// than the monitor gets to them.
+fn parent_pid(h: HANDLE) -> Option<u32> {
+    // PROCESS_BASIC_INFORMATION: six fields, each as wide as a pointer; the last is the parent.
+    let mut info = [0usize; 6];
+    let size = std::mem::size_of_val(&info) as u32;
+    let st = unsafe { NtQueryInformationProcess(h, PROCESS_BASIC_INFORMATION_CLASS, info.as_mut_ptr() as _, size, null_mut()) };
+    (st >= 0).then_some(info[5] as u32)
 }
 
 // ---------------------------------------------------------------- isolator
@@ -1434,14 +1422,17 @@ fn monitor_job(port: HANDLE, agent: std::sync::Weak<WinAgent>, sb: &str, sink: S
                 };
                 let image = h.as_ref().and_then(|h| image_path(h.0));
                 let cmdline = h.as_ref().and_then(|h| command_line(h.0));
-                let ppid = if h.is_some() { parent_pid(pid) } else { None };
+                let ppid = h.as_ref().and_then(|h| parent_pid(h.0));
+                // The program that started it, by the path Windows gives. Only one of this sandbox:
+                // the table holds it by its handle, so no other program can have its number.
+                let parent = ppid.and_then(|p| agent.procs.lock().unwrap().get(&p).and_then(|r| r.image.clone()));
                 let name = image.as_deref().map(|p| p.rsplit('\\').next().unwrap_or(p).to_string()).unwrap_or_else(|| format!("pid {pid}"));
                 let mut d = Draft::new("process", "process.start", "os-monitor")
                     .sandbox(sb)
                     .resource(image.clone().unwrap_or_default())
                     .process(ProcInfo { pid, ppid, image: image.clone(), cmdline: cmdline.clone() })
                     .permission("appcontainer:no-capabilities")
-                    .details(json!({ "name": name, "observed": observed }));
+                    .details(json!({ "name": name, "observed": observed, "parent": parent }));
                 if observed == "uninspectable" {
                     d = d.result("denied").severity(Severity::High).details(json!({
                         "name": name, "observed": observed,
@@ -1728,6 +1719,18 @@ mod tests {
         let port = H(unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) });
         let agent = WinAgent { pid: child.id(), job, port, alive: AtomicBool::new(true), procs: Mutex::new(HashMap::new()), max_processes: limit, paused: Mutex::new(None), limit_lowered: AtomicBool::new(false) };
         (agent, child)
+    }
+
+    /// The record names who started a program, also when that program has ended by then.
+    #[test]
+    fn the_parent_of_a_program_that_has_ended_is_known() {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new("cmd.exe").args(["/d", "/c", "exit 0"]).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        assert_eq!(parent_pid(child.as_raw_handle() as HANDLE), Some(std::process::id()));
+        child.wait().unwrap();
+        assert_eq!(parent_pid(child.as_raw_handle() as HANDLE), Some(std::process::id()));
+        assert_eq!(parent_pid(null_mut()), None);
     }
 
     /// CPU time the job uses over `ms` milliseconds.

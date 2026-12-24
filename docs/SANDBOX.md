@@ -39,7 +39,8 @@ looked at, by design.
 
 A separate program, the alert watcher (`warden-analyzer`), reads the activity record while the agent works. The agent
 cannot touch it. **Fixed rules** notice, for example, when a key file is opened, a PowerShell command is encoded or a program
-is set to start with Windows. They also notice contact with a site often used for leaks, and many refused attempts in a row.
+is set to start with Windows. (Claude Code encodes a script of its own, too; the watcher reads it and knows it.) They
+also notice contact with a site often used for leaks, and many refused attempts in a row.
 Each alert links to the records it is based on.
 
 You choose what an alert may do: only warn; pause the agent on a high or critical alert (the default); or pause it on a high
