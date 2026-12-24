@@ -21,11 +21,13 @@ if (process.argv[2] === 'outside') {
     const t = await r.text(); if (!r.ok) throw new Error(`${method} ${p}: ${r.status} ${t}`); try { return JSON.parse(t); } catch { return t; }
   };
   fs.copyFileSync(script, path.join(PROJECT, 'try-ps.ps1'));
-  const own = `${root}\\System32\\WindowsPowerShell\\v1.0\\Modules`;
+  const own = `${root}\\System32\\WindowsPowerShell\\v1.0\\Modules`, hello = `powershell.exe ${args.join(' ')} -Command "Write-Output hello"`;
   for (const [name, command] of [
     ['inside', `powershell.exe ${args.join(' ')} -File "${path.join(PROJECT, 'try-ps.ps1')}"`],
-    ['inside, hello', `powershell.exe ${args.join(' ')} -Command "Write-Output hello"`],
-    ['inside, hello, with the path of its own modules', `cmd.exe /d /s /c "set PSModulePath=${own}&& powershell.exe ${args.join(' ')} -Command "Write-Output hello""`],
+    ['hello', hello],
+    ['hello, with ProgramFiles', `cmd.exe /d /s /c "set ProgramFiles=C:\\Program Files&& ${hello}"`],
+    ['hello, with the path of its own modules', `cmd.exe /d /s /c "set PSModulePath=${own}&& ${hello}"`],
+    ['hello, with both module folders', `cmd.exe /d /s /c "set PSModulePath=${own};C:\\Program Files\\WindowsPowerShell\\Modules&& ${hello}"`],
   ]) {
     const sb = await api('POST', '/api/sandboxes', { name: name.slice(0, 40), agent: { kind: 'command', command, task: 'probe' }, grants: [{ path: PROJECT, access: 'write' }] });
     const t0 = Date.now(); await api('POST', `/api/sandboxes/${sb.id}/start`, {}).catch(e => console.log(`${name}: ${e.message}`));
