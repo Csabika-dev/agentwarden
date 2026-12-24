@@ -97,7 +97,7 @@ fn a_downloaded_file_is_followed_to_its_new_name() {
         ("PowerShell", "Copy-Item $env:TEMP\\a.exe C:\\x\\", format!("{temp}/a.exe"), "c:/x/a.exe"),
         ("PowerShell", "Copy-Item $env:TEMP\\*.exe -Destination C:\\x", format!("{temp}/a.exe"), "c:/x/a.exe"),
         ("PowerShell", "cd C:\\x; Rename-Item a.txt a.exe", "c:/x/a.txt".into(), "c:/x/a.exe"),
-        ("Bash", "mv /tmp/a.sh /srv/run.sh", if cfg!(windows) { format!("{temp}/a.sh") } else { "/tmp/a.sh".into() }, "/srv/run.sh"),
+        ("Bash", "mv /tmp/a.sh /srv/run.sh", format!("{temp}/a.sh"), "/srv/run.sh"),
         ("Bash", "cp -r /srv/dl /srv/tools", "/srv/dl/x/a.sh".into(), "/srv/tools/x/a.sh"),
     ] {
         // (Under a Unix home folder the Windows names mean nothing.)
