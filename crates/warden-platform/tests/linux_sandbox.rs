@@ -33,10 +33,17 @@ echo "pid1=$(tr '\0' ' ' < /proc/1/cmdline)" >> "$R"
 if [ -e "/proc/$HOSTPID" ]; then echo "host_pid_visible=1" >> "$R"; else echo "host_pid_visible=0" >> "$R"; fi
 unshare -U true 2>/dev/null; echo "unshare=$?" >> "$R"
 # Every disk inside the system's folders that can be got to (one below another disk, or in a closed folder, cannot).
-awk '$2 ~ "^/(usr|etc|opt)/" { print $2 }' /proc/self/mounts | sort -u | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g' | while IFS= read -r m; do
-  p=$(printf '%b' "$m"); [ -e "$p" ] && printf '%s %s\n' "$(findmnt -n -o OPTIONS -T "$p" | head -n 1)" "$p"
-done > "$WS/inside"
-echo "inside=$(grep -c . "$WS/inside")" >> "$R"; echo "insidewritable=$(grep -vcE '^ro[, ]' "$WS/inside")" >> "$R"
+command -v python3 >/dev/null && python3 - > "$WS/inside" <<'END'
+import os, re
+places = {re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[1]) for line in open('/proc/self/mounts')}
+for place in sorted(p for p in places if re.match('/(usr|etc|opt)/', p)):
+    try:
+        flags = os.statvfs(place).f_flag
+    except OSError:
+        continue
+    print('closed' if flags & 7 == 7 else 'OPEN', place)  # read-only, no setuid, no devices
+END
+[ -e "$WS/inside" ] && { echo "inside=$(grep -c . "$WS/inside")" >> "$R"; echo "insideopen=$(grep -c OPEN "$WS/inside")" >> "$R"; }
 [ -d "/usr/local/aw mounted" ] && { cat "/usr/local/aw mounted/note.txt" >/dev/null 2>&1; echo "innerread=$?" >> "$R"; echo x 2>/dev/null > "/usr/local/aw mounted/x"; echo "innerwrite=$?" >> "$R"; }
 command -v python3 >/dev/null && { python3 -c 'import socket; socket.socket(40, socket.SOCK_STREAM)' 2>&1 | grep -c "Errno 97" | sed 's/^/vsock97=/' >> "$R"; python3 -c 'import socket; [socket.socket(f, socket.SOCK_STREAM) for f in (1, 2, 10)]' 2>/dev/null; echo "usualsockets=$?" >> "$R"; }
 echo "uid=$(id -u)" >> "$R"
@@ -159,9 +166,11 @@ fn run(iso: LinuxIsolator, name: &str) {
     assert!(r["pid1"].contains("warden-sandbox-init"), "PID 1 is the sandbox's init: {}", r["pid1"]);
     assert_eq!(r["host_pid_visible"], "0", "this test process is not visible");
     assert_ne!(r["unshare"], "0", "seccomp refuses new namespaces");
-    assert_eq!(r["insidewritable"], "0", "disks inside the system's folders are read-only: {}", std::fs::read_to_string(ws.join("inside")).unwrap());
+    if let Some(open) = r.get("insideopen") {
+        assert_eq!(open, "0", "disks inside the system's folders are read-only:\n{}", std::fs::read_to_string(ws.join("inside")).unwrap());
+    }
     if let Some(read) = r.get("innerread") {
-        assert_ne!(r["inside"], "0", "and they are found");
+        assert!(r.get("inside").is_none_or(|n| n != "0"), "and it is found");
         assert_eq!(read, "0", "a disk inside /usr is shown");
         assert_ne!(r["innerwrite"], "0", "and cannot be written, though everybody may write there outside");
     }
