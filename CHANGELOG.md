@@ -32,13 +32,17 @@ What is new in each version, in plain words. The full list of commits is on
   Windows its files can no longer be deleted, moved or replaced then. On Linux and macOS, AgentWarden writes the record
   again with every entry and turns the light red.
 - **A changed record could still be called "unchanged"** by an export or an incident report while the light was red, or
-  the other way round. Now they all say the same, and what was found stays until you say that you know about it.
+  the other way round. Now they all say the same, and what was found stays until you say that you know about it. If
+  entries were changed in more than one place, that is said too.
 - **A folder two steps up counted as "next to the project" on the Casual level.** When your request was about deleting,
   `rm -rf ../../Documents` went ahead without a question. Now it is asked about.
 - **Ways to read a key without a question**, for example with a variable (`K=~/.ssh/id_rsa; cat $K`), in a loop over the
   folder, with a comma where the Windows command prompt takes one for a blank (`type,.env`), or by asking the program that
   keeps the login (`gh auth token`). There were also ways to send a file away and to start a downloaded program. Our test
-  holds 228 risky actions that today's documents promise to notice: 0.2.1 missed 83 of them, this version misses none.
+  holds 230 risky actions that today's documents promise to notice: 0.2.1 missed 85 of them, this version misses none.
+- **A file that one command downloaded could be run by the next without a question.** AgentWarden saw nothing wrong with
+  `curl -o setup.sh https://...`, nor with `bash setup.sh`. Now it remembers which files a session downloaded, and asks
+  before one of them is started. Strict blocks it.
 - **What stood behind a command inside a command was not read.** In `cat $(echo) ~/.ssh/id_rsa` nobody noticed the key.
   Now such a line is read to its end. So are commands inside a longer text (`<<EOF`), behind a comment, or written with
   the curly quotes and long dashes of a web page.
@@ -161,8 +165,8 @@ What is new in each version, in plain words. The full list of commits is on
   `node_modules` and `target`.
 - Files that come with a package are no longer reported as your secrets, for example `credentials.js` in `node_modules` or
   `cacert.pem` in a virtual environment. Your own files with such names still are.
-- **PowerShell in a sandbox** finds its own commands on computers with large extra modules too (Azure's, for example). There, every command
-  of Claude Code took up to 38 seconds and then failed.
+- **PowerShell in a sandbox** finds its own commands on computers with many extra modules too. There, every command of
+  Claude Code took up to 42 seconds and then failed.
 - Everyday work with many files no longer looks like ransomware or a mass deletion to the alert watcher: `git add`,
   `checkout`, `stash`, `pull` and `gc`, `git clone` on Windows, `pip install` in a virtual environment that is not called
   `venv` or `.venv`, and `make` on a Mac. Before, they paused the agent.

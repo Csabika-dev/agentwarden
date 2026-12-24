@@ -34,6 +34,7 @@ mod memory;
 mod notify;
 mod decoy;
 mod runlater;
+mod downloads;
 mod publish;
 mod auditcheck;
 mod detect;
@@ -406,6 +407,7 @@ async fn main() -> anyhow::Result<()> {
     memory::start(&app);
     decoy::start(&app);
     runlater::start(&app);
+    downloads::start(&app);
     publish::start(&app);
     notify::start(&app); // Linux and macOS: the system's own notification when a question waits
     taskplan::start(&app); // automatic permissions: a plan per task, from the person's own request

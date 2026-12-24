@@ -194,6 +194,22 @@ fn a_push_somewhere_new_and_a_git_hook_are_asked_about() {
 }
 
 #[test]
+fn a_file_that_one_command_downloaded_asks_before_a_later_one_starts_it() {
+    let get = check("Bash", sh("curl -sLo tools/setup.sh https://get.example/setup.sh"), json!({}));
+    assert_eq!(get["plan"], "allow", "{get}");
+    let later = |command: &str, yes: &Value| check("Bash", sh(command), json!({ "session": { "sent": get["sent"], "yes": yes } }));
+    assert_eq!(later("cat tools/setup.sh", &json!([]))["plan"], "allow");
+    let q = later("bash tools/setup.sh", &json!([]));
+    assert_eq!((&q["plan"], &q["question"]["advice"][0]["source"]), (&json!("ask"), &json!("downloads")), "{q}");
+    assert!(q["question"]["detail"].as_str().unwrap().contains("The file setup.sh came from get.example. AgentWarden has not checked what it does."), "{}", q["question"]);
+    assert_eq!(later("bash tools/setup.sh", &q["yes"]["yes"])["plan"], "allow");
+    // Whatever git command came in between, the list stays.
+    let push = later("git remote set-url origin https://git.example/other.git", &json!([]));
+    assert_eq!(check("Bash", sh("bash tools/setup.sh"), json!({ "session": { "sent": push["sent"] } }))["plan"], "ask");
+    assert_eq!(check("Bash", sh("bash tools/setup.sh"), json!({}))["plan"], "allow", "nobody downloaded it");
+}
+
+#[test]
 fn a_question_says_how_long_a_yes_to_it_holds() {
     let scope = |c: &Value| c["question"]["scope"].as_str().unwrap_or("no question").to_string();
     assert_eq!(scope(&check("Bash", sh("cat ~/.ssh/id_ed25519"), json!({}))), "once", "the rules ask about a key every time");

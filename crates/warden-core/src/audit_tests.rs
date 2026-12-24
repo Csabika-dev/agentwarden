@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::mpsc;
 
-const SMALL: Limits = Limits { recent: 20, reach: 100, full_after: Duration::from_secs(3600), again: AGAIN };
+const SMALL: Limits = Limits { recent: 20, reach: 100, full_after: Duration::from_secs(3600), again: AGAIN, patience: PATIENCE };
 
 struct Dir(PathBuf);
 
@@ -655,6 +655,74 @@ fn a_log_that_was_being_written_again_when_the_daemon_ended_is_used() {
     // Next to a log it is of no use.
     std::fs::write(&new, "something").unwrap();
     assert!(d.open().verify().ok && d.events().len() == 20 && !new.exists());
+}
+
+/// As after the folder was put back from a backup that leaves its files write-protected.
+#[test]
+fn a_write_protected_head_file_is_written_all_the_same() {
+    let d = Dir::with(30);
+    let mut may = std::fs::metadata(d.head()).unwrap().permissions();
+    may.set_readonly(true);
+    std::fs::set_permissions(d.head(), may).unwrap();
+    let log = d.open();
+    log.record(draft(31));
+    assert_eq!(log.write_health().head_error, None);
+    assert!(log.check().report.ok && state(&log) == Condition::Intact);
+    assert!(matches!(read_head_file(&d.head()), Ok(Head::Names(31, _))));
+}
+
+/// No record is missing then, and nothing was changed: it is not called that.
+#[test]
+fn a_head_file_that_cannot_be_written_is_tried_again_until_it_can() {
+    let d = Dir::with(30);
+    let log = d.open_as(Limits { again: Duration::from_millis(100), ..SMALL });
+    // A folder has its name, with something in it.
+    log.inner.lock().unwrap().head_file = None;
+    std::fs::remove_file(d.head()).unwrap();
+    std::fs::create_dir_all(d.head().join("x")).unwrap();
+    log.record(draft(31));
+    let h = log.write_health();
+    assert!(h.ok && h.head_error.as_ref().unwrap().starts_with("audit.head: "), "{h:?}");
+    let r = log.check().report;
+    assert!(!r.ok && r.records == 31 && r.head_unwritable() == h.head_error.as_deref() && !r.only_from_start(), "{r:?}");
+    assert_eq!(state(&log), Condition::Unclear);
+    // It can again: a look is enough, no record is needed for it.
+    std::fs::remove_dir_all(d.head()).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    log.look();
+    assert_eq!((log.write_health().head_error, d.events().len()), (None, 31));
+    assert!(log.check().report.ok && state(&log) == Condition::Intact);
+    assert!(matches!(read_head_file(&d.head()), Ok(Head::Names(31, _))));
+}
+
+/// A backup or a virus scanner that lets nobody else read it for a moment is waited for. When it
+/// takes longer, that is what the record says, and not that the file was damaged.
+#[cfg(windows)]
+#[test]
+fn a_head_file_that_another_program_has_open_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let alone = |d: &Dir| OpenOptions::new().read(true).share_mode(0).open(d.head()).unwrap();
+    let d = Dir::with(30);
+    let other = alone(&d);
+    let gone = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(other);
+    });
+    let log = d.open();
+    gone.join().unwrap();
+    assert!(log.snapshot().found.is_none() && log.verify().ok && d.events().len() == 30);
+
+    let d = Dir::with(30);
+    let other = alone(&d);
+    let log = d.open_as(Limits { patience: Duration::from_millis(100), again: Duration::from_millis(100), ..SMALL });
+    let found = log.snapshot().found.unwrap();
+    assert_eq!((found.action.as_str(), found.details["held"].as_bool()), ("audit.head_mismatch", Some(true)));
+    assert!(found.details["key"].as_str().unwrap().starts_with("nohead:30:"));
+    assert!(log.write_health().head_error.is_some());
+    drop(other);
+    std::thread::sleep(Duration::from_millis(150));
+    log.look();
+    assert_eq!(log.write_health().head_error, None);
 }
 
 /// Said at the start, before the file has been read.
