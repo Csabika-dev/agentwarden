@@ -295,6 +295,10 @@ AgentWarden now checks what it does before it happens. Some gaps remain; the Pro
   tool on the page. Hook-based protection is weaker than a sandbox.
 - **If the check fails, most tools go on.** A missing program, a crash or a time-out lets the step through,
   except in the Strict profile, and Gemini CLI and Antigravity have no "stop instead" setting at all.
+- **While AgentWarden is not running, every tool goes on unchecked.** Only for Claude Code can you choose to have
+  risky steps blocked then. Claude Code and Gemini CLI tell you so when a session starts, and Codex in the terminal
+  when you send the first request (`codex exec` does not). In Copilot, Cursor, Antigravity and Grok Build nothing
+  tells you.
 - **Four tools were tried with the real program, in one version each**: Claude Code 2.1.337, Codex 0.180.0,
   Copilot CLI 1.0.129 and Gemini CLI 0.74.1, in a terminal on Windows and with a script in the place of the AI. On
   Linux and macOS only Claude Code was.
