@@ -1,4 +1,4 @@
-# Temporary: can a sandbox on GitHub's Windows machine open the NUL device, and is that why Claude Code's commands fail?
+# Temporary (second part, PowerShell's own commands): can a sandbox on GitHub's Windows machine open the NUL device, and is that why Claude Code's commands fail?
 name: Try windows
 on:
   push:
@@ -35,30 +35,33 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.337"
           ls -la "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin"
           echo "CLAUDE_EXE=$(cygpath -w "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe")" >> "$GITHUB_ENV"
-      - name: As it is
-        run: |
-          mkdir -p "$RUNNER_TEMP/logs"; ps() { powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/try-nul.ps1 "$@" | tr -d '\r'; }
-          ps
-          cp tests/claude-first-run.mjs "$RUNNER_TEMP/first.mjs"; cp tests/try-nul.mjs tests/claude-first-run.mjs
-          node tests/all.mjs target/debug --only claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/nul-as-it-is" || true
-          grep -h NULTEST "$RUNNER_TEMP/logs/nul-as-it-is/claude-first-run.log" | cut -c1-260
-      - name: With the two entries that Windows 11 has
-        run: |
-          ps() { powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/try-nul.ps1 "$@" | tr -d '\r'; }
-          ps -Add
-          node tests/all.mjs target/debug --only claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/nul-with" || true
-          grep -h NULTEST "$RUNNER_TEMP/logs/nul-with/claude-first-run.log" | cut -c1-260
-          cp "$RUNNER_TEMP/first.mjs" tests/claude-first-run.mjs
-          node tests/all.mjs target/debug --only claude-no-folder,claude-allowed,claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/with" || true
-          grep -h -i -E 'FAIL|EPERM|checks passed' "$RUNNER_TEMP"/logs/with/*.log | cut -c1-300 | head -30
-      - name: Who takes them away
+      - name: Outside of a sandbox
+        run: node tests/try-ps.mjs outside
+      - name: Who takes the entries of NUL away
         shell: powershell
         run: |
-          foreach ($s in 'vmcompute', 'hns', 'docker') {
-            try { Restart-Service $s -Force -ErrorAction Stop; "restarted $s" } catch { "$s : " + $_.Exception.Message }
-            Start-Sleep 4; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/try-nul.ps1
-          }
-          docker version --format '{{.Server.Version}}'
+          'started: ' + (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+          Get-ChildItem C:\image, C:\post-generation, C:\hostedtoolcache\windows\*.ps1, C:\ProgramData\docker -Recurse -Include *.ps1, *.psm1, *.cmd, *.json -ErrorAction SilentlyContinue | Select-String -Pattern '\\NUL\b|device.?nul|Set-Acl|icacls|PSModulePath' | Select-Object -First 30 | ForEach-Object { 'IMAGE ' + $_.Path + ':' + $_.LineNumber + ': ' + $_.Line.Trim() }
+          icacls C:\Windows\System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Utility
+      - name: Inside, with the two entries that Windows 11 has
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/try-nul.ps1 -Add | tr -d '\r'
+          cp tests/try-ps.mjs tests/claude-first-run.mjs
+          node tests/all.mjs target/debug --only claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/ps" || true
+          grep -h INSIDE "$RUNNER_TEMP/logs/ps/claude-first-run.log"
+      - name: The same user without administrator rights
+        shell: powershell
+        run: |
+          $out = "$env:USERPROFILE\aw-limited"; New-Item -ItemType Directory -Force $out | Out-Null
+          Set-Content -Encoding ascii "$out\run.cmd" "@echo off`r`nset CLAUDE_EXE=$env:CLAUDE_EXE`r`nset PATH=$env:PATH`r`ncd /d $env:GITHUB_WORKSPACE`r`nwhoami /groups > $out\who.txt`r`nnode tests/all.mjs target/debug --only claude-first-run,claude-no-folder --lanes 1 --out $out\logs > $out\all.txt 2>&1`r`necho done > $out\done.txt"
+          $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/d /c $out\run.cmd"
+          $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType S4U -RunLevel Limited
+          Register-ScheduledTask -TaskName aw-limited -Action $a -Principal $p | Out-Null; Start-ScheduledTask aw-limited
+          for ($i = 0; $i -lt 100 -and -not (Test-Path "$out\done.txt"); $i++) { Start-Sleep 3 }
+          Select-String -Path "$out\who.txt" -Pattern 'Mandatory Label|BUILTIN.Administrators' | ForEach-Object { 'LIMITED ' + $_.Line.Trim() }
+          Get-Content "$out\all.txt" -ErrorAction SilentlyContinue | Select-Object -Last 12
+          Get-ChildItem "$out\logs\*.log" -ErrorAction SilentlyContinue | ForEach-Object { Select-String -Path $_ -Pattern 'INSIDE|FAIL|EPERM|not recognized|printed hello' | Select-Object -First 25 | ForEach-Object { 'LIMITED ' + $_.Line.Substring(0, [Math]::Min(330, $_.Line.Length)) } }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
