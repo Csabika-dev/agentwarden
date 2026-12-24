@@ -28,7 +28,8 @@ There is nothing to switch on. It starts by itself when a protected AI tool work
   a reason, you still get one question that lists them.
 - **A yes holds for the rest of that session, for the same kinds of thing in the same folders.**
   Allowing Claude Code to open one document does not allow it to open files in another folder of
-  your Documents, and it does not allow deleting anything. Those are new questions.
+  your Documents, and it does not allow deleting anything. Those are new questions. (Where your
+  profile asks about the step every time, a yes counts once, and is not a yes on a day below.)
 - **If you allow the same kind of thing on two different days**, AgentWarden treats it as normal
   for that tool in that project and stops asking about it, in every folder of that kind. The
   second question tells you so before you answer ("You allowed this on another day before. If you
