@@ -488,7 +488,7 @@ async function pause() {
     const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, label());
     return h('form', { class: 'dlg-body gd-dlg', onsubmit: ev => { ev.preventDefault(); close(true); } },
       h('h2', { id: 'dlgTitle' }, 'Pause protection?'),
-      h('p', { class: 'muted' }, 'While paused, AgentWarden stops nothing and asks nothing. It still records actions and still protects itself and the keys it hid. Protection turns itself back on.'),
+      h('p', { class: 'muted' }, 'While paused, AgentWarden stops nothing and asks nothing. It still records actions, still protects itself and the keys it hid, and never lets a whole drive or your home folder be deleted. Protection turns itself back on.'),
       h('fieldset', {}, h('legend', {}, 'For how long'), h('div', { class: 'stack' },
         [[15, '15 minutes'], [60, '1 hour'], [480, '8 hours']].map(([m, text]) => h('label', { class: 'check' },
           h('input', { type: 'radio', name: 'gd-pause', value: m, checked: m === choice.minutes, onchange: () => { choice.minutes = m; submit.textContent = label(); } }),

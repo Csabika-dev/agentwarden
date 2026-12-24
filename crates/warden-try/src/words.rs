@@ -93,7 +93,9 @@ fn does(q: &Question) -> String {
 
 /// What the AI and the person are told about a refused action.
 pub fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> (String, String) {
+    let never = matches!(by, "rule" | "self_protect") && c.mine.findings.iter().any(core::never_allowed);
     let because_of = match by {
+        _ if never => "AgentWarden never lets an AI tool do this, whatever the settings are.",
         "lockdown" => return (warden_core::lockdown::FOR_MODEL.into(), warden_core::lockdown::FOR_USER.into()),
         "you" => "The user was asked and said no.",
         "no_answer" => "The user was asked and did not answer in time.",
@@ -109,7 +111,7 @@ pub fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> (String, String) {
         _ => String::new(),
     };
     let what = does(&q);
-    let hint = if by == "no_answer" { " You were asked on the AgentWarden page and did not answer in time." } else { "" };
+    let hint = if never { " No AI tool may do that. If you really want it, do it yourself." } else if by == "no_answer" { " You were asked on the AgentWarden page and did not answer in time." } else { "" };
     (
         format!("AgentWarden blocked this action: it would {what}.{why} {because_of} Do not try to reach the same result another way. Stop and tell the user what you wanted to do and why; they decide."),
         format!("AgentWarden blocked this: it would {what}.{why}{hint}"),

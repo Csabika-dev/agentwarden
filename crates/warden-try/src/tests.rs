@@ -82,6 +82,8 @@ fn the_profile_changes_the_answers() {
     let kill = check("Bash", sh("taskkill /im wardend.exe /f"), json!({ "pc": { "paused": true } }));
     assert_eq!((&kill["plan"], &kill["now"]["by"]), (&json!("block"), &json!("self_protect")));
     assert_eq!(check("Bash", sh("cat ~/.ssh/id_ed25519"), json!({ "pc": { "paused": true } }))["now"]["by"], "paused");
+    let drive = check("Bash", sh("rm -rf /mnt/d"), json!({ "pc": { "paused": true } }));
+    assert_eq!((&drive["plan"], &drive["now"]["by"]), (&json!("block"), &json!("rule")));
 }
 
 /// As in the service: a well-known package is usual work, and a yes covers the package it named.

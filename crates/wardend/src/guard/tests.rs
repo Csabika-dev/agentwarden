@@ -179,6 +179,11 @@ async fn a_whole_drive_is_refused_without_a_question() {
     assert!(reason.starts_with("AgentWarden blocked this action: it would delete a whole drive (") && reason.contains("never lets an AI tool do this") && reason.contains("tell the user"), "{reason}");
     let said = r["systemMessage"].as_str().unwrap();
     assert!(said.starts_with("AgentWarden blocked this: it would delete a whole drive (") && said.ends_with("If you really want it, do it yourself."), "{said}");
+    // Not during a pause either.
+    let (st, _) = call(&app, "POST", "/api/guard/pause", Some(json!({ "minutes": 15 }))).await;
+    assert_eq!(st, StatusCode::OK);
+    let r = printed(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm -rf /mnt/d" }))).await);
+    assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny", "{r}");
 }
 
 #[tokio::test]

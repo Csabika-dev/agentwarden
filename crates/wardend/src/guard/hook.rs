@@ -812,6 +812,8 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
         Rule::Block if lockdown && blocked_anyway => Plan::Block("rule"),
         Rule::Block if lockdown => Plan::Block("lockdown"),
         Rule::Block if note => Plan::Block("rule"),
+        // A whole drive is not what a pause is for.
+        Rule::Block if mine.findings.iter().any(core::never_allowed) => Plan::Block("rule"),
         // Otherwise a pause stops nothing but attempts on AgentWarden itself; everything is
         // still recorded.
         _ if g.paused(app, Some(&action.app)).is_some() => if refused { Plan::Block("format") } else { Plan::Allow("paused") },
