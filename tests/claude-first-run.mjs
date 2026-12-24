@@ -199,6 +199,8 @@ async function hidden(stays) {
   const asked = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
   check(asked.some(a => a.reply === 'review'), 'the alert watcher put its question about it to the stand-in, not to the real provider', `${asked.length} requests`);
   if (win) return;
+  // The agent was paused before the shell started, and a person takes a while to read the alert.
+  if (stays) await sleep(65000);
   if (status === 'paused') await api('POST', `/api/sandboxes/${sb.id}/resume`, {});
   const then = await follow(sb.id);
   await sleep(3000); // the alert watcher's last alert
