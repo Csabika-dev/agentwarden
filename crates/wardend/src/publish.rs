@@ -793,7 +793,9 @@ pub struct SandboxNote {
 /// Sandboxed Claude Code's command: what it would send away or do outside this PC, compared
 /// with the project's settings when the sandbox was created (`created`, RFC 3339).
 pub fn in_sandbox(app: &AppRef, sandbox_id: &str, created: &str, tool: &str, command: &str) -> Option<SandboxNote> {
-    let project = crate::agents::project_drive(sandbox_id).map(|(_, p)| p);
+    // (Without a project the drive shows the sandbox's own workspace: no settings of the person there.)
+    let own = app.sandboxes.read().unwrap().get(sandbox_id).is_some_and(|s| s.meta.read().unwrap().agent.project.is_none());
+    let project = crate::agents::project_drive(sandbox_id).map(|(_, p)| p).filter(|_| !own);
     sandbox_check(app, sandbox_id, created, project, tool, command)
 }
 
