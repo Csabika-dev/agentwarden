@@ -688,6 +688,28 @@ fn a_file_that_was_emptied_and_taken_away_is_not_called_complete() {
     assert!(v.gap() && v.known.is_none() && v.sentence.contains("A part of it had been removed before that. AgentWarden wrote the rest again, so entries are missing."), "{v:?}");
 }
 
+/// A number as high as numbers go: there is none after it, and that must not stop anything (a
+/// debug build ended there).
+#[test]
+fn a_planted_number_is_only_a_finding() {
+    for (at, name) in [(10, "the last entry"), (5, "one in the middle")] {
+        let mut r = Runs::new();
+        r.start(10).kill();
+        let mut lines = r.lines();
+        let mut e: Event = serde_json::from_str(&lines[at - 1]).unwrap();
+        e.seq = u64::MAX;
+        e.hash = compute_hash(&e);
+        lines[at - 1] = serde_json::to_string(&e).unwrap();
+        std::fs::write(&r.path, lines.join("\n") + "\n").unwrap();
+        r.start(3);
+        let v = r.verdict();
+        assert_eq!((v.state, v.records), (State::Mismatch, r.lines().len() as u64), "{name}: {v:?}");
+        let c = r.log().check_full();
+        assert!(!c.report.ok && !c.mark.is_empty() && !verify_file(&r.path).ok && r.log().query(&crate::audit::Filter::default()).len() > 3, "{name}: {c:?}");
+        assert_eq!(check_file(&r.path).result, FileResult::Broken, "{name}");
+    }
+}
+
 #[test]
 fn a_changed_entry_is_not_hidden_by_missing_ones() {
     let mut r = Runs::new();
