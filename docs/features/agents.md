@@ -105,11 +105,15 @@ replaces them. See `docs/API.md` for the rest of the API.
     gateway allows.
 - **The project folder as a drive letter.** While Claude Code runs, the project folder also
   appears as a free drive letter (Z:, else Y:, ... P:), made like `subst`. Claude Code works in
-  that drive.
+  that drive. A project folder is optional. Without one, the sandbox's own workspace is shown
+  this way, and what Claude Code makes is on the sandbox's page under "Files" and "Changes".
   - Why: inside an AppContainer, the folders above your project, such as `C:\` and `C:\Users`,
     cannot even be examined. Claude Code's file tools refuse paths whose parent folders they
     cannot examine. Windows PowerShell cannot start programs from such a folder ("Cannot find
     drive ... FileSystem"). At the root of a drive there is nothing above the project.
+  - Claude Code itself refuses `Remove-Item` on a file directly in the root of a drive ("system
+    path ... is blocked"). In a sandbox that is the top of the project folder; in the folders
+    below it, removing works.
   - The drive does not change what the sandbox may open: Windows still checks the project
     folder's own permissions.
   - A drive letter is only a name, and it can lead to a different folder later. So AgentWarden
@@ -118,8 +122,26 @@ replaces them. See `docs/API.md` for the rest of the API.
     is given out only when no other letter is free.
   - The drive is made last, after every check that can fail. AgentWarden removes it when Claude
     Code exits, when the start fails, when the sandbox is deleted and when AgentWarden is
-    stopped with Ctrl+C. It is recorded as `tool.project_drive`.
-  - The alert watcher treats paths on that drive as paths in the project folder.
+    stopped with Ctrl+C. It is recorded as `tool.project_drive`, with the `project` or the
+    `workspace` it leads to.
+  - The alert watcher treats paths on that drive as paths in that folder.
+- **Claude Code's own PowerShell script.** On Windows, Claude Code has PowerShell read each command
+  before it runs, with a script of its own that it hands over encoded (`-EncodedCommand`). An
+  encoded script is also how attacks hide what they do, so the alert watcher looks closely:
+  - Only a script that the sandbox's own `claude.exe` hands to PowerShell is looked at this way. The
+    record of a program that starts names the program that started it by its full path (`parent`),
+    as Windows says it. That alone excuses nothing. (In the first moment of a run the watcher does
+    not know the sandbox's `claude.exe` yet; until then only the known script below passes.)
+  - The whole script is decoded and read. If it consists only of pieces on a fixed list, which can
+    read a command, take it apart and print the result, it is only recorded.
+  - What the rules for dangerous commands find in it is an alert that pauses the agent, as in any
+    other command.
+  - Any other text is an alert without a pause, once a run: a newer Claude Code may use a script
+    that AgentWarden does not know yet.
+  - Every other encoded script, such as one in a command of the agent, stays an alert that pauses it.
+  - Seven programs start with each command, and one of them is the agent's. That one counts towards
+    the alert "20 programs started within 10 seconds"; Claude Code's reader, AgentWarden's hooks and
+    the console host that Windows starts for each of them do not.
 - **Links are never followed.** The agent can change everything in its workspace and in the
   folders it may write. That includes emptying a folder and turning it into a junction (a link)
   to somewhere else. Windows lets a sandbox make a junction only to a place it may write at that
@@ -305,6 +327,9 @@ replaces them. See `docs/API.md` for the rest of the API.
     below a granted folder.
   - `cargo test -p warden-analyzer project_drive` checks that paths on the project drive count as
     inside the project.
+  - `cargo test -p warden-analyzer script` checks what the alert watcher makes of encoded scripts:
+    Claude Code's own, the same with something added or changed, one from another program, and one
+    it does not know.
   - `cargo test -p wardend gateway` covers which betas are sent on, server tools and
     no-retry headers.
   - `cargo test -p wardend --bin warden-bridge` covers the tokenizer, output formatting and the
@@ -314,7 +339,7 @@ replaces them. See `docs/API.md` for the rest of the API.
   needed). See the header of `tests/e2e-agents.mjs`:
   - `claude --answer allow`: Claude Code runs in the sandbox. The approval is answered through
     the API, PowerShell runs `echo hello`, and the output is readable. The project drive is
-    created and removed.
+    created and removed. With `--no-project` the same without a project folder.
   - `claude --answer deny`: the command does not run, and Claude is told so.
   - `nokey`: with no API key, Claude Code stops quickly. The output says to add the key in
     Settings > API key.
