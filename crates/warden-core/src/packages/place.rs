@@ -16,7 +16,7 @@ pub enum Place {
 /// The registries themselves, and two places the makers of well-known packages keep them at. Only
 /// with a connection that shows who answers (https).
 const WELL_KNOWN: &[&str] = &[
-    "registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org", "index.crates.io", "static.crates.io", "download.pytorch.org", "storage.googleapis.com/jax-releases",
+    "registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org", "index.crates.io", "static.crates.io", "download.pytorch.org", "storage.googleapis.com/jax-releases", "proxy.golang.org",
 ];
 /// Sites where the first two folders of an address say whose it is.
 const CODE: &[(&str, &str)] = &[("github.com", "github.com"), ("bitbucket.org", "bitbucket.org"), ("codeberg.org", "codeberg.org"), ("codeload.github.com", "github.com"), ("raw.githubusercontent.com", "github.com")];
@@ -34,7 +34,7 @@ const ARCHIVES: &[&str] = &[".tgz", ".tar.gz", ".tar.bz2", ".tar", ".whl", ".zip
 /// Variables that say where packages come from, in small letters.
 const VARIABLES: &[&str] = &[
     "npm_config_registry", "corepack_npm_registry", "yarn_registry", "yarn_npm_registry_server", "bun_config_registry", "pip_index_url", "pip_extra_index_url", "pip_find_links", "uv_index_url", "uv_default_index", "uv_extra_index_url", "uv_index",
-    "uv_find_links", "pipenv_pypi_mirror", "cargo_registry_default",
+    "uv_find_links", "pipenv_pypi_mirror", "cargo_registry_default", "goproxy",
 ];
 /// A place is shown up to this many letters.
 const SHOWN: usize = 80;
@@ -57,7 +57,7 @@ pub fn in_variable(name: &str, value: &str) -> Vec<Place> {
     let name = name.to_ascii_lowercase();
     let mut out = vec![];
     if VARIABLES.contains(&name.as_str()) || (name.starts_with("cargo_registries_") && name.ends_with("_index")) || name.starts_with("poetry_repositories_") {
-        value.split([' ', ',']).filter(|v| !v.is_empty()).for_each(|v| add(address(v).or_else(|| folder(v)).or_else(|| only_when_it_runs(v)), &mut out));
+        value.split([' ', ',', '|']).filter(|v| !v.is_empty()).for_each(|v| add(address(v).or_else(|| folder(v)).or_else(|| only_when_it_runs(v)), &mut out));
     }
     if SETTINGS_VARIABLES.contains(&name.as_str()) && !value.is_empty() {
         add(settings(value), &mut out);
@@ -80,8 +80,22 @@ pub fn set_for_later<S: AsRef<str>>(program: &str, args: &[S]) -> Option<Place> 
     }
     let mut out = vec![];
     args[at..].iter().for_each(|w| add(address(w), &mut out));
+    // `npm config set registry $R`: what stands there only shows when it runs.
+    if out.is_empty() && l.iter().any(|a| a == "set") {
+        let says_where = |key: &str| ["registry", "registryserver", "index-url", "find-links"].iter().any(|k| key.to_ascii_lowercase().ends_with(k));
+        for (k, w) in args.iter().enumerate().skip(at) {
+            let value = match w.split_once('=') {
+                Some((key, value)) => says_where(key).then_some(value),
+                None => says_where(w).then(|| args.get(k + 1).copied().unwrap_or(NOT_HERE)),
+            };
+            add(value.and_then(only_when_it_runs), &mut out);
+        }
+    }
     out.into_iter().next()
 }
+
+/// Stands for a value that a command of its own gives: `--registry $(cat x)`.
+const NOT_HERE: &str = "$(…)";
 
 /// The places a list, a lock file or a setting of a project names, without the well-known ones.
 /// `names`: the packages it is about (a registry for one npm scope says nothing about the others);
@@ -221,6 +235,8 @@ fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Place>) {
                 } else {
                     add(of_option(registry, option, v), out);
                 }
+            } else if takes && REGISTRIES.contains(&option) {
+                add(only_when_it_runs(NOT_HERE), out);
             }
             told |= named && !matches!(option, "--with" | "-w");
             k += usize::from(takes);
@@ -246,6 +262,8 @@ fn in_options(args: &[&str], out: &mut Vec<Place>) {
     for (k, w) in args.iter().enumerate() {
         add(address(w), out);
         let (option, joined) = w.split_once('=').map_or((*w, None), |(o, v)| (o, Some(v)));
+        // (`pnpm --package=github:x/y dlx tool`.)
+        add(joined.and_then(address), out);
         let Some(value) = joined.or_else(|| args.get(k + 1).copied()) else { continue };
         if SETTINGS.contains(&option) {
             add(settings(value), out);

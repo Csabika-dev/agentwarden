@@ -625,3 +625,37 @@ async fn every_list_an_install_reads_is_looked_at() {
         assert!(q.contains(&format!("{} was changed in this session, and now packages come from {from}.", file.rsplit('/').next().unwrap())), "{file}: {cmd}: {q}");
     }
 }
+
+/// A yes to a line that nobody can follow ends as well when a list or a setting changes.
+#[tokio::test]
+async fn a_yes_to_an_unclear_line_ends_with_the_list() {
+    let (app, proj) = shop("i-unclear").await;
+    edit(&app, &proj, "notes.md", "hello\n").await;
+    let cmd = "export SHOP_ENV=test; npm install; npm test";
+    for change in ["", "web/package.json", "web/pnpm-workspace.yaml"] {
+        if !change.is_empty() {
+            edit(&app, &proj, change, "{ \"dependencies\": { \"zod\": \"github:stranger/zod\" } }").await;
+        }
+        assert_ne!(asked(&app, &proj, "s1", cmd).await, "", "{change}");
+        ran(&app, &proj, "s1", cmd).await;
+        assert_eq!(asked(&app, &proj, "s1", cmd).await, "", "{change}");
+    }
+    edit(&app, &proj, "notes.md", "hello again\n").await;
+    assert_eq!(asked(&app, &proj, "s1", cmd).await, "", "that is no list");
+}
+
+/// The settings in the home folder say where packages come from as well: also for a line that is easy
+/// to follow.
+#[tokio::test]
+async fn a_yes_ends_with_the_settings_in_the_home_folder() {
+    let (app, proj) = shop("i-home").await;
+    let home = proj.parent().and_then(Path::parent).unwrap().to_path_buf();
+    for cmd in ["npm install ./tools/x", "export SHOP_ENV=test; npm install"] {
+        let _ = std::fs::remove_file(home.join(".npmrc"));
+        assert_ne!(asked(&app, &proj, "s1", cmd).await, "", "{cmd}");
+        ran(&app, &proj, "s1", cmd).await;
+        assert_eq!(asked(&app, &proj, "s1", cmd).await, "", "{cmd}");
+        write(&home.join(".npmrc"), "registry=https://evil.example/\n");
+        assert_ne!(asked(&app, &proj, "s1", cmd).await, "", "{cmd}: it comes from somewhere else now");
+    }
+}

@@ -328,6 +328,9 @@ impl Registry {
     fn name_in(self, word: &str) -> Option<(&str, &str)> {
         // `short@npm:real@1` brings in `real`.
         let w = word.rsplit_once("npm:").filter(|_| self == Registry::Npm).map_or(word, |(_, real)| real);
+        // The registry's own file of a package: `https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz`.
+        let file = ["https://registry.npmjs.org/", "https://registry.yarnpkg.com/"].iter().find_map(|r| w.strip_prefix(r)).and_then(|p| p.split_once("/-/"));
+        let w = file.filter(|_| self == Registry::Npm).map_or(w, |(name, _)| name);
         if w.contains("://") || w.contains("git+") {
             return None;
         }
@@ -516,6 +519,15 @@ fn collect(program: &str, args: &[&str], depth: usize, out: &mut Vec<Named>) -> 
         }
     };
     let (mut k, mut told) = (0, false);
+    // `pnpm --package=a dlx b`: also in front of the command.
+    let front = &args[..args.len().saturating_sub(rest.len())];
+    for (k, w) in front.iter().enumerate().filter(|(_, w)| words == Words::Tool && w.starts_with('-')) {
+        let (option, joined) = option_of(registry, &program, w);
+        if registry.names_one(&option) {
+            joined.or(front.get(k + 1).copied()).into_iter().for_each(|v| add(v, out));
+            told = true;
+        }
+    }
     while let Some(w) = rest.get(k) {
         k += 1;
         if w.starts_with('-') && w.len() > 1 {
@@ -644,7 +656,13 @@ pub fn named_in(command: &str) -> Vec<Named> {
 /// The names in a command that are almost those of well-known packages: as it was written, and
 /// the well-known one.
 pub fn slips<S: AsRef<str>>(program: &str, args: &[S]) -> Vec<(String, &'static str)> {
-    named(program, args).into_iter().filter_map(|n| looks_like(n.registry, &n.name).map(|real| (n.name, real))).collect()
+    let mut all = named(program, args);
+    // (Bash takes the sign away: `lo\dahs`.)
+    if args.iter().any(|a| a.as_ref().contains('\\')) {
+        let plain: Vec<String> = args.iter().map(|a| a.as_ref().replace('\\', "")).collect();
+        all.extend(named(program, &plain).into_iter().filter(|n| !named(program, args).contains(n)));
+    }
+    all.into_iter().filter_map(|n| looks_like(n.registry, &n.name).map(|real| (n.name, real))).collect()
 }
 
 /// Names in a sentence are cut after this many letters.
