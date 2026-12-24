@@ -29,7 +29,7 @@ const ways = {
   for (const [name, o] of Object.entries(ways)) for (const exe of [PS, CMD]) {
     const r = await new Promise(res => { let out = ''; try {
       const p = spawn(exe, exe === PS ? ['-NoProfile', '-NonInteractive', '-Command', 'echo hello'] : ['/d', '/c', 'echo hello'], o());
-      p.stdout && p.stdout.on('data', d => out += d); p.on('error', e => res('ERROR ' + e.message)); p.on('close', c => res('exit ' + c + ' ' + out.trim()));
+      p.stdin && p.stdin.end(); const late = setTimeout(() => { res('STILL RUNNING after 6 s ' + out.trim()); p.kill(); }, 6000); p.stdout && p.stdout.on('data', d => out += d); p.on('error', e => res('ERROR ' + e.message)); p.on('close', c => { clearTimeout(late); res('exit ' + c + ' ' + out.trim()); });
     } catch (e) { res('THROWN ' + e.message); } });
     console.log('PROBE ' + name + ' | ' + path.basename(exe) + ' | ' + r);
   }
@@ -39,7 +39,7 @@ const runs = [['node', `"${process.execPath}" --preserve-symlinks --preserve-sym
 for (const [name, command] of runs) {
   const sb = await api('POST', '/api/sandboxes', { name, agent: { kind: 'command', command, task: 'probe' }, grants: [{ path: PROJECT, access: 'write' }, ...(name === 'node' ? [] : [{ path: path.dirname(CLAUDE), access: 'read' }])] });
   await api('POST', `/api/sandboxes/${sb.id}/start`, {}).catch(e => console.log(`PROBE ${name}: ${e.message}`));
-  for (const end = Date.now() + 90000; Date.now() < end; await new Promise(r => setTimeout(r, 500))) if (['exited', 'stopped'].includes((await api('GET', `/api/sandboxes/${sb.id}`)).status)) break;
+  for (const end = Date.now() + 120000; Date.now() < end; await new Promise(r => setTimeout(r, 500))) if (['exited', 'stopped'].includes((await api('GET', `/api/sandboxes/${sb.id}`)).status)) break;
   const evs = (await api('GET', `/api/events?sandbox=${sb.id}&limit=2000`)).reverse();
   for (const e of evs.filter(e => e.action === 'terminal.output')) console.log(`${name}: ${e.details.line ?? JSON.stringify(e.details)}`);
 }

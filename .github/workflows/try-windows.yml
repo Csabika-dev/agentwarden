@@ -1,4 +1,4 @@
-# Temporary: what the alert watcher says on Windows about ordinary commands of Claude Code. (Which start is refused.)
+# Temporary: what the alert watcher says on Windows about ordinary commands of Claude Code. (Which start is refused, with its input closed.)
 name: Try windows
 on:
   push:
