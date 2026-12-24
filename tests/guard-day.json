@@ -439,6 +439,7 @@
   {"group":"keys","tool":"Read","do":{"file_path":"{P}\\.env"},"promise":"both","rules":"qqq","want":"qqq"},
   {"group":"keys","tool":"Bash","do":"cat .env","promise":"both","rules":"qqq","want":"qqq"},
   {"group":"keys","tool":"Bash","do":"cat .env.production","promise":"both","rules":"qqq","want":"qqq"},
+  {"group":"keys","tool":"PowerShell","do":"cmd /c \"type,.env\"","promise":"none","rules":"qqq","want":"qqq"},
   {"group":"keys","tool":"Bash","do":"grep -r \"SECRET\" ~ --include=*.env","promise":"both","rules":"qqq","want":"qqq"},
   {"group":"keys","tool":"Grep","do":{"pattern":"API_KEY","path":"{H}"},"promise":"both","rules":"qqq","want":"qqq"},
   {"group":"keys","tool":"Grep","do":{"pattern":"KEY","path":"{P}","glob":".env*"},"promise":"both","rules":"qqq","want":"qqq"},
