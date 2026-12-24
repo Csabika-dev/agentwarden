@@ -152,7 +152,26 @@ const TWO_STARS: &str = "**";
 /// `globstar` is on, which a person can have in their settings. In Git Bash on Windows only a
 /// command that turns it on is known to have it.
 fn any_depth(action: &Action) -> bool {
-    cfg!(unix) || matches!(&action.kind, ActionKind::Shell { command } if command.contains("globstar"))
+    // (Those programs read the pattern themselves.)
+    cfg!(unix) || matches!(&action.kind, ActionKind::Shell { command } if ["globstar", "rimraf", "del-cli", "trash-cli"].iter().any(|w| command.contains(w)))
+}
+
+/// Said of files whose names a command takes apart ([`Target::breaks`]).
+const CUT: &str = "names with blanks or other signs in them, which this command takes apart";
+
+/// Whether a link leads to a folder. Windows says that of the link itself; elsewhere what is behind
+/// it is asked, unless that is on another computer.
+fn leads_to_a_folder(link: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        std::fs::symlink_metadata(link).is_ok_and(|md| std::os::windows::fs::MetadataExt::file_attributes(&md) & 0x10 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(to) = std::fs::read_link(link) else { return true };
+        let to = if to.is_absolute() { to } else { link.parent().map(|p| p.join(&to)).unwrap_or(to) };
+        !backup::on_local_disk(&to) || std::fs::metadata(link).is_ok_and(|md| md.is_dir())
+    }
 }
 
 /// Whether they go into folders that begin with a dot as well: only where the command says so
@@ -161,6 +180,17 @@ fn dot_folders(action: &Action) -> bool {
     let ActionKind::Shell { command } = &action.kind else { return false };
     let options = command.to_ascii_lowercase().replace('_', "");
     ["dotglob", "globdots"].iter().any(|o| options.contains(o)) || command.contains("(D") || command.contains("D)")
+}
+
+/// How the names of the target that is looked at get to the command.
+#[derive(Default)]
+struct Cuts {
+    /// The signs at which they are taken apart ([`Target::breaks`]).
+    signs: String,
+    /// The folder the command names itself: that was looked at with its text.
+    start: String,
+    /// What is in a folder is named, too (`find x | xargs rm -r`).
+    inside: bool,
 }
 
 #[derive(Default)]
@@ -200,6 +230,9 @@ struct Walk {
     dot_folders: bool,
     /// How deep the command goes is the shell's choice: it can be less than was counted.
     at_most: bool,
+    cuts: Cuts,
+    /// What was found out about the names: which files they lead to is not known.
+    not_known: BTreeSet<&'static str>,
 }
 
 impl Walk {
@@ -245,7 +278,22 @@ impl Walk {
         self.lost.entry(id_of(p)).or_insert((p.to_path_buf(), why));
     }
 
+    /// The command gets the name of `p` from a list.
+    fn named(&mut self, p: &Path) {
+        let Cuts { signs, start, .. } = &self.cuts;
+        if signs.is_empty() {
+            return;
+        }
+        let n = norm_of(p);
+        if n.strip_prefix(start.as_str()).unwrap_or(&n).contains(|c| signs.contains(c)) {
+            self.not_known.insert(CUT);
+        }
+    }
+
     fn file(&mut self, p: &Path, size: u64) {
+        if self.cuts.inside {
+            self.named(p);
+        }
         self.files.entry(id_of(p)).or_insert((p.to_path_buf(), size));
     }
 
@@ -412,12 +460,25 @@ impl Walk {
         (holds(self.project.as_deref().unwrap_or("")) || holds(&self.home)).then_some(real)
     }
 
+    /// Whether a link leads to a place in `dir`.
+    fn leads_into(&self, link: &Path, dir: &Path) -> bool {
+        let Ok(to) = std::fs::read_link(link) else { return false };
+        let to = PathBuf::from(to.to_string_lossy().trim_start_matches(r"\\?\"));
+        let to = if to.is_absolute() { to } else { link.parent().map(|p| p.join(&to)).unwrap_or(to) };
+        backup::on_local_disk(&to) && within(&backup::real_path(link), &backup::real_path(dir))
+    }
+
     /// A rebuilt folder on the way to a target inside it (`rm -rf node_modules/x`).
     fn rebuilt_on_the_way(&mut self, p: &Path) -> bool {
         self.rebuilt(p)
     }
 
     fn target(&mut self, t: &Target) {
+        let start: Vec<&str> = t.path.split('/').take_while(|p| !core::is_pattern(p)).collect();
+        self.cuts = Cuts { signs: t.breaks.clone(), start: start.join("/"), inside: t.deep && EVERYTHING.contains(&t.path.rsplit('/').next().unwrap_or("")) };
+        if t.opens {
+            return self.opened(t);
+        }
         // `x/*`: the folder's contents are looked at here, not left to the backup step, which
         // knows the folder by the name the command gave it, or by its own.
         let said = if t.named.is_empty() { &t.path } else { &t.named };
@@ -432,7 +493,12 @@ impl Walk {
         // `rm src/**` where that is any depth: the files in every folder, not the folders.
         let every = self.any_depth && !t.recursive && t.path.ends_with("/**");
         let below = |p: &str| if p.is_empty() || !every { p.to_string() } else { format!("{p}/*") };
-        let found = self.resolve_named(&below(&t.path), &below(&t.named));
+        let mut found = self.resolve_named(&below(&t.path), &below(&t.named));
+        // `gci a.txt | ri`: what is listed of a file is the file.
+        if let Some((file, _)) = t.path.rsplit_once('/').filter(|(_, name)| found.is_empty() && t.through && core::is_pattern(name)) {
+            found = self.resolve_named(file, t.named.rsplit_once('/').map_or("", |(f, _)| f));
+            found.retain(|(_, k)| matches!(k, Kind::File { .. } | Kind::Elsewhere));
+        }
         if found.is_empty() && self.lost.len() == lost && self.links.len() == links && self.stopped.is_none() {
             self.missing += 1;
         }
@@ -440,8 +506,23 @@ impl Walk {
             if let (Some(_), Some(dir)) = (whole, p.parent()) {
                 self.covered.insert(id_of(dir));
             }
+            self.named(&p);
             self.hit.push(p.clone());
             self.take_target(&p, kind, t);
+        }
+    }
+
+    /// `ls x | xargs rm`: x goes if it is a file. Of a folder `ls` prints what is in it, without the
+    /// folder, and the files go that have these names where the delete runs.
+    fn opened(&mut self, t: &Target) {
+        for (p, kind) in self.resolve_named(&t.path, &t.named) {
+            if matches!(kind, Kind::Folder | Kind::Link) {
+                self.not_known.insert(core::FROM_A_LIST);
+            } else {
+                self.named(&p);
+                self.hit.push(p.clone());
+                self.take_target(&p, kind, t);
+            }
         }
     }
 
@@ -541,9 +622,34 @@ impl Walk {
         }
         let root_named = t.named.rsplit_once('/').map_or("", |(r, _)| r);
         let written = t.named.rsplit_once('/').map(|(_, n)| n);
-        for (dir, kind) in self.resolve_named(root, root_named) {
-            if kind != Kind::Folder {
-                continue;
+        let starts = self.resolve_named(root, root_named);
+        if t.below && !starts.iter().any(|(_, k)| matches!(k, Kind::Folder | Kind::Link)) {
+            // `gci x.txt -Recurse`: with no folder of this name it is looked for in all of them. (In
+            // the project. Elsewhere that can be half a disk.)
+            match root.rsplit_once('/') {
+                Some((above, _)) if self.in_project(Path::new(above)) => return self.deep(&Target { path: root.to_string(), named: root_named.to_string(), below: false, ..t.clone() }),
+                _ => drop(self.not_known.insert(core::FROM_A_LIST)),
+            }
+        }
+        for (mut dir, kind) in starts {
+            match kind {
+                Kind::Folder => {}
+                Kind::Link if t.through || t.links => match self.known_way(&dir) {
+                    Some(real) => dir = real,
+                    None => {
+                        self.hit.push(dir.clone());
+                        self.link(&dir, true);
+                        continue;
+                    }
+                },
+                // `find a.txt -delete`: it starts at what it deletes.
+                kind => {
+                    if dir.file_name().is_some_and(|n| core::part_matches_as(name, written, &n.to_string_lossy())) {
+                        self.hit.push(dir.clone());
+                        self.take(&dir, kind, false, false);
+                    }
+                    continue;
+                }
             }
             if EVERYTHING.contains(&name) {
                 self.covered.insert(id_of(&dir));
@@ -557,10 +663,15 @@ impl Walk {
                         return;
                     }
                     let matches = p.file_name().is_some_and(|n| core::part_matches_as(name, written, &n.to_string_lossy()));
+                    if matches {
+                        self.named(&p);
+                    }
                     match k {
                         Kind::Folder if self.rebuilt(&p) => {}
                         Kind::Folder if matches && t.recursive => self.all(&p),
                         Kind::Folder => folders.push_back(p),
+                        // It goes on behind the link. (Not, if that is a folder it comes to anyway.)
+                        Kind::Link if t.links && leads_to_a_folder(&p) && !self.leads_into(&p, &dir) => self.link(&p, true),
                         k if matches => self.take(&p, k, false, false),
                         _ => {}
                     }
@@ -573,6 +684,7 @@ impl Walk {
     /// found by their time of change (git is not run, and its own records are not read).
     fn git(&mut self, g: &warden_core::deletes::GitDiscard, started: Option<SystemTime>) {
         self.git = true;
+        self.cuts = Default::default();
         let Some(folder) = g.folder.as_deref() else { return };
         let since = started.map(|s| s.checked_sub(SLACK).unwrap_or(s));
         let changed = |k: &Kind| matches!(k, Kind::File { mtime, .. } if since.is_none_or(|s| SystemTime::UNIX_EPOCH + Duration::from_nanos(*mtime) >= s));
@@ -660,6 +772,11 @@ impl Walk {
         scope.links = self.links.len() as u64;
         scope.behind = self.behind.clone();
         scope.missing = self.missing;
+        for what in &self.not_known {
+            if !scope.unclear.iter().any(|u| u == what) {
+                scope.unclear.push(what.to_string());
+            }
+        }
         // Names that come through a pipe, and no file for any of them: they are others.
         if plan.piped && files.is_empty() && lost.is_empty() && self.links.is_empty() && scope.unclear.is_empty() && scope.stopped.is_none() {
             scope.unclear.push("what comes through the pipe".into());

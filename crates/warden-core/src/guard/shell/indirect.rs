@@ -155,7 +155,7 @@ impl Look<'_> {
             let elsewhere = |r: &String| self.norm(r).is_some_and(|f| is_absolute(&f) && !self.pl.in_project(&f) && !self.pl.temp(&f));
             return if roots.iter().any(elsewhere) { targets.into_iter().chain(["$(fd)".to_string()]).collect() } else { vec![] };
         }
-        let from = self.found.deletes.targets.len();
+        let from = self.found.deletes.here();
         'all: for code in &codes {
             let text: usize = code.iter().map(|a| a.len() + 1).sum();
             let named = code.iter().any(|a| ["{}", "{.}", "{/}", "{//}", "{/.}"].iter().any(|p| a.contains(p)));
@@ -196,7 +196,7 @@ impl Look<'_> {
                 None => line.extend(["@", part]),
             }
         }
-        let from = self.found.deletes.targets.len();
+        let from = self.found.deletes.here();
         self.commands(&line, Sh::Cmd, depth + 1);
         let (deep, picks) = (at("s").is_some(), at("d").is_some());
         self.found.deletes.mark_since(from, |t| (t.deep, t.at_most) = (t.deep | deep, t.at_most | picks));
@@ -255,7 +255,7 @@ impl Look<'_> {
         }
         if let Some(to) = places.last().map(|n| &args[*n]).filter(|to| !there(to)) {
             // Only what the source does not have goes: at most all of it.
-            let from = self.found.deletes.targets.len();
+            let from = self.found.deletes.here();
             self.delete_path(&format!("{}/*", to.trim_end_matches(['/', '\\'])), true);
             self.found.deletes.mark_since(from, |t| t.at_most = true);
         }
@@ -320,7 +320,9 @@ impl Look<'_> {
 
     /// The files are deleted one by one, and something may still pick among them.
     pub(super) fn deleted_from_a_list(&mut self, files: &[&String]) {
-        let from = self.found.deletes.targets.len();
+        let from = self.found.deletes.here();
+        // (The object knows where its file is.)
+        self.seen.now.makes = super::listed::Makes::Whole;
         files.iter().for_each(|f| self.delete_path(f, true));
         self.found.deletes.mark_since(from, |t| t.at_most = true);
     }

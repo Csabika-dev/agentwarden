@@ -26,6 +26,7 @@ use crate::packages::{self, Does};
 mod brackets;
 mod cmd;
 mod indirect;
+mod listed;
 use brackets::{command_end, Gives, Open, Waits};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1686,6 +1687,8 @@ struct Flow {
     /// What it prints, as far as the text says: names of files, or a text. For a command
     /// that reads them, and for a variable that is set from it.
     names: Vec<String>,
+    /// Whether these lead back to the files that it lists.
+    worth: listed::Worth,
     /// The folder the line goes on in, where the command alone ran in another (`env -C x`).
     back: Option<Folder>,
 }
@@ -2460,6 +2463,7 @@ impl Flow {
         self.decodes |= o.decodes;
         self.lists_deep |= o.lists_deep;
         self.lists_part |= o.lists_part;
+        self.worth.join(&o.worth);
         self.code = self.code.or(o.code);
         self.stops |= o.stops;
         self.runs_input = self.runs_input.or(o.runs_input);
@@ -2496,6 +2500,8 @@ pub(crate) struct Look<'a> {
     pub deep_names: std::collections::HashSet<String>,
     /// What comes through the pipe is only some of them (`grep -v x`, `head`).
     pub listed_part: bool,
+    /// Whether the names a delete gets from a list lead back to its files.
+    pub seen: listed::Seen,
     /// What stands for a name nobody knows here: the `{}` of `xargs`, cmd's `%f`.
     pub stands_in: Option<String>,
     /// Something comes through a pipe to the command that is looked at.
@@ -2828,11 +2834,26 @@ impl Look<'_> {
             return self.unknown_delete(recursive, raw);
         }
         self.found.deletes.piped |= self.piped;
+        let worth = if self.literal { None } else { self.seen.worth(raw) };
+        if let Some((worth, name)) = &worth {
+            let makes = self.seen.now.makes;
+            let without_folder = (worth.bare && makes == listed::Makes::Text) || (worth.away && makes == listed::Makes::Name);
+            // `rm "sub/$f"`: there the folder is put in front of the name again.
+            let put_back = listed::put_back(raw, name).filter(|_| without_folder || !worth.opened.is_empty());
+            if worth.loose || (without_folder && put_back.is_none()) {
+                self.unknown_delete(recursive, listed::FROM_A_LIST);
+            }
+            if let Some(path) = &put_back {
+                self.named_by_a_list(path, recursive, |t| t.at_most = true);
+            } else {
+                worth.opened.iter().for_each(|o| self.named_by_a_list(o, recursive, |t| t.opens = true));
+            }
+        }
         // `xargs -I{} rm {}`: no file is called `{}`.
         if self.stands_in.as_ref().is_some_and(|m| raw.contains(m.as_str()) || (m.starts_with('%') && raw.contains("%~"))) {
             self.unknown_delete(recursive, raw);
         }
-        let from = self.found.deletes.targets.len();
+        let from = self.found.deletes.here();
         match self.norm(raw) {
             Some(full) => {
                 self.target(&full, self.pl.named_if_known(raw, &full), recursive, raw);
@@ -2869,6 +2890,38 @@ impl Look<'_> {
             let part = self.listed_part;
             self.found.deletes.mark_since(from, |t| (t.deep, t.at_most) = (true, t.at_most | part));
         }
+        if let Some((worth, _)) = worth.filter(|(_, name)| !name.is_empty() || self.seen.now.piped.is_some() || self.piped) {
+            let breaks = self.seen.now.breaks;
+            // (With the folder it says itself, or the one it is in when it says the whole path.)
+            let said = if is_absolute(raw) { raw.to_string() } else if raw.starts_with(['$', '~', '%']) { self.norm(raw).unwrap_or_default() } else { raw.to_string() };
+            if said.contains(|c| breaks.contains(c) && !matches!(c, '*' | '?' | '[' | '\\')) {
+                self.found.deletes.unclear(raw);
+            }
+            self.found.deletes.mark_since(from, |t| {
+                t.links |= worth.links;
+                t.through |= worth.through;
+                t.below |= worth.below;
+                t.breaks = breaks.to_string();
+            });
+        }
+    }
+
+    /// A place that a list leads to besides the names in it, marked with `f`.
+    fn named_by_a_list(&mut self, raw: &str, recursive: bool, f: impl Fn(&mut crate::deletes::Target)) {
+        let from = self.found.deletes.here();
+        let (breaks, full) = (self.seen.now.breaks, self.norm(raw));
+        let mut all = self.pl.elsewhere(raw);
+        all.push(full.clone());
+        for place in all {
+            match place {
+                Some(p) => self.target(&p, self.pl.named_if_known(raw, &p).filter(|_| full.as_deref() == Some(p.as_str())), recursive, raw),
+                None => self.unknown_delete(recursive, raw),
+            }
+        }
+        self.found.deletes.mark_since(from, |t| {
+            t.breaks = breaks.to_string();
+            f(t);
+        });
     }
 
     /// One more file or folder to count and to save. Of more than are looked up nobody knows what
@@ -3165,6 +3218,9 @@ impl Look<'_> {
         let shell = self.sh.replace(sh);
         self.contacts |= ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"].iter().any(|p| lower.contains(p));
         let level = self.vars.enter();
+        let written = self.seen.starts(whole, depth);
+        let outer_now = std::mem::take(&mut self.seen.now);
+        let put_together = Some(&outer_now).filter(|_| !written);
         let mut sure = Certain::default();
         // The names that a bracket lists, for the command it stands in.
         let lists: HashSet<usize> = sp.segs.iter().flat_map(|s| s.brackets.iter().map(|b| b.2)).collect();
@@ -3189,12 +3245,15 @@ impl Look<'_> {
         // What the command before the pipe lists.
         let mut listed: Vec<String> = vec![];
         let (mut listed_deep, mut listed_part) = (false, false);
+        let mut listed_worth = listed::Worth::default();
         let mut kills = false;
         let line = Line::new(&lower);
         // The text a command gets with `<<EOF` or `<<<`.
         let mut docs: HashMap<usize, Vec<&str>> = HashMap::new();
         sp.docs.iter().for_each(|(owner, text)| docs.entry(*owner).or_default().push(text));
         for (n, seg) in sp.segs.iter().enumerate() {
+            let given = docs.get(&n).map(Vec::as_slice).unwrap_or_default();
+            self.seen.next(seg, sh, given, put_together, piped_in.then(|| listed_worth.clone()));
             if sh == Sh::Ps && seg.arg && n > 0 {
                 let saved = self.found.saved.len();
                 self.in_brackets(&sp.segs[seg.of.filter(|_| !sp.segs[n - 1].opens).unwrap_or(n - 1)], seg, depth);
@@ -3225,6 +3284,8 @@ impl Look<'_> {
             if flow.lists_deep {
                 self.deep_names.extend(flow.names.iter().cloned());
             }
+            self.seen.lists(&flow.names, &flow.worth);
+            self.seen.lists(&flow.lists, &flow.worth);
             if lists.contains(&n) && self.vars.spend(flow.names.iter().map(String::len).sum()) {
                 listed_by.insert(n, flow.names.clone());
             }
@@ -3325,7 +3386,7 @@ impl Look<'_> {
             }
             piped_in = seg.piped;
             listed = flow.lists;
-            (listed_deep, listed_part) = (flow.lists_deep, flow.lists_part);
+            (listed_deep, listed_part, listed_worth) = (flow.lists_deep, flow.lists_part, flow.worth);
         }
         self.listed_deep = false;
         self.names.clear();
@@ -3373,6 +3434,7 @@ impl Look<'_> {
             self.hit(Category::Disguised, Medium, "run a command that is written to be unreadable", &cmd);
         }
         self.vars.leave(level);
+        self.seen.now = outer_now;
         (self.only_runs, self.sh) = (outer, shell);
     }
 
@@ -3549,10 +3611,15 @@ impl Look<'_> {
             self.stands_in = words[..at].last().map(|v| v.replace("%%", "%")).filter(|v| v.starts_with('%'));
         }
         let outer = open.map(|m| self.stands_in.replace(m));
-        let (piped, shell) = (self.piped, self.sh.replace(sh));
+        let (piped, shell, breaks) = (self.piped, self.sh.replace(sh), self.seen.now.breaks);
         self.piped |= listed.is_some();
+        if sh != Sh::Ps && breaks.is_empty() {
+            // (In its own words `{}` still stands where the name goes.)
+            let own = if seg.words.iter().any(|w| matches!(program(w).as_str(), "xargs" | "parallel")) { &seg.words } else { words };
+            self.seen.now.breaks = listed::cut_by_xargs(own, sh);
+        }
         let (mut flow, prog) = self.judge_there(seg, words, sh, depth, rest, listed, downloads);
-        (self.piped, self.sh) = (piped, shell);
+        (self.piped, self.sh, self.seen.now.breaks) = (piped, shell, breaks);
         if let Some(outer) = outer {
             self.stands_in = outer;
         }
@@ -3804,6 +3871,10 @@ impl Look<'_> {
             // Their values come from the pipe, a file, or a text on the line (`<<< text`).
             "read" | "mapfile" | "readarray" => {
                 self.vars.sure = Sure::No;
+                // `read a b`: each gets a part of a line.
+                if p == "read" && ops.len() > 1 {
+                    self.seen.lists(&self.names, &listed::Worth { loose: true, ..Default::default() });
+                }
                 for name in &ops {
                     self.names.iter().map(String::as_str).chain(ops.iter().copied()).filter(|v| v != name).for_each(|v| self.vars.set(name, v));
                     self.vars.forget(name);
@@ -3814,6 +3885,9 @@ impl Look<'_> {
                 // In the loop it has one of them; after it, only if the loop ran at all.
                 self.vars.sure = if seg.opens || args.len() < 3 || args[2..].iter().any(|a| a.contains(['$', '`'])) { Sure::No } else { Sure::Yes };
                 args[2..].iter().for_each(|v| self.vars.set(&args[0], v));
+                if args[2..].iter().zip(seg.words.iter().rev()).all(|(_, w)| !w.contains(['$', '`'])) {
+                    self.seen.takes_each(&args[2..]);
+                }
                 self.vars.sure = certain;
                 if !seg.part {
                     self.loops.push((args[0].clone(), certain == Sure::Yes));
@@ -3933,7 +4007,7 @@ impl Look<'_> {
                 if (ops.is_empty() && listed.is_empty()) || splat {
                     self.unknown_delete(recursive, &whole);
                 }
-                let from = self.found.deletes.targets.len();
+                let from = self.found.deletes.here();
                 // (`-LiteralPath` is no pattern of any shell.)
                 let shell = self.sh.filter(|_| !(sh == Sh::Ps && l_args.iter().any(|a| literal_path(a))));
                 let outer = std::mem::replace(&mut self.sh, shell);
@@ -3944,11 +4018,15 @@ impl Look<'_> {
                 // What exactly goes, for the count and the copies (`crate::deletes`).
                 let del = matches!(p, "del" | "erase");
                 let deep = (del && has(&args, &["/s"])) || (ops.is_empty() && self.listed_deep);
+                // (cmd goes in where it starts at a link.)
+                let in_a_folder = del && sh != Sh::Bash && ops.iter().any(|o| o.contains(['/', '\\']));
                 let picks = (matches!(p, "remove-item" | "ri") && has(&args, &["-include", "-exclude", "-filter"])) || splat;
                 self.found.deletes.mark_since(from, |t| {
                     t.deep |= deep;
                     t.contents |= del;
                     t.at_most |= picks || (ops.is_empty() && self.listed_part);
+                    t.links |= picks && recursive;
+                    t.through |= deep && in_a_folder;
                 });
                 used = ops.clone();
             }
@@ -3971,23 +4049,35 @@ impl Look<'_> {
                     value != "$false" && ((name.len() > 1 && "-recurse".starts_with(name)) || name == "-s" || (name.len() > 3 && "-depth".starts_with(name)))
                 };
                 flow.lists_deep = if sh == Sh::Ps { l_args.iter().any(goes_down) } else { p != "ls" && has(&args, &["-recurse", "-r", "/s"]) };
+                if sh == Sh::Ps {
+                    flow.worth = listed::get_child_item(&args, &ops, flow.lists_deep);
+                } else if p == "ls" && !listed::ls_opens_folders(&args) {
+                    flow.lists = roots.iter().map(|r| r.to_string()).collect();
+                } else if p == "ls" {
+                    flow.worth.opened = roots.iter().filter(|r| !matches!(**r, "." | "./" | "*" | "./*")).map(|r| r.to_string()).collect();
+                }
+                flow.worth.loose |= sh != Sh::Ps && (p != "ls" || !listed::ls_prints_names(&args));
                 flow.names = flow.lists.clone();
             }
-            "which" => flow.names = ops.iter().map(|o| format!("/usr/bin/{o}")).collect(),
-            "command" if args.first().is_some_and(|a| a == "-v") => flow.names = args[1..].iter().map(|o| format!("/usr/bin/{o}")).collect(),
+            // (Where they really are, nobody knows here.)
+            "which" => {
+                flow.names = ops.iter().map(|o| format!("/usr/bin/{o}")).collect();
+                flow.worth.loose = true;
+            }
+            "command" if args.first().is_some_and(|a| a == "-v") => {
+                flow.names = args[1..].iter().map(|o| format!("/usr/bin/{o}")).collect();
+                flow.worth.loose = true;
+            }
             "get-item" | "gi" | "resolve-path" | "rvpa" | "convert-path" | "realpath" | "readlink" | "cygpath" | "wslpath" => flow.names = ops.iter().map(|o| o.to_string()).collect(),
             "find" if sh == Sh::Bash => {
-                let from = self.found.deletes.targets.len();
-                let roots: Vec<&str> = args.iter().take_while(|a| !a.starts_with('-') && !matches!(a.as_str(), "(" | "!")).map(String::as_str).collect();
-                // Every name it looks for, but not those it leaves out (`! -name x`).
-                let left_out = |k: usize| k > 0 && matches!(l_args[k - 1].as_str(), "!" | "-not");
-                // (`-name '\[id\]*'`: a backslash takes a sign's meaning away.)
-                let looked_for: Vec<String> = (1..args.len()).filter(|k| matches!(l_args[k - 1].as_str(), "-name" | "-iname") && !left_out(k - 1)).map(|k| args[k].replace('\\', "")).collect();
-                let mut names: Vec<&str> = looked_for.iter().map(String::as_str).collect();
-                if names.is_empty() {
-                    names.push("*");
-                }
+                let from = self.found.deletes.here();
+                let finds = listed::find(&args);
+                let roots: Vec<&str> = finds.roots.iter().map(String::as_str).collect();
+                let names: Vec<&str> = finds.names.iter().map(String::as_str).collect();
                 let targets = in_each(if roots.is_empty() { &["."] } else { &roots }, &names);
+                (flow.worth.loose, flow.worth.links, flow.worth.through) = (!finds.prints, finds.links, finds.through);
+                self.seen.own(&targets, &finds.roots);
+                self.seen.lists(&targets, &flow.worth);
                 if has(&args, &["-delete"]) {
                     targets.iter().for_each(|t| self.delete_path(t, true));
                 }
@@ -4012,6 +4102,8 @@ impl Look<'_> {
                 self.found.deletes.mark_since(from, |t| {
                     t.deep = true;
                     t.at_most |= picks;
+                    t.links |= finds.links;
+                    t.through |= finds.through;
                 });
                 scan = false;
             }
@@ -4085,7 +4177,7 @@ impl Look<'_> {
                             self.copy_to(p, dest, &files, folder);
                         }
                         if has(&args, &["/mir", "/purge", "--delete", "--delete-after", "--delete-before"]) {
-                            let from = self.found.deletes.targets.len();
+                            let from = self.found.deletes.here();
                             self.delete_path(&format!("{}/*", dest.trim_end_matches(['/', '\\'])), true);
                             // Only what the source does not have goes: at most all of it.
                             self.found.deletes.mark_since(from, |t| t.at_most = true);
@@ -4308,8 +4400,9 @@ impl Look<'_> {
                     }
                 }
                 if p == "rg" && has(&args, &["--files"]) {
-                    // It only prints their names.
+                    // It only prints their names. (Those in the folders below, too.)
                     flow.names.extend(picked.iter().flat_map(|o| super::paths::alternatives(o).unwrap_or_default()));
+                    flow.worth.loose = true;
                 } else {
                     for o in &picked {
                         self.read_path(o);
@@ -4328,8 +4421,12 @@ impl Look<'_> {
         if piped_in && FILTERS.contains(&p) && self.vars.spend(self.names.iter().map(String::len).sum()) {
             flow.names.extend(self.names.iter().cloned());
             flow.lists_deep |= self.listed_deep;
+            let mut worth = self.seen.now.piped.clone().unwrap_or_default();
+            let as_they_are = listed::hands_on(p, &args, sh, !worth.away);
+            worth.loose |= !as_they_are;
+            flow.worth.join(&worth);
             // These hand on the names as they are, but not all of them.
-            if matches!(p, "head" | "tail" | "sort" | "uniq" | "grep" | "egrep" | "rg" | "tee" | "findstr" | "select" | "select-object" | "where" | "where-object" | "?" | "sort-object") {
+            if as_they_are && !matches!(p, "foreach-object" | "%" | "foreach" | "get-item" | "gi" | "resolve-path") {
                 (flow.lists, flow.lists_part) = (listed.to_vec(), true);
             }
         }

@@ -777,6 +777,7 @@ fn names_from_a_pipe_are_all_found_or_it_cannot_be_undone() {
         assert!(!f.scope.can_undo(), "{cmd}: {:?}", f.scope);
     }
     // A pipe behind it says nothing about its files.
+    w.put("old.txt", 5);
     assert!(w.look("Bash", "rm -f old.txt | tail -1").scope.can_undo());
 }
 
@@ -844,6 +845,145 @@ fn what_a_bracket_a_filter_or_a_listing_takes_is_saved() {
 }
 
 /// Folders that begin with a dot are left out by `**`, unless the command says otherwise.
+/// What Undo is promised for must be all that goes. Every line was run with the real shells first.
+#[test]
+fn a_list_is_only_believed_where_its_names_lead_to_the_files() {
+    let w = World::new("lists");
+    for f in ["a.txt", "c.txt", "notes.txt", "my notes.txt", "my", "keep.md", "sub/a.txt", "sub/z.txt", "sub/keep.md", "sub/deep/a.txt", "old1/k.txt"] {
+        w.put(f, 10);
+    }
+    // The names come without their folder, are cut at a blank, or something else becomes of them.
+    let not_known = [
+        ("Bash", "ls sub | xargs rm -f"),
+        ("Bash", "ls -1 sub | xargs -I{} rm -f {}"),
+        ("Bash", "rm -f $(ls sub)"),
+        ("Bash", "for f in $(ls sub); do rm -f \"$f\"; done"),
+        ("Bash", "ls sub | while read -r f; do rm -f \"$f\"; done"),
+        ("Bash", "ls sub old1 | xargs rm -f"),
+        ("Bash", "ls s* | xargs rm -f"),
+        ("Bash", "ls -l *.md | xargs rm -f"),
+        ("Bash", "find sub -type f -printf '%f\\n' | xargs rm -f"),
+        ("Bash", "find sub -name '*.txt' -exec basename {} \\; | xargs rm -f"),
+        ("Bash", "rm -f $(find sub -name '*.txt' -exec basename {} \\;)"),
+        ("Bash", "find . -name '*.txt' | grep -o '[a-z]*.txt' | xargs rm -f"),
+        ("Bash", "ls | head -c 5 | xargs rm -f"),
+        ("Bash", "ls | sed 's/a/c/' | xargs rm -f"),
+        ("Bash", "rm -f $(ls | sed 's/a/c/')"),
+        ("Bash", "ls my* | xargs rm -f"),
+        ("Bash", "find . -name 'my*' | xargs rm -f"),
+        ("Bash", "for f in my*; do rm -f $f; done"),
+        ("Bash", "find . -name 'my*' | while read -r a b; do rm -f \"$a\"; done"),
+        ("Bash", "xargs rm -f <<< 'a.txt keep.md'"),
+        ("PowerShell", "gci sub -Name | ri"),
+        ("PowerShell", "gci sub -r -Name | ri"),
+        ("PowerShell", "gci sub -File | select -ExpandProperty Name | ri"),
+        ("PowerShell", "gci sub -File | % { ri $_ }"),
+        ("PowerShell", "gci sub -File | % { ri $_.Name }"),
+        ("PowerShell", "gci sub -File | % Name | ri"),
+        ("PowerShell", "foreach ($f in gci sub -File) { ri $f }"),
+        ("PowerShell", "$f = gci sub -File; ri $f"),
+        ("PowerShell", "ri (gci sub -File)"),
+        ("PowerShell", "ri (gci sub -File).Name"),
+        ("PowerShell", "gci -r -Filter *.md | % { ri $_ }"),
+        ("PowerShell", "gci sub -File | % { [IO.File]::Delete($_) }"),
+        ("PowerShell", "gci sub -File | % { cmd /c del $_ }"),
+    ];
+    for (shell, cmd) in not_known {
+        let f = w.look(shell, cmd);
+        assert!(!f.scope.can_undo() && !f.scope.unclear.is_empty(), "{cmd}: {:?}", f.scope);
+        assert!(!f.scope.asks(), "that is said, and by itself no reason to ask: {cmd}");
+    }
+    // The right files are saved, though the line leaves it open which they are.
+    let counted: [(&str, &str, &[&str]); 5] = [
+        ("Bash", "for f in $(ls sub); do rm -f \"sub/$f\"; done", &["a.txt", "keep.md", "z.txt"]),
+        ("Bash", "find sub -name '*.md' | while read -r f; do rm -f \"$f\"; done", &["keep.md"]),
+        ("PowerShell", "gci sub -File | % { ri $_.FullName }", &["a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci sub -File | % { ri \"sub/$_\" }", &["a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci -r -Include *.md | % { ri $_ }", &["keep.md", "keep.md"]),
+    ];
+    for (shell, cmd, files) in counted {
+        assert_eq!(names(&w.look(shell, cmd)), files, "{cmd}");
+    }
+    let known: [(&str, &str, &[&str]); 30] = [
+        ("Bash", "ls sub/*.md | xargs rm -f", &["keep.md"]),
+        ("Bash", "ls c* | grep '^c' | xargs rm -f", &["c.txt"]),
+        ("Bash", "ls c.txt keep.md | xargs rm -f", &["c.txt", "keep.md"]),
+        ("Bash", "ls -t *.md | tail -n +1 | xargs rm -f", &["keep.md"]),
+        ("Bash", "ls -d old* | xargs rm -rf", &["k.txt"]),
+        ("Bash", "ls my* | xargs -d '\\n' rm -f", &["my", "my notes.txt"]),
+        ("Bash", "find . -name 'my*' -print0 | xargs -0 rm -f", &["my", "my notes.txt"]),
+        ("Bash", "for f in sub/*.md; do rm -f $f; done", &["keep.md"]),
+        ("Bash", "for f in my*; do rm -f \"$f\"; done", &["my", "my notes.txt"]),
+        ("Bash", "ls sub | xargs -I{} rm -f sub/{}", &["a.txt", "keep.md", "z.txt"]),
+        ("Bash", "ls sub && rm -rf sub/*", &["a.txt", "a.txt", "keep.md", "z.txt"]),
+        ("Bash", "bash -c 'ls old1; rm -f old1/*'", &["k.txt"]),
+        ("Bash", "ls sub; find sub -name '*.md' -delete", &["keep.md"]),
+        ("Bash", "find a.txt -delete", &["a.txt"]),
+        ("Bash", "find a.txt keep.md -type f -delete", &["a.txt", "keep.md"]),
+        ("Bash", "find [ac].txt -delete", &["a.txt", "c.txt"]),
+        ("Bash", "find sub -print0 -name '*.md' | xargs -0 rm -r", &["a.txt", "a.txt", "keep.md", "z.txt"]),
+        ("Bash", "find sub -type f -delete -name '*.md'", &["a.txt", "a.txt", "keep.md", "z.txt"]),
+        ("Bash", "find sub -name keep.md -o -type f -delete", &["a.txt", "a.txt", "keep.md", "z.txt"]),
+        ("Bash", "find sub ! \\( -name '*.md' -o -name z.txt \\) -type f -delete", &["a.txt", "a.txt", "keep.md", "z.txt"]),
+        ("Bash", "rm -f *.md; find . -name '*.md' -delete", &["keep.md", "keep.md"]),
+        ("Bash", "rimraf --glob 'sub/**/a.txt'", &["a.txt", "a.txt"]),
+        ("PowerShell", "gci sub -File | ri", &["a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci sub -File | select -ExpandProperty FullName | ri", &["a.txt", "keep.md", "z.txt"]),
+        ("PowerShell", "gci old1 -File | % { $_.Delete() }", &["k.txt"]),
+        ("PowerShell", "(gci keep.md).Delete()", &["keep.md"]),
+        ("PowerShell", "gci keep.md | % { $_.Delete() }", &["keep.md"]),
+        ("PowerShell", "gci keep.md | ri", &["keep.md"]),
+        ("PowerShell", "gci -r z.txt | ri", &["z.txt"]),
+        ("PowerShell", "gci -r a.txt | ri", &["a.txt", "a.txt", "a.txt"]),
+    ];
+    for (shell, cmd, files) in known {
+        let f = w.look(shell, cmd);
+        assert!(names(&f) == files && f.scope.can_undo(), "{cmd}: {:?} {:?}", names(&f), f.scope);
+    }
+    // Nothing is there: nothing to put back, and no promise.
+    let f = w.look("Bash", "rm -f nothing.txt");
+    assert!(!f.scope.can_undo() && !f.scope.asks() && f.scope.missing == 1);
+}
+
+/// A list that starts at a link, or goes through the links it comes to, takes files that are not saved.
+#[cfg(windows)]
+#[test]
+fn a_list_that_goes_behind_a_link_says_so() {
+    let w = World::new("listlink");
+    w.put("sub/b.txt", 10);
+    std::fs::create_dir_all(w.home.join("photos")).unwrap();
+    std::fs::write(w.home.join("photos/o.txt"), "o").unwrap();
+    let junction = |name: &str, to: &Path| {
+        let link = w.project.join(name);
+        std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(to).output().unwrap();
+        link
+    };
+    let links = [junction("link", &w.home.join("photos")), junction("inside", &w.project.join("sub"))];
+    for (shell, cmd) in [
+        ("Bash", "find link/ -name '*.txt' -delete"),
+        ("Bash", "find -L . -name '*.txt' -delete"),
+        ("Bash", "find -L . -name '*.txt' | xargs rm -f"),
+        ("PowerShell", "gci link -File | ri"),
+        ("PowerShell", "gci -r link -File | ri"),
+        ("PowerShell", "gci -r -Include *.txt | ri"),
+        ("PowerShell", "gci -r *.txt | ri"),
+        ("cmd", "del /s /q link\\*.txt"),
+    ] {
+        let f = w.look(shell, cmd);
+        assert!(!f.scope.can_undo() && f.scope.asks() && !f.scope.behind.is_empty(), "{cmd}: {:?}", f.scope);
+    }
+    for (shell, cmd) in [("Bash", "find . -name '*.txt' -delete"), ("Bash", "find ./ -name '*.txt' -delete"), ("PowerShell", "gci -r -Filter *.txt | ri"), ("PowerShell", "gci -r -File | ? Extension -eq .txt | ri"), ("Bash", "find -L sub -name '*.txt' -delete")] {
+        let f = w.look(shell, cmd);
+        assert!(f.scope.behind.is_empty() && f.scope.files == 1, "{cmd}: {:?}", f.scope);
+    }
+    links.iter().for_each(|l| std::fs::remove_dir(l).unwrap());
+    // Behind it lies what is counted anyway.
+    let link = junction("inside", &w.project.join("sub"));
+    let f = w.look("PowerShell", "gci -r -Include *.txt | ri");
+    assert!(f.scope.can_undo() && names(&f) == ["b.txt"], "{:?}", f.scope);
+    std::fs::remove_dir(link).unwrap();
+}
+
 #[test]
 fn two_stars_go_into_dot_folders_where_the_command_says_so() {
     let w = World::new("dots");
