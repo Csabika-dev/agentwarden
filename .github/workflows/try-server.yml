@@ -29,11 +29,14 @@ jobs:
       - name: Guard mode, the built-in agent, Claude Code in a sandbox
         run: |
           export CLAUDE_EXE="$(cygpath -w "$RUNNER_TEMP/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe")"; ls -la "$CLAUDE_EXE"
-          node tests/all.mjs "$RUNNER_TEMP/in/bin" --only guard,guard-check,built-in-agent,command-line-agent,claude-first-run,claude-no-folder --lanes 2 --out "$RUNNER_TEMP/logs" || true
-          grep -h -E '^(FAIL|PASS  (all|the shell|a command))|EPERM' "$RUNNER_TEMP"/logs/*.log | cut -c1-420 | sed 's/^/SERVER /' | head -40
+          echo "TEMP is $TEMP"; long="$(cygpath -w -l "$TEMP")"; echo "SERVER long name $long"
+          # The same test twice: with the short name that this machine has in TEMP, and with the long one.
+          node tests/all.mjs "$RUNNER_TEMP/in/bin" --only guard --lanes 1 --out "$RUNNER_TEMP/logs/short" || true
+          TEMP="$long" TMP="$long" node tests/all.mjs "$RUNNER_TEMP/in/bin" --only guard --lanes 1 --out "$RUNNER_TEMP/logs/long" || true
+          for k in short long; do grep -h -E 'FAIL|passed, ' "$RUNNER_TEMP/logs/$k/guard.log" | cut -c1-200 | sed "s/^/SERVER $k /" | head -12; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: server-logs
-          path: ${{ runner.temp }}/logs/*.log
+          path: ${{ runner.temp }}/logs
           retention-days: 1
