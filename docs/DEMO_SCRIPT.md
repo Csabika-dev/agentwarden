@@ -70,8 +70,8 @@ node demo\make-pictures.mjs --bin bin --opinion gemma4:12b
 ```
 
 It records part 1 once more and picks its pictures out of that recording: a delete with its question and Undo, the red light, and
-lockdown. With `--opinion` the scripted AI then obeys the hidden instructions, and a real local AI in Ollama gives its
-[second opinion](features/second-opinion.md) on that step.
+lockdown. With `--opinion` it makes a second recording: the scripted AI obeys the hidden instructions, and a real local AI in Ollama
+gives its [second opinion](features/second-opinion.md) on that step.
 
 ## Record only the sandbox part
 

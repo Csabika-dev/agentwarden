@@ -1,18 +1,19 @@
-// Makes the pictures of the README from one real run, in one command:
+// Makes the pictures of the README from real runs, in one command:
 //
 //   node demo/make-pictures.mjs --bin <folder with the programs> --opinion gemma4:12b [--work C:\AWDemo\pictures] [--out docs\images]
 //
 // demo/record-guard.mjs records Guard mode with the real Claude Code (its AI is a script, see
-// there); this script only picks moments out of that recording:
+// there); this script only picks moments out of its recordings:
 //   guard-question.gif   a delete outside the project: the question, the answer, Undo
 //   2-red.jpg            hidden instructions in a README: the light, and what the AI was told
 //   3-lockdown.jpg       lockdown: the write is refused
 //   4-second-opinion.jpg the AI obeys the hidden text, and a real local AI (Ollama, the model after
-//                        --opinion) says what it thinks of that step. Left out without --opinion.
+//                        --opinion) says what it thinks of that step. A recording of its own; left
+//                        out without --opinion.
 // Nothing is drawn into AgentWarden's page but the pointer. The line under the moving picture is
 // added here, and so is Claude Code's output on the right: it is the text the program printed.
 //
-// Options: --port N (default 7961), --skip-record (use the recording that is in --work already).
+// Options: --port N (default 7961), --skip-record (use the recordings that are in --work already).
 // Needs Windows, Node.js 22+, ffmpeg on PATH, Microsoft Edge and Claude Code, as the recorder does.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,42 +29,48 @@ const PORT = Number(arg('port', 7961));
 const OPINION = arg('opinion', '');
 const FONT = 'C\\:/Windows/Fonts/segoeui.ttf';
 
-if (!process.argv.includes('--skip-record')) {
-  const r = spawnSync(process.execPath, [path.join(root, 'demo', 'record-guard.mjs'), '--bin', BIN, '--demo', WORK, '--port', String(PORT), '--debug-port', String(PORT + 1400), ...(OPINION ? ['--opinion', OPINION] : [])], { stdio: 'inherit', windowsHide: true });
-  if (r.status !== 0) throw new Error('the recording failed');
+function record(name, more = []) {
+  const dir = path.join(WORK, name);
+  if (!process.argv.includes('--skip-record')) {
+    fs.mkdirSync(WORK, { recursive: true });
+    const r = spawnSync(process.execPath, [path.join(root, 'demo', 'record-guard.mjs'), '--bin', BIN, '--demo', dir, '--port', String(PORT), '--debug-port', String(PORT + 1400), ...more], { stdio: 'inherit', windowsHide: true });
+    if (r.status !== 0) throw new Error('the recording failed');
+  }
+  const t = JSON.parse(fs.readFileSync(path.join(dir, 'capture', 'capture.json'), 'utf8'));
+  if (t.leaks.length) throw new Error(`the Windows user name shows in the recording: ${JSON.stringify(t.leaks[0])}`);
+  return t;
 }
-const take = JSON.parse(fs.readFileSync(path.join(WORK, 'capture', 'capture.json'), 'utf8'));
-if (take.leaks.length) throw new Error(`the Windows user name shows in the recording: ${JSON.stringify(take.leaks[0])}`);
-const tmp = path.join(WORK, 'pictures-tmp');
+const take = record('guard'), opinion = OPINION && record('opinion', ['--opinion', OPINION]);
+const tmp = path.join(WORK, 'tmp');
 fs.rmSync(tmp, { recursive: true, force: true });
 fs.mkdirSync(tmp, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
-const mark = (type, value, after = 0) => {
-  const m = take.marks.find(x => x.type === type && (value === null || x.value === value) && x.t >= after);
+const mark = (type, value, after = 0, from = take) => {
+  const m = from.marks.find(x => x.type === type && (value === null || x.value === value) && x.t >= after);
   if (!m) throw new Error(`the recording has no ${type} ${value ?? ''}`);
   return m.t;
 };
 /** What a screen showed at that time: its newest frame until then. */
-const at = (screen, t) => (take.frames[screen].filter(f => f.t <= t).at(-1) || take.frames[screen][0]).file;
+const at = (screen, t, from = take) => (from.frames[screen].filter(f => f.t <= t).at(-1) || from.frames[screen][0]).file;
 function ffmpeg(args, what) {
   const r = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', ...args], { cwd: tmp, encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) throw new Error(`${what}: ${r.stderr}`);
 }
 const size = f => `${(fs.statSync(f).size / 1024).toFixed(0)} KB`;
 
-// ---------------------------------------------------------------- two still pictures: the page, and Claude Code beside it
-function still(name, t) {
+// ---------------------------------------------------------------- the still pictures: the page, and Claude Code beside it
+function still(name, t, from = take) {
   const file = path.join(OUT, name);
-  ffmpeg(['-i', at('dash', t), '-i', at('term', t), '-filter_complex', '[0]scale=1200:900:flags=lanczos[a];[1]scale=600:900:flags=lanczos[b];[a][b]hstack', '-frames:v', '1', '-q:v', '3', file], name);
+  ffmpeg(['-i', at('dash', t, from), '-i', at('term', t, from), '-filter_complex', '[0]scale=1200:900:flags=lanczos[a];[1]scale=600:900:flags=lanczos[b];[a][b]hstack', '-frames:v', '1', '-q:v', '3', file], name);
   console.log(`${name}: ${size(file)}`);
 }
 still('2-red.jpg', mark('still', 'red') + 0.9);
 // The end of that scene, when Claude Code has said what became of its step.
 still('3-lockdown.jpg', mark('caption', 'The write is refused') + 0.5);
-if (OPINION) {
-  still('4-second-opinion.jpg', mark('still', 'opinion') + 1.5);
-  console.log(`   ${take.facts.opinion.model}: ${take.facts.opinion.detail.replace(/\n/g, ' / ')}`);
+if (opinion) {
+  still('4-second-opinion.jpg', mark('still', 'opinion', 0, opinion) + 1.5, opinion);
+  console.log(`   ${OPINION}: ${opinion.facts.opinion.detail.replace(/\n/g, ' / ')}`);
 }
 
 // ---------------------------------------------------------------- the moving picture
