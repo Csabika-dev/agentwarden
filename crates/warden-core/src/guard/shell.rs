@@ -3656,7 +3656,7 @@ impl Look<'_> {
                     if fed_by_a_download {
                         self.hit(Category::RunDownload, High, "download a program or script and run it straight away", &whole);
                     }
-                } else if p == "bun" {
+                } else if matches!(p, "bun" | "deno") {
                     self.installer(p, &args, &l_args, &whole, quiet);
                 }
             }
@@ -4437,6 +4437,7 @@ impl Look<'_> {
         // The forms without a line of their own below.
         let other = packages::does(p, args).map(|does| match does {
             Does::Installs(_) if global => (Medium, big.to_string()),
+            Does::Installs(_) if s == "update" => (Low, small.to_string()),
             Does::Installs(words) => (Low, installs_what(p, &words)),
             Does::Runs(tool) => (Low, run(&tool)),
         });

@@ -47,6 +47,11 @@ pub fn places<S: AsRef<str>>(program: &str, args: &[S]) -> Vec<Place> {
     out
 }
 
+/// Whether a word behind an npm command names a package at an address or in a repository.
+pub(super) fn of_the_web(program: &str, word: &str) -> bool {
+    matches!(of_word(Registry::Npm, program, word), Some(Address { place: Place::Web(_), known: false }))
+}
+
 /// The same for a variable: `npm_config_registry=https://evil.example`.
 pub fn in_variable(name: &str, value: &str) -> Vec<Place> {
     let name = name.to_ascii_lowercase();
@@ -252,6 +257,10 @@ fn named_as(before: &str, value: &str, after: &str) -> Address {
 fn of_word(registry: Registry, program: &str, word: &str) -> Option<Address> {
     if let Some(a) = address(word) {
         return Some(a);
+    }
+    // Deno's own registry. For the others it is another one.
+    if let Some(name) = word.strip_prefix("jsr:") {
+        return (program != "deno").then(|| on_web("https", "jsr.io", &format!("/{name}")));
     }
     // `name@github:x/y`, `@scope/name@../x`: what stands behind the name says where it is.
     let behind = word.char_indices().skip(1).find(|(_, c)| *c == '@').map(|(i, _)| &word[i + 1..]);
