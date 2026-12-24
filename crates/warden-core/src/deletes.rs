@@ -9,7 +9,7 @@
 //! fills in a [`Scope`], whose [`Scope::line`] is the sentence on the one question.
 use serde::{Deserialize, Serialize};
 
-use crate::guard::{clip, command_words, hide_secrets, Action, Context, GuardConfig, Sh, Words};
+use crate::guard::{clip, command_words, hide_secrets, named, quoted, Action, Context, GuardConfig, Sh, Words};
 
 /// Targets kept for one action. More than that are not looked up, and that is a question.
 pub const MAX_TARGETS: usize = 1_000;
@@ -313,10 +313,11 @@ impl Scope {
             }
         };
         let place = if self.place.is_empty() { String::new() } else { format!(" {}", self.place) };
-        let left_out = match self.rebuilt.len() {
+        let rebuilt: Vec<String> = self.rebuilt.iter().map(|n| named(n, 60)).collect();
+        let left_out = match rebuilt.len() {
             0 => String::new(),
-            1 => format!(" ({} is left out: a command can rebuild it)", self.rebuilt[0]),
-            _ => format!(" ({} are left out: a command can rebuild them)", list(&self.rebuilt)),
+            1 => format!(" ({} is left out: a command can rebuild it)", rebuilt[0]),
+            _ => format!(" ({} are left out: a command can rebuild them)", list(&rebuilt)),
         };
         let reasons = self.reasons();
         if self.git {
@@ -345,15 +346,15 @@ impl Scope {
                 };
                 out.push(format!("It deletes {amount}{place}{left_out}, and AgentWarden cannot undo this: {}.{saved}", list(&reasons)));
             }
-        } else if !self.rebuilt.is_empty() && self.unclear.is_empty() {
-            out.push(format!("It deletes only folders a command can rebuild ({}).", list(&self.rebuilt)));
+        } else if !rebuilt.is_empty() && self.unclear.is_empty() {
+            out.push(format!("It deletes only folders a command can rebuild ({}).", list(&rebuilt)));
         }
         if !self.behind.is_empty() {
             let (it, places) = if self.links == 1 { ("it", self.behind[0].clone()) } else { ("them", list(&self.behind)) };
             out.push(format!("What lies behind {it} ({places}) may be deleted too; it is not counted or saved."));
         }
         if !self.unclear.is_empty() {
-            let what = self.unclear.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>();
+            let what = self.unclear.iter().map(|u| quoted(u, usize::MAX)).collect::<Vec<_>>();
             let also = if out.is_empty() { "this deletes" } else { "else it deletes" };
             out.push(format!("AgentWarden could not work out what {also}: {} is only known when the command runs, so nothing of it is counted or saved.", list(&what)));
         }
@@ -451,7 +452,7 @@ pub fn place(common: &str, shown: &str, home: &str, project: Option<&str>) -> St
         }
         return "in your home folder".into();
     }
-    format!("in {shown}")
+    format!("in {}", crate::publish::folder_named(shown))
 }
 
 #[cfg(test)]

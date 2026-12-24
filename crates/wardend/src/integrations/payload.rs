@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use warden_core::event::Severity;
 use warden_core::guard::{Action, ActionKind, Assessment, Category, Finding, Rule};
 use warden_core::mend::mended;
@@ -50,7 +50,13 @@ fn remains(text: &str) -> Value {
         plain.then(|| Value::from(value))
     };
     let names = ["session_id", "sessionId", "conversation_id", "conversationId", "tool_name", "toolName", "permission_mode"];
-    names.iter().filter_map(|k| Some((k.to_string(), value(k)?))).collect::<serde_json::Map<_, _>>().into()
+    let mut left: serde_json::Map<_, _> = names.iter().filter_map(|k| Some((k.to_string(), value(k)?))).collect();
+    // One of these two stands in the arguments, where the AI writes, and which of Copilot's
+    // programs gets the answer depends on them (see `deny`).
+    if left.contains_key("tool_name") && left.contains_key("toolName") {
+        (left.remove("tool_name"), left.remove("toolName"));
+    }
+    left.into()
 }
 
 /// The first of these members that holds text.
@@ -215,6 +221,70 @@ pub fn answer(v: Value) -> HookReply {
     HookReply { stdout: Some(out), stderr: None, exit: 0 }
 }
 
+/// Grok cuts a refusal's reason off after this many characters.
+const MAX_REASON: usize = 256;
+
+/// No to a step, in the form its tool takes for one: JSON on exit 0. Exit code 2 is said to mean
+/// the same, but Antigravity goes on with it, and in Windows PowerShell it can turn into 1, which
+/// means "go on" to Codex and Grok. `why` is for the AI, `for_user` for a tool that shows the
+/// person a text of its own. `message`: what the tool sent, as far as that is known.
+///
+/// For the tool's own dialect, and for the hook program, which has most of them not built in.
+pub fn deny(tool: &str, event: &str, message: &Value, why: &str, for_user: &str) -> HookReply {
+    let nested = || json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } });
+    let harness = if tool == "copilot" { harness(message) } else { None };
+    answer(match (tool, harness) {
+        ("codex", _) | (_, Some(Harness::Local)) => nested(),
+        (_, Some(Harness::Shared)) => json!({ "permissionDecision": "deny", "permissionDecisionReason": why }),
+        // Gemini CLI's window shows the person only the message.
+        ("gemini", _) if !for_user.trim().is_empty() => json!({ "decision": "deny", "reason": why, "systemMessage": for_user }),
+        ("gemini" | "antigravity", _) => json!({ "decision": "deny", "reason": why }),
+        ("grok", _) => json!({ "decision": "deny", "reason": clip(why, MAX_REASON) }),
+        // Only the keys each event documents: Cursor blocks on an answer it does not expect.
+        ("cursor", _) if event == "beforeReadFile" => json!({ "permission": "deny", "user_message": why }),
+        ("cursor", _) => json!({ "permission": "deny", "user_message": why, "agent_message": why }),
+        // A message that shows neither of Copilot's formats, or a tool of another version:
+        // exit code 2 is the plainest "no" there is, and both of Copilot's programs take it.
+        _ => return HookReply { stdout: None, stderr: Some(why.into()), exit: 2 },
+    })
+}
+
+/// The two programs that read Copilot's hooks. They talk differently (see `copilot.rs`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Harness {
+    /// Copilot CLI and VS Code's "Copilot" sessions.
+    Shared,
+    /// VS Code's older "Local" sessions.
+    Local,
+}
+
+/// Which of them sent this message. None: neither, as far as it shows.
+pub fn harness(message: &Value) -> Option<Harness> {
+    if message.get("toolName").is_some_and(Value::is_string) {
+        Some(Harness::Shared)
+    } else if message.get("tool_name").is_some_and(Value::is_string) {
+        Some(Harness::Local)
+    } else {
+        None
+    }
+}
+
+/// The events in which Cursor waits for a decision.
+pub fn decides_in_cursor(event: &str) -> bool {
+    matches!(event, "preToolUse" | "beforeShellExecution" | "beforeMCPExecution" | "beforeReadFile")
+}
+
+/// Go on, about a step there is nothing to say about. Most tools read no output that way. Cursor
+/// stops a step whose hook says nothing, by its documentation surely where the entry says
+/// `failClosed` (AgentWarden's do on the Strict profile), so it is told each time.
+pub fn go_on(tool: &str, event: &str) -> HookReply {
+    match tool {
+        "cursor" if decides_in_cursor(event) => answer(json!({ "permission": "allow" })),
+        "cursor" => answer(json!({})),
+        _ => silent(),
+    }
+}
+
 /// Nothing on stdout, exit 0: "no opinion" for the tools that read it that way.
 pub fn silent() -> HookReply {
     HookReply::default()
@@ -269,7 +339,32 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    /// The form of a "no" to a step that docs/tool-facts names for each tool.
+    #[test]
+    fn every_tool_gets_a_no_it_takes() {
+        let why = format!("AgentWarden blocked this: \u{201c}J\u{f6}rg\u{201d}. {}", "x".repeat(300));
+        let nested = json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } });
+        let (none, shared, local) = (Value::Null, json!({ "toolName": "bash" }), json!({ "tool_name": "bash" }));
+        let cases = [
+            ("codex", "PreToolUse", &none, nested.clone()),
+            ("gemini", "BeforeTool", &none, json!({ "decision": "deny", "reason": why, "systemMessage": "Blocked." })),
+            ("copilot", "preToolUse", &shared, json!({ "permissionDecision": "deny", "permissionDecisionReason": why })),
+            ("copilot", "preToolUse", &local, nested),
+            ("cursor", "preToolUse", &none, json!({ "permission": "deny", "user_message": why, "agent_message": why })),
+            ("cursor", "beforeReadFile", &none, json!({ "permission": "deny", "user_message": why })),
+            ("antigravity", "PreToolUse", &none, json!({ "decision": "deny", "reason": why })),
+            ("grok", "PreToolUse", &none, json!({ "decision": "deny", "reason": why.chars().take(255).chain(['\u{2026}']).collect::<String>() })),
+        ];
+        for (tool, event, message, no) in &cases {
+            assert_eq!(testing::json(&deny(tool, event, message, &why, "Blocked.")), *no, "{tool}");
+        }
+        // Which of Copilot's two programs asks does not show: both take this, and only this.
+        let both = message(&json!(r#"{"tool_name":"run","tool_input":{"toolName":"x","n":1e999}}"#)).0.into_owned();
+        for (tool, message) in [("copilot", &none), ("copilot", &both), ("a-tool-of-tomorrow", &none)] {
+            assert_eq!(deny(tool, "preToolUse", message, &why, "Blocked."), HookReply { stdout: None, stderr: Some(why.clone()), exit: 2 }, "{tool}");
+        }
+    }
 
     #[test]
     fn reads_stdin_with_and_without_a_byte_order_mark() {
