@@ -1,0 +1,25 @@
+# Temporary: npm's lock for the three AI tools of the tests.
+name: Try lock
+on:
+  push:
+    branches: [unix-tests]
+    paths: [.github/workflows/try-lock.yml]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: |
+          cd tests/ai-tools && npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          wc -c package-lock.json; node -e 'const p=require("./package-lock.json").packages; const k=Object.keys(p); console.log(k.length, "packages"); for (const n of k) console.log(n, p[n].version, p[n].integrity ? "" : "NO INTEGRITY", (p[n].cpu||[]).join(), (p[n].os||[]).join(), p[n].hasInstallScript ? "SCRIPT" : "")'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lock
+          path: tests/ai-tools/package-lock.json
+          retention-days: 1
