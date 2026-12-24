@@ -84,7 +84,7 @@ Each start gets a fresh profile (`crates/warden-platform/src/macos/profile.rs`):
 
 | | Allowed | Refused |
 |---|---|---|
-| Files | read: macOS system folders (`/System`, `/usr`, `/bin`, `/sbin`, Xcode's command-line tools, Homebrew in `/opt/homebrew`, `/private/etc`, ...); read or read/write: the workspace and the folders you grant | everything else, including the rest of your home folder. The folders on the way to a grant show only their name and dates (so programs can find their way), never what is in them |
+| Files | read: macOS system folders (`/System`, `/usr`, `/bin`, `/sbin`, Xcode and its command-line tools, the file that says which Xcode licence was agreed to, Homebrew in `/opt/homebrew`, `/private/etc`, ...); read or read/write: the workspace and the folders you grant | everything else, including the rest of your home folder. The folders on the way to a grant show only their name and dates (so programs can find their way), never what is in them |
 | Inside a granted folder | reading, writing, creating, deleting, `chmod` | changing permission flags (`chflags`), set-user-id bits, owners; writing to `~/Library/LaunchAgents`, `~/.ssh`, shell start files (`.zshrc`, `.bash_profile`, ...) and `~/.gitconfig` even when a grant covers them |
 | Network | connecting to this sandbox's own AgentWarden channels: its Unix sockets (by exact path) and, when turned on, its own two AgentWarden ports on 127.0.0.1 | the internet, your local network, every other program on this Mac (127.0.0.1), DNS lookups |
 | Programs | starting programs it can read | `sudo`, `su`, `login`, `osascript`, `security`; Apple Events; starting launchd jobs; the Keychain; the clipboard |
