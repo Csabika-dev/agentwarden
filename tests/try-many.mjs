@@ -43,7 +43,7 @@ for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(pkg, `m${i}.py`), `x = $
 fs.writeFileSync(path.join(pkg, '__init__.py'), [...Array(40).keys()].map(i => `from . import m${i}`).join('\n') + '\n');
 fs.writeFileSync(path.join(c, 'Makefile'), `OBJ=$(patsubst %.c,%.o,$(wildcard f*.c))\nall: $(OBJ)\n%.o: %.c\n\tcc -c -O1 $< -o $@\nclean:\n\trm -f *.o\n`);
 
-async function measure(name, list, limits, before) {
+async function measure(name, list, limits, before, during) {
   before?.();
   const file = path.join(path.dirname(PROJECT), 'steps.json');
   fs.writeFileSync(file, JSON.stringify(steps(list)));
@@ -51,10 +51,11 @@ async function measure(name, list, limits, before) {
   await new Promise(r => mock.stdout.on('data', d => /MOCK_PORT=/.test(String(d)) && r()));
   const sb = await api('POST', '/api/sandboxes', { name, ...(limits ? { limits } : {}), agent: { kind: 'claude-code', command: CLAUDE, task: 'Look around.', project: PROJECT }, grants: [{ path: PROJECT, access: 'write' }] });
   await api('POST', `/api/sandboxes/${sb.id}/start`, {});
-  let pauses = 0, status;
+  let pauses = 0, status, began = !during;
   for (const end = Date.now() + 240000; Date.now() < end; await sleep(40)) {
     ({ status } = await api('GET', `/api/sandboxes/${sb.id}`));
     if (['exited', 'stopped'].includes(status)) break;
+    if (!began && (await api('GET', `/api/events?sandbox=${sb.id}&limit=200`)).some(e => e.action === 'tool.result')) { began = true; during(); }
     if (status === 'paused') { pauses++; await sleep(1500); await api('POST', `/api/sandboxes/${sb.id}/resume`, {}); }
     for (const a of (await api('GET', '/api/approvals')).filter(a => a.sandbox_id === sb.id)) await api('POST', `/api/approvals/${encodeURIComponent(a.id)}`, { allow: true, remember: false }).catch(() => {});
   }
@@ -74,7 +75,8 @@ async function measure(name, list, limits, before) {
 await api('POST', '/api/settings/api-key', { key: 'sk-ant-test-00000000000000000000000000000000' });
 const py = process.platform === 'win32' ? 'python' : 'python3';
 const only = (process.env.MANY_ONLY || '').split(',').filter(Boolean);
-for (const [name, list, limits, before] of [
+const wait = [...Array(6)].map(() => ['git status']);
+for (const [name, list, limits, before, during] of [
   ['14 commands in 3 answers', rounds],
   ['npm --version', [['npm --version']]],
   ['npm ci', [['npm ci --prefix agent --ignore-scripts --no-audit --no-fund']]],
@@ -87,9 +89,11 @@ for (const [name, list, limits, before] of [
   ['git checkout of a branch with sixty changed files', [['git checkout -q other && head -1 tracked/7.txt'], ['git checkout -q - && head -1 tracked/7.txt']]],
   ['git stash of sixty changed files', [['for i in tracked/*.txt; do echo more >> $i; done; git -c user.name=me -c user.email=me@example.com stash -q && git -c user.name=me -c user.email=me@example.com stash pop -q && git status --short tracked | wc -l']]],
   ['git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
-  ['Windows, git checkout of a branch with sixty changed files', [['git checkout -q other'], ['git checkout -q -'], ['git status']]],
-  ['Windows, git stash of sixty changed files', [['git -c user.name=me -c user.email=me@example.com stash -q'], ['git -c user.name=me -c user.email=me@example.com stash pop -q'], ['git status']], undefined, () => { for (let i = 0; i < 60; i++) fs.appendFileSync(path.join(tracked, `${i}.txt`), 'more\n'); }],
-  ['Windows, git add and commit of sixty files', [['git add many'], ['git -c user.name=me -c user.email=me@example.com commit -q -m many'], ['git log --oneline -1']]],
+  // The commands are run from outside, in the project folder of a running sandbox: the file watcher sees the same changes.
+  ['Windows, git checkout of a branch with sixty changed files', wait, undefined, undefined, () => { git('checkout', '-q', 'other'); git('checkout', '-q', '-'); }],
+  ['Windows, git stash of sixty changed files', wait, undefined, () => { for (let i = 0; i < 60; i++) fs.appendFileSync(path.join(tracked, `${i}.txt`), 'more\n'); }, () => { git('stash', '-q'); git('stash', 'pop', '-q'); git('checkout', '-q', '--', 'tracked'); }],
+  ['Windows, git add and commit of sixty files', wait, undefined, undefined, () => { git('add', 'many'); git('commit', '-q', '-m', 'many'); }],
+  ['Windows, sixty files deleted', wait, undefined, undefined, () => { for (let i = 0; i < 60; i++) fs.unlinkSync(path.join(many60, `${i}.txt`)); }],
   ['why, the end of the error', [[`${py} -m venv --without-pip v1; v1/bin/${py} -m ensurepip --upgrade --default-pip 2>&1 | tail -4 | cut -c1-500; exit 3`]]],
   ['why, the paths in the error', [[`${py} -c "import runpy, sys, traceback; sys.argv = ['x', '--upgrade', '--default-pip']
 try: runpy.run_module('ensurepip', run_name='__main__')
@@ -97,7 +101,7 @@ except BaseException as e: print(repr(e)[:400], [f.filename.split('/')[-1] + ':'
   ['why, the compiler', [['cc -c small-c/f1.c -o f1.o && ls f1.o; make -C small-c 2>&1 | tail -3; exit 3']]],
   ['make in a sandbox', [['make -C small-c clean all']]],
   ['why, the command line tools alone', [['export DEVELOPER_DIR=/Library/Developer/CommandLineTools; rm -f small-c/*.o; make -C small-c 2>&1 | tail -3; exit 3']]],
-].filter(m => only.length || !/^(why|Windows)/.test(m[0])).filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits, before).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
+].filter(m => only.length || !/^(why|Windows)/.test(m[0])).filter(m => !only.length || only.some(o => m[0].includes(o)))) await measure(name, list, limits, before, during).catch(e => console.log(`MEASURED ${name}: could not be measured: ${e.message}`));
 fs.rmSync(mockFile, { force: true });
 if (process.env.MANY_OUT) fs.copyFileSync(path.join(DATA, 'audit', 'audit.jsonl'), process.env.MANY_OUT);
 console.log('all checks passed');
