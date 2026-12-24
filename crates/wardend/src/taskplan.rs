@@ -355,7 +355,7 @@ impl Adviser for PlanAdviser {
         for f in &fixed.findings {
             let c = f.category;
             if c == Category::Install {
-                outside.extend(news.as_ref().map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
+                outside.extend(news.as_ref().filter(|n| !n.only_edits()).map(|n| n.finding).filter(|n| std::ptr::eq(*n, f)));
                 continue;
             }
             if matches!(c, Category::SelfProtect | Category::Unexpected) || plan.allows(c) || outside.iter().any(|o| o.category == c) {
@@ -383,7 +383,7 @@ impl Adviser for PlanAdviser {
         if let Some(f) = &pushed {
             outside.push(f);
         }
-        let edits = !plan.writes() && edits_project(app, a, s);
+        let edits = !plan.writes() && (news.as_ref().is_some_and(|n| n.only_edits()) || edits_project(app, a, s));
         if outside.is_empty() && !edits {
             return None;
         }

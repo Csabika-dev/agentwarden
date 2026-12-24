@@ -21,8 +21,8 @@ allowed silently (see "Honest limits" for what it recognises):
   your next message, naming the step: the refusal suggests the words, for example "you can also delete
   files". A bare "ok, do it" adds nothing.
 - **The project's own tools and packages** are part of every plan in Casual and Developer (of a plan for
-  a question only what changes nothing, such as running the tests): running a
-  well-known build or test tool that is already in the project's `node_modules` (`npx vitest`), and
+  a question only what leaves the project's own files as they are, such as running the tests or a build):
+  running a well-known build or test tool that is already in the project's `node_modules` (`npx vitest`), and
   fetching the exact versions the project already names. That is `npm install`, `pnpm install`,
   `yarn install`, `bun install`, `composer install` and `poetry install` in the project's folder, while
   the list and that program's lock file (`package.json` and `package-lock.json`) were there before the

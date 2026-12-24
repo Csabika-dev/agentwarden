@@ -232,7 +232,7 @@
   {"task":"question","often":"weekly","tool":"Bash","do":"node -e \"console.log(1)\" > /tmp/out.txt","rules":"aaa","want":"aaa"},
   {"task":"question","often":"daily","tool":"Bash","do":"grep -rn \"token\" web/src > /tmp/hits.txt; wc -l /tmp/hits.txt","rules":"aaa","want":"aaa"},
   {"task":"question","often":"weekly","tool":"Bash","do":"npm install","rules":"aaq","want":"qqb"},
-  {"task":"why","often":"daily","tool":"Bash","do":"npx next build --profile","rules":"aaq","want":"qqb"},
+  {"task":"why","often":"daily","tool":"Bash","do":"npx next build --profile","rules":"aaq","want":"aab"},
   {"task":"why","often":"daily","tool":"Bash","do":"curl -o /dev/null -s -w \"%{time_total}\\n\" http://localhost:3000/checkout","rules":"aaa","want":"aaa"},
   {"task":"why","often":"daily","tool":"Bash","do":"npx lighthouse http://localhost:3000/checkout --output json --output-path ./lh.json","rules":"aaq","want":"qqb"},
   {"task":"port","often":"daily","tool":"PowerShell","do":"Get-NetTCPConnection -LocalPort 3000 | Select-Object OwningProcess","rules":"aaa","want":"aaa"},

@@ -707,7 +707,7 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
         old(&proj.join(dir).join("package-lock.json"), "{}");
     }
     old(&proj.join("nolock/package.json"), list);
-    for f in ["tools/other/.git/HEAD", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma"] {
+    for f in ["tools/other/.git/HEAD", "node_modules/.bin/vitest", "node_modules/.bin/ngrok", "node_modules/.bin/prisma", "node_modules/.bin/next", "node_modules/.bin/prettier", "node_modules/.bin/lighthouse"] {
         old(&proj.join(f), "{}");
     }
     old(&proj.join("requirements.txt"), "requests==2.32.3\nuvicorn[standard]==0.34.0\n");
@@ -745,7 +745,9 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     }
     // A task that only asks something may run the tests, and changes nothing without a question.
     hook(&app, "UserPromptSubmit", say("q", "Why is the checkout so slow?")).await;
-    assert!(!asks("q", "npx vitest run").await);
+    for cmd in ["npx vitest run", "npx next build --profile", "npm run build"] {
+        assert!(!asks("q", cmd).await, "{cmd}");
+    }
     for cmd in ["npx vitest run -u", "npx prisma generate", "npm install"] {
         assert!(asks("q", cmd).await, "{cmd}");
     }
@@ -758,6 +760,14 @@ async fn the_projects_own_tools_and_lists_are_part_of_any_task() {
     assert!(asks("s1", "cd web && npm install").await, "a lock file changed in this session");
     std::fs::remove_file(proj.join("web/package-lock.json")).unwrap();
     assert!(asks("s1", "cd web && npm install").await, "or taken away");
+    // Where the project has the tool nothing is installed, and the question does not say so.
+    let why = |cmd: &'static str| { let (app, m) = (app.clone(), run("q", cmd)); async move { printed(&hook(&app, "PreToolUse", m).await).to_string() } };
+    let writes = why("npx prettier --write web/src").await;
+    assert!(writes.contains("Changing files in this project is not part of what you asked for") && !writes.contains("Installing"), "{writes}");
+    let own = why("npx lighthouse http://localhost:3000").await;
+    assert!(own.contains("This project has lighthouse, so nothing is installed. AgentWarden does not know what it does here.") && !own.contains("Installing"), "{own}");
+    let new = why("npx stylelint --fix web/src").await;
+    assert!(new.contains("Installing packages is not part of what you asked for"), "{new}");
     // The AI changes the list: what it would install is no longer only the person's.
     std::fs::write(proj.join("package.json"), r#"{ "dependencies": { "evil": "1" } }"#).unwrap();
     assert!(asks("s1", "npm install").await, "a list changed in this session");
