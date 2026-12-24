@@ -64,7 +64,7 @@ impl Call {
 /// Calls of one text at most.
 const MAX_CALLS: usize = 1_000;
 /// How deep brackets in brackets are followed.
-const MAX_DEEP: usize = 12;
+const MAX_DEEP: usize = 24;
 
 /// How a function takes the command it starts.
 #[derive(Clone, Copy, PartialEq)]
@@ -360,6 +360,8 @@ impl Reader<'_> {
         if self.deep <= MAX_DEEP {
             args = self.arguments(i + 1);
         } else {
+            // What stands so deep is not read, and that is said.
+            self.left = 0;
             args.given.push((Value::Unknown, i));
             args.end = self.skip(i + 1);
             while matches!(self.at(args.end), b',' | b';') {
@@ -501,7 +503,11 @@ impl Reader<'_> {
         let mut full = String::new();
         let mut i = from;
         let mut v = Value::Unknown;
-        while full.len() < 200 {
+        loop {
+            // (Only its last parts say what it is.)
+            if full.len() > 400 {
+                full = full.split_off(full.char_indices().rev().nth(100).map_or(0, |(at, _)| at));
+            }
             let dots = !matches!(self.lang, Lang::Perl | Lang::Php) && !matches!(v, Value::Text(_) | Value::List(_));
             match (self.at(i), self.at(i + 1)) {
                 (b, _) if is_name(b) || matches!(b, b'$' | b'@') => {
