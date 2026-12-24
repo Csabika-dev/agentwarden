@@ -214,6 +214,8 @@ What is new in each version, in plain words. The full list of commits is on
   was refused.
 - A damaged sandbox keeps its place in the menu and says what is wrong, instead of disappearing.
 - Copies for Undo are never thrown away while the session that made them is still running.
+- Undo brings back files with a `$` in their name (`routes/$id.tsx`), and all those that `find ... | xargs -I{} rm {}`
+  deletes. Before, no copy was made of the first, nor of the second in deeper folders.
 - In a sandbox, harmless names such as `mcp__task-manager__create_task_with_a_long_name` are no longer taken for a key and
   cut out.
 - On Linux and macOS, setup no longer takes another program on AgentWarden's port for AgentWarden, and sends it nothing.

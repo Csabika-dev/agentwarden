@@ -194,6 +194,20 @@ fn without_named_classes(s: &str) -> String {
     out + rest
 }
 
+/// The pattern with a `?` for every class that names what it does not take (`[!a-z]`).
+pub(crate) fn any_for_left_out(pattern: &str) -> String {
+    let (mut out, mut rest) = (String::new(), pattern);
+    while let Some(at) = rest.find('[') {
+        let Some((len, set)) = class(&rest[at..]) else { break };
+        out.push_str(if set.starts_with(['!', '^']) { &rest[..at] } else { &rest[..at + len] });
+        if set.starts_with(['!', '^']) {
+            out.push('?');
+        }
+        rest = &rest[at + len..];
+    }
+    out + rest
+}
+
 /// The `[..]` a pattern starts with: how long it is, and what is in it.
 fn class(pattern: &str) -> Option<(usize, &str)> {
     let p = pattern.as_bytes();
@@ -354,6 +368,9 @@ pub(crate) fn is_junk_dir_name(name: &str) -> bool {
 }
 
 const JUNK_EXT: &[&str] = &["log", "tmp", "pyc", "pyo", "bak", "orig", "rej", "swp", "o", "obj", "class", "lock", "pid", "map", "tsbuildinfo"];
+
+/// Those of them that programs write again by themselves (named in docs/features/deletes.md).
+const WRITTEN_AGAIN: &[&str] = &["log", "tmp", "pyc", "pyo", "rej", "swp", "o", "class", "pid", "tsbuildinfo"];
 
 /// AgentWarden's own logs, in its data folder.
 const OWN_LOGS: [&str; 3] = ["wardend.log", "wardend.previous.log", "wardend-login.log"];
@@ -743,6 +760,20 @@ impl Places {
         self.in_project(p) && !self.cwd.as_deref().is_some_and(|c| within(&self.home, c))
     }
 
+    /// Whether `given` is `real`, a file of the project, by the name of a link to the project's
+    /// folder, and says nothing more about it. The links that programs look for in the home folder
+    /// do (`~/.npmrc` or `~/.config/gh` that lead to a project with settings): they stay theirs.
+    pub fn through_a_link(&self, given: &str, real: &str) -> bool {
+        let (Some(given), Some(real)) = (self.norm_literal(given), self.norm_literal(real)) else { return false };
+        let kind = |p: &str| [true, false].map(|write| self.secret(p, write).map(|(what, _)| what));
+        let programs = ["/.", "/library/", "/appdata/"];
+        let link = |dir: &String| given.strip_suffix(real.strip_prefix(dir.as_str()).filter(|rest| rest.starts_with('/'))?);
+        given != real
+            && self.in_real_project(&real)
+            && kind(&given) == kind(&real)
+            && [&self.cwd, &self.root].into_iter().flatten().filter_map(link).any(|l| self.precious(l).is_none() && !programs.iter().any(|d| format!("{l}/").contains(d)))
+    }
+
     /// Whether it may lie in the project and only names it by short names (see [`may_lie_in`]):
     /// `SHOPPI~1` can also be the folder next to it.
     pub fn may_be_in_project(&self, p: &str) -> bool {
@@ -934,6 +965,12 @@ impl Places {
     pub fn junk(&self, p: &str) -> bool {
         // Lists of exact versions are written again by the next install.
         self.junk_dir(p) || matches!(file_name(p), "package-lock.json" | "pnpm-lock.yaml") || file_name(p).rsplit_once('.').is_some_and(|(_, e)| JUNK_EXT.contains(&e))
+    }
+
+    /// Whether a program writes it again by itself: then a pattern for it goes without a count and a
+    /// copy. A backup (`*.bak`), a list of exact versions (`*.lock`) and a model (`*.obj`) are not that.
+    pub fn written_again(&self, p: &str) -> bool {
+        self.junk_dir(p) || file_name(p).rsplit_once('.').is_some_and(|(_, e)| WRITTEN_AGAIN.contains(&e))
     }
 
     /// What a pattern such as `.e*`, `*.pe?` or `~/.s*/id_*` would open, if that is a secret:

@@ -26,11 +26,13 @@ out from the command's text which files it names, before the command runs. Then 
   > so nothing of it is counted or saved.
 
 It covers `rm`, `rmdir`, `del`, `erase`, `rd`, `Remove-Item` (and its aliases), `find ... -delete`,
-`Get-ChildItem -Recurse | Remove-Item`, `xargs rm`, `robocopy /MIR` and the same commands inside `bash -c`,
+`Get-ChildItem -Recurse | Remove-Item`, `xargs rm`, `xargs -I{} rm {}`, `robocopy /MIR` and the same commands inside `bash -c`,
 `powershell -Command`, `cmd /c` and after `cd`, `pushd`, `Set-Location` and `Push-Location` (cmd's
 `cd /d` included). Paths with quotes, spaces, wildcards, brace lists and ranges (`{a,b}`, `{1..3}`),
-`~+`, PowerShell comma lists (`media,keep.txt`) and every short form of `-Recurse` (`-r`, `-re`) are read
-the way Bash, PowerShell and cmd read them.
+`~+`, PowerShell comma lists (`media,keep.txt`), a `$` that is part of a name (`'routes/$id.tsx'`) and every short
+form of `-Recurse` (`-r`, `-re`) are read the way Bash, PowerShell and cmd read them. When a filter stands between the
+names and the delete (`find ... | grep -v keep | xargs rm`), the question says "up to" that many files. When nobody can
+say which names arrive (`git ls-files | xargs rm`, or behind `sed` or `awk`), it says that.
 
 It also covers deletes that something else does for the command: `tar --remove-files`, `zip -m`, `7z -sdel`,
 `rclone purge` of a folder on this PC, `forfiles /c "cmd /c del @file"`, `fd -x rm`, `npx rimraf`,
@@ -44,9 +46,12 @@ the Recycle Bin, deleting a virtual machine or a WSL system. (Docker volumes and
 **`**` in the middle of a path** (`rm src/**/*.log`) stands for one folder in Git Bash and PowerShell, and for any
 depth in zsh, a Mac's own shell, and in Bash where `globstar` is on. On Linux and macOS, and in a command that turns
 `globstar` on, AgentWarden counts and saves the files at any depth, and the question says "up to" that many files.
-Folders whose names begin with a dot are left out, as the shells do.
+Folders whose names begin with a dot are left out, as the shells do, unless the command itself says otherwise
+(`dotglob`, zsh's `globdots` or `(D)`).
 
-**Accented letters on a Mac** can be written in two ways, and a pattern finds names in both.
+**Accented letters on a Mac** can be written in two ways, and a pattern finds names in both. In a shell without a
+language set, as in Claude Code's Git Bash, one `?` stands for one byte of such a letter and not for all of it: a name
+that fits either way is counted and saved.
 
 **A change of folder that can fail.** After `cd x;`, `cd x ||`, `Set-Location x;` or a new line, the
 delete also runs when the folder could not be entered, in the folder the command started in. AgentWarden
@@ -58,6 +63,10 @@ Folders a command can rebuild (`node_modules`, `__pycache__`, `.next` and the li
 also `target`, `dist`, `build`, `.gradle`) are not counted or saved, and the question says they are left
 out. Outside a project only names nobody keeps settings in count as rebuilt: `~/.gradle` (which holds
 `gradle.properties`) is counted and saved like any other folder.
+
+**A pattern for files that programs write again** goes ahead inside the project without a count or a copy, when the
+command deletes nothing else: `*.log`, `*.tmp`, `*.pyc`, `*.pyo`, `*.o`, `*.class`, `*.pid`, `*.swp`, `*.rej` and
+`*.tsbuildinfo`. The same file by its name (`rm server.log`) is saved, and so are the files of every other pattern.
 
 ### Git commands that throw work away
 

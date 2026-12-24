@@ -110,6 +110,13 @@ pub fn wanted(action: &Action, fixed: &Assessment) -> bool {
     matches!(action.kind, ActionKind::Shell { .. } | ActionKind::Delete { .. }) && fixed.rule != Rule::Block && fixed.findings.iter().any(|f| f.category == Category::Delete)
 }
 
+/// Whether a line may delete files that are worth a copy without being a finding (`rm *.bak`): by
+/// its text only, what it really does is read then ([`core::Plan::quiet`]).
+pub fn may_be_quiet(action: &Action, fixed: &Assessment) -> bool {
+    let names = |c: &str| { let c = c.to_ascii_lowercase(); [".bak", ".orig", ".obj", ".lock", ".map"].iter().any(|e| c.contains(e)) };
+    fixed.rule != Rule::Block && matches!(&action.kind, ActionKind::Shell { command } if names(command))
+}
+
 /// Works out what a delete hits and what can be saved first. Blocking file work, bounded by `limits`.
 pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, limits: Limits) -> Option<Found> {
     let plan = core::plan(action, cfg, ctx);
@@ -117,7 +124,7 @@ pub fn look(action: &Action, cfg: &GuardConfig, ctx: &Context, facts: &Facts, li
         return None;
     }
     let project = action.cwd.as_deref().map(norm_of);
-    let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), home: norm_of(&ctx.home), other_rights: other_rights(action), any_depth: any_depth(action), ..Default::default() };
+    let mut w = Walk { deadline: Some(Instant::now() + limits.time), limits: Some(limits), project: project.clone(), home: norm_of(&ctx.home), other_rights: other_rights(action), any_depth: any_depth(action), dot_folders: dot_folders(action), ..Default::default() };
     for t in &plan.targets {
         w.target(t);
     }
@@ -146,6 +153,14 @@ const TWO_STARS: &str = "**";
 /// command that turns it on is known to have it.
 fn any_depth(action: &Action) -> bool {
     cfg!(unix) || matches!(&action.kind, ActionKind::Shell { command } if command.contains("globstar"))
+}
+
+/// Whether they go into folders that begin with a dot as well: only where the command says so
+/// (`shopt -s dotglob`, zsh's `setopt GLOB_DOTS` or `**/*.log(D)`).
+fn dot_folders(action: &Action) -> bool {
+    let ActionKind::Shell { command } = &action.kind else { return false };
+    let options = command.to_ascii_lowercase().replace('_', "");
+    ["dotglob", "globdots"].iter().any(|o| options.contains(o)) || command.contains("(D") || command.contains("D)")
 }
 
 #[derive(Default)]
@@ -181,6 +196,8 @@ struct Walk {
     other_rights: bool,
     /// See [`any_depth`].
     any_depth: bool,
+    /// See [`dot_folders`].
+    dot_folders: bool,
     /// How deep the command goes is the shell's choice: it can be less than was counted.
     at_most: bool,
 }
@@ -251,7 +268,7 @@ impl Walk {
     }
 
     /// The folder and every one below it, without those whose names begin with a dot, which no
-    /// star takes. What else a single `*` takes in the folder itself comes along.
+    /// star takes unless it is told to. What else a single `*` takes in the folder itself comes along.
     fn every_folder(&mut self, top: &Path, search: bool) -> Vec<(PathBuf, Kind)> {
         self.at_most = true;
         let mut found = vec![];
@@ -265,7 +282,7 @@ impl Walk {
             found.push((folder, Kind::Folder));
             for (p, k) in inside {
                 match k {
-                    _ if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) => {}
+                    _ if !self.dot_folders && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) => {}
                     // (The files are counted when the next part of the path is looked for.)
                     Kind::Folder if !self.step() => return found,
                     Kind::Folder if !self.rebuilt(&p) => folders.push_back(p),
@@ -312,7 +329,7 @@ impl Walk {
             if !self.step() {
                 break;
             }
-            if p.file_name().is_some_and(|n| core::part_matches(part, &n.to_string_lossy())) {
+            if p.file_name().is_some_and(|n| core::part_matches_as(part, named, &n.to_string_lossy())) {
                 out.push((p, k));
             }
         }
@@ -523,6 +540,7 @@ impl Walk {
             }
         }
         let root_named = t.named.rsplit_once('/').map_or("", |(r, _)| r);
+        let written = t.named.rsplit_once('/').map(|(_, n)| n);
         for (dir, kind) in self.resolve_named(root, root_named) {
             if kind != Kind::Folder {
                 continue;
@@ -538,7 +556,7 @@ impl Walk {
                     if !self.step() {
                         return;
                     }
-                    let matches = p.file_name().is_some_and(|n| core::part_matches(name, &n.to_string_lossy()));
+                    let matches = p.file_name().is_some_and(|n| core::part_matches_as(name, written, &n.to_string_lossy()));
                     match k {
                         Kind::Folder if self.rebuilt(&p) => {}
                         Kind::Folder if matches && t.recursive => self.all(&p),

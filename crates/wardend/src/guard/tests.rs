@@ -1704,6 +1704,31 @@ async fn a_protected_folder_that_is_a_link_is_protected_by_both_names() {
     remove_link(&at);
 }
 
+/// A tool can name a path of thousands of folders, and one check has only a few seconds.
+#[test]
+fn a_path_of_thousands_of_folders_takes_only_a_few_looks() {
+    let dir = super::real_path(&testutil::temp_dir("g-long-path"));
+    let (real, link) = (dir.join("real"), dir.join("link"));
+    write(real.join("a.txt"), "x");
+    link_folder(&link, &real);
+    let t = std::time::Instant::now();
+    for name in [super::backup::real_path as fn(&Path) -> PathBuf, super::backup::pretty] {
+        for (below, shown) in [("a/".repeat(10_000) + "b", 10_001), ("a/".repeat(100), 100), ("x/".repeat(40), 40)] {
+            // Named as it is on disk as far as it is there, and nothing of the rest is lost.
+            let found = name(&link.join(&below));
+            assert_eq!(found.strip_prefix(&real).unwrap().components().count(), shown, "{}", found.display());
+        }
+        // There and back again: Windows takes that out before it looks.
+        assert_eq!(name(&dir.join(format!("{}link/a.txt", "real/../".repeat(100)))), real.join("a.txt"));
+        assert_eq!(name(&dir.join(format!("{}link/new.txt", "real/../".repeat(100)))), real.join("new.txt"));
+        if cfg!(windows) {
+            assert_eq!(name(&dir.join(format!("{}link/a/b.txt", "nowhere/../".repeat(100)))), real.join("a").join("b.txt"));
+        }
+    }
+    assert!(t.elapsed().as_secs() < 3, "{:?}", t.elapsed());
+    remove_link(&link);
+}
+
 /// Logins are known by where they lie, and many people keep these folders elsewhere and link them.
 #[tokio::test]
 async fn a_login_that_only_the_links_name_tells_is_asked_about() {
@@ -2836,6 +2861,30 @@ async fn a_file_whose_copy_fails_is_not_deleted_without_a_question() {
     assert_eq!(newest_check(&app).details["decided_by"], "copy_failed");
     assert!(silent(&ask("AgentWarden cannot undo this: 1 file could not be copied.").await));
     drop(held);
+}
+
+/// `rm *.bak` in a project is everyday work and no question in any profile. The files come back all
+/// the same, and one that cannot is said, as for any other delete.
+#[tokio::test]
+async fn backups_that_a_pattern_deletes_are_saved_without_a_question() {
+    for profile in ["casual", "strict"] {
+        let (app, proj) = setup(&format!("g-del-bak-{profile}"));
+        call(&app, "PUT", "/api/guard/config", Some(json!({ "profile": profile }))).await;
+        let (bak, log) = (proj.join("notes.bak"), proj.join("server.log"));
+        write(bak.clone(), "old");
+        write(log.clone(), "line");
+        tool_does(&app, "s1", &proj, "Bash", json!({ "command": "rm *.bak" }), || std::fs::remove_file(&bak).unwrap()).await;
+        let d = newest_check(&app).details["deletes"].clone();
+        assert_eq!((d["files"].as_u64(), d["saved"].as_u64(), d["can_undo"].as_bool()), (Some(1), Some(1), Some(true)), "{profile}: {d}");
+        restore(&app, &key_of(&app, "s1"), json!({})).await;
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "old", "{profile}");
+        // A log is written again: no count, no copy.
+        assert!(silent(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm *.log; ls *.bak" }))).await));
+        assert!(newest_check(&app).details["deletes"].is_null());
+        std::fs::File::create(proj.join("disk.bak")).unwrap().set_len(super::backup::MAX_FILE + 1).unwrap();
+        let r = reason(&hook(&app, "PreToolUse", message("s1", &proj, "Bash", json!({ "command": "rm *.bak" }))).await);
+        assert!(r.contains("AgentWarden cannot undo this: 1 file is larger than 20 MB"), "{profile}: {r}");
+    }
 }
 
 #[tokio::test]

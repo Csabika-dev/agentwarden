@@ -78,7 +78,7 @@ the name and at the place it comes from:
 | What would come in | Casual and Developer |
 |---|---|
 | A package AgentWarden knows, from its usual registry (`npm install zod`), in a task that changes code | goes ahead |
-| What your project listed before the session (`npm install`, `npm ci`), in a task that changes code | goes ahead |
+| What your project's list and lock file named before the session (`npm install`, `npm ci`), in a task that changes code | goes ahead |
 | A package it does not know, in a task that did not call for installs | asks: "AgentWarden does not know this package. Check the name before you say yes." |
 | A name that is almost a known one (`npm install lodahs`), also one that the AI tool wrote into `package.json` or a list for pip | always asks, and names both |
 | A program that `npx` would download first: one of the usual build, test and check tools | goes ahead in a task that changes code |
@@ -140,8 +140,8 @@ fewer downloads than the lists ask for: it was wrong about 8 of 600 on npm, 2 of
   settings it reads in such a task only what was changed in this session. What stood there before is yours.
 - A project whose lock file takes any package from another place gets one more question for a new package,
   also for a well-known one.
-- In a project without a lock file, `npm install` brings in the newest versions of what the list names.
-  AgentWarden does not look at versions.
+- In a project without a lock file, `npm install` brings in the newest version of everything on the list. So in a
+  task that did not call for installs, AgentWarden also asks about unknown names that stood there before.
 - A name or an address that only appears when the command runs is not seen (`npm install $(cat list.txt)`).
 - Names with fewer than five letters are not compared: too many real ones differ by one letter.
 - Almost known names are looked for in the command, in `package.json` and in the lists for pip, not in
