@@ -780,7 +780,8 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
         (mine.rule, why.risky) = (Rule::Allow, None);
     }
     // A delete: what it would hit is worked out on disk first, for the question and the copies.
-    let found = if super::deletes::wanted(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg).await } else { None };
+    let speaks = super::deletes::wanted(&seen, &mine);
+    let found = if speaks || super::deletes::may_be_quiet(&seen, &mine) { deletes_of(app, &g, &key, &action, &cfg, speaks).await } else { None };
     let advise::Combined { rule: combined, mut advice } = crate::runlater::reported(&action, || super::deletes::with(&key, found.as_ref(), || advise::advise(app, &view, &seen, &fixed, &quiet)));
     // [vault] The note that stands for a hidden key must not end up in the file instead of the key.
     // Also during a pause: AgentWarden put the note there, and only it knows what it stands for.
@@ -855,13 +856,18 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
 }
 
 /// What a delete would hit (see `deletes`), looked up off the async threads, within its time
-/// limit. A lookup that fails has nothing to say: the fixed rules still decide.
-async fn deletes_of(app: &AppRef, g: &std::sync::Arc<Guard>, key: &str, action: &Action, cfg: &GuardConfig) -> Option<super::deletes::Found> {
+/// limit. A lookup that fails has nothing to say: the fixed rules still decide. `speaks`: they found
+/// a delete; otherwise only one that is worth a copy without that is looked at.
+async fn deletes_of(app: &AppRef, g: &std::sync::Arc<Guard>, key: &str, action: &Action, cfg: &GuardConfig, speaks: bool) -> Option<super::deletes::Found> {
     let facts = super::deletes::facts(g, key, &app.data);
     let ctx = super::context_for(app, key, false, vec![], action.cwd.as_deref());
     let limits = super::deletes::limits(&app.data);
     let (action, cfg) = (action.clone(), cfg.clone());
-    match tokio::task::spawn_blocking(move || super::deletes::look(&in_place(&action), &cfg, &ctx, &facts, limits)).await {
+    let look = move || {
+        let action = in_place(&action);
+        if speaks || warden_core::deletes::plan(&action, &cfg, &ctx).quiet { super::deletes::look(&action, &cfg, &ctx, &facts, limits) } else { None }
+    };
+    match tokio::task::spawn_blocking(look).await {
         Ok(found) => {
             if found.as_ref().is_some_and(super::deletes::Found::no_place) {
                 g.warn("copies");

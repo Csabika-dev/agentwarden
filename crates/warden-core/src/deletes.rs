@@ -66,6 +66,8 @@ pub struct Plan {
     pub git: Vec<GitDiscard>,
     /// Some of it is named by what came through a pipe.
     pub piped: bool,
+    /// It takes files that are worth a copy, though the delete is no finding (`rm *.bak`).
+    pub quiet: bool,
 }
 
 impl Plan {
@@ -137,8 +139,22 @@ pub fn is_pattern(part: &str) -> bool {
 pub fn part_matches(part: &str, name: &str) -> bool {
     let name = name.to_lowercase();
     let same = |part: &str, name: &str| name == part || (is_pattern(part) && crate::guard::paths::glob(part, name));
+    // Without a language set, as in Claude Code's Git Bash, a shell compares bytes: `??.txt` takes
+    // `ñ.txt` there, and `?.txt` does where it compares letters.
+    let bytes = |s: &str| s.bytes().map(char::from).collect::<String>();
     // (zsh turns the names it reads into this form, the Bash of a Mac takes them as they are.)
-    same(part, &name) || (cfg!(target_os = "macos") && !name.is_ascii() && same(&composed(part), &composed(&name)))
+    same(part, &name)
+        || (cfg!(target_os = "macos") && !name.is_ascii() && same(&composed(part), &composed(&name)))
+        || (is_pattern(part) && !name.is_ascii() && crate::guard::paths::glob(&bytes(part), &bytes(&name)))
+}
+
+/// [`part_matches`], for a pattern the command wrote as `written`. A class that leaves out letters
+/// leaves out only the small or only the capital ones: `[!a-z]*` takes `README.md`. `None`: how it
+/// was written is not known, so such a class takes any sign.
+pub fn part_matches_as(part: &str, written: Option<&str>, name: &str) -> bool {
+    use crate::guard::paths::{any_for_left_out, glob};
+    let left_out = part.contains("[!") || part.contains("[^");
+    part_matches(part, name) || (left_out && written.map_or_else(|| part_matches(&any_for_left_out(part), name), |w| glob(w, name)))
 }
 
 /// A name in the form names are compared in. A Mac takes an accented letter written as one

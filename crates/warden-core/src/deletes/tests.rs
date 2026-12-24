@@ -285,6 +285,19 @@ fn rebuilt_folders() {
     }
 }
 
+/// What a program writes again goes without a copy when a pattern names it. A backup is not that,
+/// nor a list of exact versions. Neither is a question: it is everyday work in a project.
+#[test]
+fn a_pattern_for_backups_asks_for_a_copy() {
+    for name in ["*.bak", "*.orig", "*.obj", "*.lock", "*.map", "models/*.obj", "**/*.bak"] {
+        assert!(of("Bash", &format!("rm {name}")).quiet, "{name}");
+        assert!(of("Bash", &format!("find . -name '{name}' -delete")).quiet, "{name}");
+    }
+    for name in ["*.log", "*.tmp", "*.pyc", "*.pyo", "*.rej", "*.swp", "*.o", "*.class", "*.pid", "*.tsbuildinfo", "dist/*.map", "node_modules/*.lock"] {
+        assert!(!of("Bash", &format!("rm {name}")).quiet, "{name}");
+    }
+}
+
 #[test]
 fn names_match_parts() {
     assert!(part_matches("*.log", "Server.LOG"));
@@ -295,6 +308,18 @@ fn names_match_parts() {
     assert!(part_matches(&format!("{}*.txt", long.to_lowercase()), &format!("{long} 2.txt")));
     assert!(part_matches("[ab].txt", "[ab].txt"), "a pattern also matches the same name written out");
     assert!(!part_matches("*.log", "a.txt"));
+    // What a class leaves out it leaves out as it is written: only small letters, only capitals.
+    let takes = |written: Option<&str>, part: &str| ["README.md", "notes.md", "1.txt"].into_iter().filter(|n| part_matches_as(part, written, n)).collect::<Vec<_>>();
+    assert_eq!(takes(Some("[!a-z]*"), "[!a-z]*"), ["README.md", "1.txt"]);
+    assert_eq!(takes(Some("[^a-z]*"), "[^a-z]*"), ["README.md", "1.txt"]);
+    assert_eq!(takes(Some("[!A-Z]*"), "[!a-z]*"), ["notes.md", "1.txt"]);
+    assert_eq!(takes(None, "[!a-z]*").len(), 3);
+    assert_eq!(takes(Some("[!a-z]*.md"), "[!a-z]*.md"), ["README.md"]);
+    // A letter with an accent is one sign, or as many as it has bytes: which, the shell's language says.
+    for part in ["?.txt", "??.txt", "[!a-z].txt", "[!a-z][!a-z].txt", "*??.txt"] {
+        assert!(part_matches(part, "\u{d1}.txt"), "{part}");
+    }
+    assert!(!part_matches("???.txt", "\u{f1}.txt") && !part_matches("[a-z][a-z].txt", "\u{f1}.txt"));
 }
 
 #[test]
