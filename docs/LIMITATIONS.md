@@ -32,7 +32,8 @@ A list of what AgentWarden cannot do, or was not shown to do. The feature pages 
 - The contents of HTTPS traffic are not looked at, by design: only site, port, bytes and time.
 - An agent that rewrites 30 or more of your files within ten seconds with a tool that renames them, such as `sed -i`, is paused:
   ransomware looks the same. Resume it if you asked for that. An agent that writes over many files under their own names is not
-  noticed, because `git checkout` does the same. What it changed can be [undone](features/changes.md).
+  noticed, because `git checkout` does the same. Neither is one that deletes the single objects in a `.git` folder behind a made-up
+  pack, because `git gc` deletes them behind a real one. What it changed can be [undone](features/changes.md).
 - An agent can read the system's own folders, such as `C:\Windows`, `/usr` or `/etc`, because programs need them. Your own folders stay closed.
 - A folder you take back is closed for new file opens. A file the agent already has open stays usable until it is closed; stop the
   agent for a hard end.
