@@ -68,12 +68,16 @@ const since = v => v.state === 'intact' && ((AW.S.status && AW.S.status.audit) |
 /** Entries are missing. A power cut does that too, so it is not called a change. */
 const missing = v => !!v && v.state === 'mismatch' && /^cut/.test(String(v.kind));
 
+/** Somebody took the record's file away while AgentWarden ran, and AgentWarden wrote it again: no entry is missing. */
+const putBack = v => !!v && v.state === 'mismatch' && v.kind === 'put_back';
+
 /** What happened to the record at some time and the person knows about. It is no alarm any more, and still true. */
 const past = v => (v && Array.isArray(v.past) ? v.past : []);
 
 function result(v, known) {
   const [box, cls, word] = since(v) ? ['bad', 'verify-bad', 'Not any more']
     : missing(v) ? ['bad', 'verify-bad', 'Not complete']
+    : putBack(v) ? ['bad', 'verify-bad', 'Have a look']
     : v.state === 'intact' && past(v).length ? ['', '', ''] // its sentence says already that this is not all
     : LOOK[v.state] || LOOK.unconfirmed;
   const said = at => ['You said ', at ? [when(at, fmtAt), ' '] : null, 'that you know about this. If that was not you, export the record and keep the file.'];
@@ -147,7 +151,8 @@ function cardEl() {
 function notice() {
   const v = data && data.verdict;
   if (!v || !['mismatch', 'unclear'].includes(v.state) || data.known || (!v.key && data.seen)) return null;
-  const title = missing(v) ? 'Entries of the activity record are missing' : v.state === 'mismatch' ? 'The activity record was changed' : 'The activity record needs a look';
+  const title = missing(v) ? 'Entries of the activity record are missing' : putBack(v) ? 'The file of the activity record was taken away'
+    : v.state === 'mismatch' ? 'The activity record was changed' : 'The activity record needs a look';
   return { id: 'record', title, text: String(v.sentence || ''),
     buttons: [{ id: 'keep', label: 'Export the record', icon: 'download', href: '/api/audit/export', download: 'agentwarden-record.ndjson' },
       { id: 'check', label: 'Check now', icon: 'refresh', disabled: data.phase === 'checking', onclick: checkNow },
@@ -158,10 +163,12 @@ function notice() {
 const said = state => (data && data.verdict && data.verdict.state === state ? String(data.verdict.sentence || '') : '');
 /** The same when it was about missing entries. */
 const gone = () => (data && missing(data.verdict) ? said('mismatch') : '');
+/** The same when it was about a file that was taken away. */
+const away = () => (data && putBack(data.verdict) ? said('mismatch') : '');
 /** The sentences about what the person knows about: a gap that a fingerprint still shows, and those that only the record tells. */
 const known = () => [data && data.known ? gone() : '', ...past(data && data.verdict).map(p => String(p.sentence))].filter(Boolean);
 
-AW.auditcheck = { notice, said, gone, known, reload: load };
+AW.auditcheck = { notice, said, gone, away, known, reload: load };
 
 // Settings: the last card of "This installation".
 const sys = AW.VIEWS.system;

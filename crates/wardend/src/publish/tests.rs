@@ -71,6 +71,21 @@ fn the_usual_remote_is_quiet_and_a_new_address_is_named() {
     assert!(a.key.contains("more-dest:hidden.example/x") && core::approved_addresses(&a.key).is_empty(), "{}", a.key);
 }
 
+/// A yes counts for the same question, and that is recognized by its key.
+#[test]
+fn a_yes_to_many_steps_does_not_cover_other_steps_behind_them() {
+    let (app, sh) = app("many-steps");
+    let p = project(&app, "shop", CONFIG);
+    let v = view("s1", &p);
+    started(&sh, &v);
+    let many = |last: &str| format!("{} && {last}", (1..=8).map(|n| format!("git push https://host{n}.example/a/b")).collect::<Vec<_>>().join(" && "));
+    let key = |last: &str| ask(&app, &v, &many(last)).expect("it asks").key;
+    let (one, other) = (key("git push https://nine.example/a/b"), key("git push https://ten.example/a/b"));
+    assert!(one != other && one.split('+').count() == KEYED + 1, "{one}\n{other}");
+    assert_eq!(one, key("git push https://nine.example/a/b"), "the same command is the same question");
+    assert!(!core::approved_addresses(&one).iter().any(|a| a.contains("nine.example")), "{one}");
+}
+
 #[test]
 fn a_worktree_finds_its_shared_settings() {
     let (app, sh) = app("worktree");

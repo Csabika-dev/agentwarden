@@ -238,7 +238,9 @@ server wrote nothing more, and a new connection started no server).
   before you pressed the button, AgentWarden cannot stop it. Close the tool, or end the command
   yourself.
 - **A tool that ignores AgentWarden's checks is not stopped.** Guard mode is cooperation, not a
-  wall. So are AI tools without AgentWarden's protection, and AI tools that run in the cloud.
+  wall. Neither are AI tools without AgentWarden's protection, projects whose own settings switch
+  Claude Code's checks off, and AI tools that run in the cloud. STOP ALL and *What it cannot stop*
+  name the tools and projects that AgentWarden knows of.
   Lockdown does not close or stop the AI tools' own programs.
 - **The file is not a lock.** Any program that runs as you can delete `lockdown.json` or stop
   AgentWarden. AgentWarden reports a lockdown that went missing at its next start, not before.

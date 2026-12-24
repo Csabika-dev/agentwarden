@@ -857,6 +857,14 @@ asks = await posts();
 told = await rows();
 check(asks.includes('POST /api/memory/mem2/dismiss') && asks.filter(p => p.endsWith('/trust')).length === 2 && !told.some(r => /\.md/.test(r)), `a false alarm is told to the memory and to the session (${asks.join(', ')} | ${told.join(' | ')})`);
 
+// A project where the tool works without AgentWarden is out of reach too, on purpose or not.
+await open('projects-off');
+t = await stopAll();
+check(t.includes('Stop all agents?') && /Claude Code works without AgentWarden in .+ and \d+ other projects, so lockdown does not stop it there\./.test(t), `STOP ALL says in which projects it does not reach a tool (${t || await toasts()})`);
+await open('project-off');
+await click('What it cannot stop');
+check((await text()).includes('Claude Code works without AgentWarden in shop, so lockdown does not stop it there.'), 'and so does the emergency switch');
+
 // The demo says that it is one: its light, its name in the corner, and STOP ALL. It opens on its agent.
 await open('demo');
 check(await js('AW.S.view') === 'sandbox', `the demo opens on its agent (${await js('AW.S.view')})`);
