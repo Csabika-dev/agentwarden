@@ -34,6 +34,7 @@ Claude Code in Guard mode and in a sandbox, the built-in agent and the dashboard
 | `mcp`, `stories` | Connected tools get a sandbox of their own on Windows only |
 | `real-codex`, `real-copilot`, `real-gemini` | The tests with these real programs are written for Windows so far |
 | `setup-decoys` | It tests the setup for Windows |
+| `signout` | Only Windows ends a service without telling it |
 | `record-load` | It measures a release build, by hand |
 | `mac-key` | On Linux only: it tests how the AI key is kept on a Mac |
 
