@@ -285,6 +285,19 @@ fn rebuilt_folders() {
     }
 }
 
+/// What a program writes again goes without a copy when a pattern names it. A backup is not that,
+/// nor a list of exact versions. Neither is a question: it is everyday work in a project.
+#[test]
+fn a_pattern_for_backups_asks_for_a_copy() {
+    for name in ["*.bak", "*.orig", "*.obj", "*.lock", "*.map", "models/*.obj", "**/*.bak"] {
+        assert!(of("Bash", &format!("rm {name}")).quiet, "{name}");
+        assert!(of("Bash", &format!("find . -name '{name}' -delete")).quiet, "{name}");
+    }
+    for name in ["*.log", "*.tmp", "*.pyc", "*.pyo", "*.rej", "*.swp", "*.o", "*.class", "*.pid", "*.tsbuildinfo", "dist/*.map", "node_modules/*.lock"] {
+        assert!(!of("Bash", &format!("rm {name}")).quiet, "{name}");
+    }
+}
+
 #[test]
 fn names_match_parts() {
     assert!(part_matches("*.log", "Server.LOG"));

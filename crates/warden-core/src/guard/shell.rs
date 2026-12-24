@@ -2798,7 +2798,11 @@ impl Look<'_> {
         // `Documents\*` empties Documents: judge the folder.
         let (p, all_inside) = match pl.wildcard_parent(&full) {
             Some(dir) if matches!(file_name(&full), "*" | "*.*") => (dir, true),
-            Some(_) if pl.in_project(&full) && pl.junk(&full) => return,
+            // `rm *.bak` is everyday work, too. But what no program writes again is saved.
+            Some(_) if pl.in_project(&full) && pl.junk(&full) => {
+                self.found.deletes.quiet |= !pl.written_again(&full);
+                return;
+            }
             Some(dir) => (dir, false),
             None => (full.as_str(), false),
         };
