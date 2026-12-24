@@ -116,6 +116,18 @@ where
 /// person decided, so the next save moves them aside and never writes over them.
 static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// A file that decides what AgentWarden asks about, and that another program had open when it was
+/// needed. It is most likely whole, so it is read again until that works.
+#[derive(Clone)]
+struct Waiting {
+    data: PathBuf,
+    path: PathBuf,
+    /// True: there is nothing left to wait for.
+    again: Arc<dyn Fn(&AppRef) -> bool + Send + Sync>,
+}
+
+static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
+
 /// Reads a part's JSON file. Missing: the default. Damaged: the file is renamed to
 /// `<name>.bad-<time>`. Open in another program that lets nobody read it: tried again for a
 /// moment, then left where it is. In both cases `health.file_damaged` is recorded so the person
@@ -132,10 +144,80 @@ pub fn load<T: DeserializeOwned + Default>(app: &AppRef, path: &Path) -> T {
     }
 }
 
+/// [`load`], for a file without which AgentWarden asks about less than the person chose. So the
+/// light says that it could not be read (`what`: see `guard::lost`). One that another program has
+/// open is read again (see [`read_again`]), and `later` gets what is in it. False from `later`: it
+/// is too early for that.
+pub fn load_or_say<T: DeserializeOwned + Default + 'static>(app: &AppRef, path: &Path, what: &'static str, later: fn(&AppRef, T) -> bool) -> T {
+    let told = match read(path) {
+        Ok(value) => return value.unwrap_or_default(),
+        Err(told) => told,
+    };
+    let held = told.as_ref().map_or_else(|| unread(path), |d| d.details["held"] == true);
+    if let Some(mut d) = told {
+        d.details["again"] = json!(held);
+        app.record(d);
+    }
+    crate::guard::lost(app, what, held);
+    if held {
+        let file = path.to_path_buf();
+        let again = move |app: &AppRef| match read::<T>(&file) {
+            Ok(Some(value)) => {
+                if !later(app, value) {
+                    UNREAD.lock().unwrap().push(file.clone());
+                    return false;
+                }
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                app.record(Draft::new("health", "health.file_read", "daemon").resource(name.clone()).details(json!({ "file": name })));
+                crate::guard::regained(app, what);
+                true
+            }
+            Err(_) if unread(&file) => false,
+            // Damaged after all, or the program that had it open deleted it.
+            gone => {
+                if let Err(Some(d)) = gone {
+                    app.record(d);
+                }
+                crate::guard::lost(app, what, false);
+                true
+            }
+        };
+        let mut all = WAITING.lock().unwrap();
+        all.retain(|w| w.path != path);
+        all.push(Waiting { data: app.data.clone(), path: path.to_path_buf(), again: Arc::new(again) });
+    }
+    T::default()
+}
+
+/// Tries the files again that [`load_or_say`] found held by another program: every two seconds,
+/// and before one of them is saved.
+pub fn read_again(app: &AppRef) {
+    // One at a time: whoever wants to save next has to know how this ended.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mine: Vec<Waiting> = WAITING.lock().unwrap().iter().filter(|w| w.data == app.data).cloned().collect();
+    for w in mine {
+        if (w.again)(app) {
+            WAITING.lock().unwrap().retain(|o| o.path != w.path);
+        }
+    }
+}
+
+/// Whether [`read_again`] still waits for this file. What is in it comes first: nothing is saved
+/// there before.
+pub fn waits(path: &Path) -> bool {
+    WAITING.lock().unwrap().iter().any(|w| w.path == path)
+}
+
+/// Whether a file that could not be read is still in its place.
+pub fn unread(path: &Path) -> bool {
+    UNREAD.lock().unwrap().iter().any(|p| p == path)
+}
+
 /// [`load`], for who must know that a file could not be used. Ok(None): there is no such file.
 /// Err: it is there and cannot be used, with what to record about that (None: said already).
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Option<Draft>> {
-    let known = UNREAD.lock().unwrap().iter().any(|p| p == path);
+    let known = unread(path);
     let found = ownfile::text_patiently(path, if known { Duration::ZERO } else { ownfile::WAIT });
     if known {
         UNREAD.lock().unwrap().retain(|p| p != path);
@@ -154,7 +236,8 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Option<Draft>
         UNREAD.lock().unwrap().push(path.to_path_buf());
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Err((!known).then(|| Draft::new("health", "health.file_damaged", "daemon").resource(name.clone()).severity(Severity::Medium).details(json!({ "file": name, "error": error, "held": held, "kept_as": kept_as }))))
+    // (Held before and damaged now is something new.)
+    Err((!known || kept_as.is_some()).then(|| Draft::new("health", "health.file_damaged", "daemon").resource(name.clone()).severity(Severity::Medium).details(json!({ "file": name, "error": error, "held": held, "kept_as": kept_as }))))
 }
 
 /// Moves a file that cannot be used out of the way: `<name>.bad-<time>`. None: that failed.
@@ -175,8 +258,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
 /// As [`save`], for a folder that may be gone by now (a sandbox that is being deleted): it is
 /// not made again.
 pub fn save_beside<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
-    let known = UNREAD.lock().unwrap().iter().any(|p| p == path);
-    if known {
+    if unread(path) {
         anyhow::ensure!(set_aside(path).is_some() || !path.exists(), "the file from before could not be read and cannot be moved aside, and AgentWarden does not overwrite it");
         UNREAD.lock().unwrap().retain(|p| p != path);
     }

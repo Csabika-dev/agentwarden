@@ -303,7 +303,9 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   first start of 0.3.0) the Strict level applies until you choose again. A file
   saved as UTF-16 or with a byte order mark is simply read. One that another
   program has open is left alone: AgentWarden reads it again every two seconds,
-  and saves nothing over it before.
+  and saves nothing over it before. The same goes for your "not trusted" marks,
+  the security memory and the choice for Second opinion: while one of them
+  cannot be read, and after one was damaged, the light is yellow and says which.
   A session whose `session.json` is missing or damaged is moved to
   `guard/unreadable/<day>_<key>` (its file copies are still in it), said once on
   the light and in the record, and removed after 30 days. When a session's notes
