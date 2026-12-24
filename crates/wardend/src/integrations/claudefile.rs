@@ -89,13 +89,28 @@ pub fn silent(text: &str) -> Option<Why> {
     why(format!("\"{name}\" in its settings switches all checks off"), format!("remove \"{name}\"{line}"))
 }
 
-/// Whether a project's settings file switches the hooks off (true) or on again, and in which line.
-/// None: it says nothing about them, or nothing that surely counts.
-pub fn says(text: &str) -> Option<(bool, usize)> {
+/// What a project's settings file says about the hooks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Says {
+    /// They are off. The line that says so.
+    Off(usize),
+    /// They are on, whatever the project's other file says.
+    On,
+    /// The same, but beside something this does not know. If Claude Code does not accept that, it
+    /// passes over the whole file, and the other file counts.
+    PerhapsOn,
+}
+
+/// None: it says nothing about the hooks, or Claude Code goes on as if the file was not there.
+pub fn says(text: &str) -> Option<Says> {
     if refused(text).is_some() {
         return None;
     }
-    switch(text).filter(|(off, _)| *off || only_usual(text))
+    Some(match switch(text)? {
+        (true, line) => Says::Off(line),
+        (false, _) if only_usual(text) => Says::On,
+        (false, _) => Says::PerhapsOn,
+    })
 }
 
 /// Why Claude Code would go on as if the file was not there.
@@ -173,15 +188,20 @@ fn switch(text: &str) -> Option<(bool, usize)> {
     Some((off, 1 + text[..at].matches('\n').count()))
 }
 
-/// Whether a file holds only settings of which this knows all values Claude Code accepts. Beside
-/// anything else a wrong value could make it pass over the file, and over the "false" in it that
-/// was meant to be seen here.
+/// Whether a file holds only settings of which this knows all values Claude Code accepts: those it
+/// writes into a project's local file itself, and what people often add. Beside anything else a
+/// wrong value could make it pass over the file, and over the "false" in it.
 fn only_usual(text: &str) -> bool {
     serde_json::from_str::<Value>(text).ok().and_then(|doc| doc.as_object().cloned()).is_some_and(|all| {
         all.iter().all(|(name, v)| match name.as_str() {
-            SWITCH | "enableAllProjectMcpServers" | "includeCoAuthoredBy" | "alwaysThinkingEnabled" => v.is_boolean(),
-            "model" | "outputStyle" => v.is_string(),
+            SWITCH | "includeCoAuthoredBy" | "alwaysThinkingEnabled" => v.is_boolean(),
+            "enableAllProjectMcpServers" => v.is_boolean() || v.is_null(),
+            "model" | "outputStyle" | "$schema" => v.is_string(),
             "env" => v.is_object(),
+            "enabledPlugins" => v.as_object().is_some_and(|all| all.values().all(Value::is_boolean)),
+            "statusLine" => v["type"] == "command" && v["command"].is_string(),
+            // Only a hook for one of the events that decide can spoil the file.
+            "hooks" => DECIDE.iter().all(|event| v.get(event).is_none_or(|list| list.is_null() || list.as_array().is_some_and(Vec::is_empty))),
             "enabledMcpjsonServers" | "disabledMcpjsonServers" => texts(v),
             "permissions" => v.as_object().is_some_and(|p| p.iter().all(|(name, v)| match name.as_str() {
                 "allow" | "ask" | "deny" | "additionalDirectories" => texts(v),
@@ -408,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_projects_file_counts_as_claude_code_takes_it() {
-        let off = |line| Some((true, line));
+        let off = |line| Some(Says::Off(line));
         assert_eq!(says("{ \"disableAllHooks\": true }"), off(1));
         assert_eq!(says("{\r\n  \"hooks\": { \"disableAllHooks\": false },\r\n  \"a\": [\"disableAllHooks\", \"}\"],\r\n  \"disableAllHooks\"\r\n  : true\r\n}"), off(4));
         assert_eq!(says("{ \"disable\\u0041llHooks\": true }"), off(1));
@@ -427,14 +447,24 @@ mod tests {
             "{ // no\n \"disableAllHooks\": true }", "{ \"disableAllHooks\": true, \"permissions\": [] }", "{ \"disableAllHooks\": true, \"disableAllHooks\": false }", "\u{a0}{ \"disableAllHooks\": true }", "{ \"__proto__\": { \"disableAllHooks\": true } }",
             "{ \"disableAllHooks\": true, \"hooks\": { \"PreToolUse\": [{ \"matcher\": [\"Bash\"], \"hooks\": [] }] } }",
         ] {
-            assert!(says(text).is_none_or(|(off, _)| !off), "{text}");
+            assert!(!matches!(says(text), Some(Says::Off(_))), "{text}");
         }
-        // A "false" counts only beside what Claude Code itself writes there: with a wrong value
-        // next to it the whole file does not count, and the project's other file does.
+        // A "false" is sure only beside what this knows: with a wrong value next to it the whole
+        // file does not count, and the project's other file does.
         let on = r#"{ "permissions": { "allow": ["Bash(ls:*)", "("], "deny": [], "ask": ["WebFetch"], "additionalDirectories": ["C:/x"], "defaultMode": "acceptEdits" }, "enabledMcpjsonServers": ["a"], "disabledMcpjsonServers": [], "enableAllProjectMcpServers": false, "model": "opus", "env": { "A": "1", "B": null }, "includeCoAuthoredBy": false, "alwaysThinkingEnabled": true, "outputStyle": "x", "disableAllHooks": false }"#;
-        assert_eq!(says(on), Some((false, 1)));
-        for beside in ["\"permissions\": []", "\"permissions\": { \"allow\": \"Bash\" }", "\"permissions\": { \"defaultMode\": \"explode\" }", "\"theme\": 5", "\"hooks\": { \"PreToolUse\": [{ \"hooks\": [{ \"type\": \"command\", \"command\": \"x\", \"onFailure\": \"explode\" }] }] }"] {
+        assert_eq!(says(on), Some(Says::On));
+        // What Claude Code writes there itself (a plugin for this project), and what people add.
+        for beside in [
+            "\"enabledPlugins\": { \"notes@team\": true, \"b@team\": false }", "\"$schema\": \"https://json.schemastore.org/claude-code-settings.json\"", "\"statusLine\": { \"type\": \"command\", \"command\": \"x\", \"padding\": 0 }",
+            "\"enableAllProjectMcpServers\": null", "\"hooks\": {}", "\"hooks\": []", "\"hooks\": { \"PreToolUse\": null, \"PermissionRequest\": [], \"Stop\": [{ \"hooks\": [{ \"type\": \"command\", \"command\": \"x\" }] }], \"Notification\": 5 }",
+        ] {
+            assert_eq!(says(&format!("{{ \"disableAllHooks\": false, {beside} }}")), Some(Says::On), "{beside}");
+        }
+        for beside in ["\"permissions\": []", "\"permissions\": { \"allow\": \"Bash\" }", "\"enabledPlugins\": []", "\"statusLine\": \"x\"", "\"hooks\": { \"PreToolUse\": [{ \"matcher\": 5, \"hooks\": [] }] }"] {
             assert_eq!(says(&format!("{{ \"disableAllHooks\": false, {beside} }}")), None, "{beside}");
+        }
+        for beside in ["\"effortLevel\": \"high\"", "\"enabledPlugins\": { \"a@b\": 5 }", "\"statusLine\": { \"type\": \"new\" }", "\"permissions\": { \"defaultMode\": \"explode\" }", "\"theme\": 5", "\"hooks\": { \"PreToolUse\": [{ \"hooks\": [{ \"type\": \"command\", \"command\": \"x\", \"onFailure\": \"explode\" }] }] }"] {
+            assert_eq!(says(&format!("{{ \"disableAllHooks\": false, {beside} }}")), Some(Says::PerhapsOn), "{beside}");
         }
     }
 }

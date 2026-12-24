@@ -242,8 +242,9 @@ there, so nothing tells AgentWarden. It looks by itself (`projects.rs`):
   lately (its session files in `~/.claude/projects` say where they began), and those in its list `~/.claude.json`. At
   most 300.
 - *How*: in the background, at most every ten seconds, while something asks for the light. It reads only those two
-  files, only to find that setting, and only up to 4 MB (a larger one is named as too large to read). It follows a
-  link only inside the project. On Windows it stays on this computer's own disks; on Linux and macOS a network disk that
+  files, only to find that setting, and only up to 4 MB. It follows a link only inside the project (in your home folder
+  the links are your own). A larger file, and one that a link out of the project leads to, is not read: then the light
+  says that Claude Code *may* work without AgentWarden there. On Windows it stays on this computer's own disks; on Linux and macOS a network disk that
   is mounted counts as one. A folder that does not answer for 20 seconds is left out until it does.
 - *What you see*: the light names the project, and "Needs your decision" has a row with the file and the line. The tool
   stays "Protected", because it is checked everywhere else, and Protect would change nothing in that project.
@@ -252,7 +253,9 @@ there, so nothing tells AgentWarden. It looks by itself (`projects.rs`):
 - When the setting is gone, the warning goes by itself.
 
 If you may not change the project's file, write `{ "disableAllHooks": false }` into its `.claude/settings.local.json`:
-that one goes first, and Claude Code is checked there again.
+that one goes first, and Claude Code is checked there again. Your other settings can stand beside it. With one that
+AgentWarden does not know the light stays yellow and says "may work": a wrong value there makes Claude Code pass over
+the whole file, and then the project's file counts.
 
 ### Codex's approval
 
@@ -277,7 +280,7 @@ Codex can then not edit those settings files for you either; you change them you
 
 | Request | Answer |
 |---|---|
-| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `too_old` (why Protect would refuse the version that is installed, or null), `update`, `gap` (why the tool works without AgentWarden everywhere, or null), `unchecked` (the projects in which it does: `[{name, folder, file, line, on_purpose}]`; `name` is empty for the home folder, `line` is null for a file too large to read), `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint`, `why` (what the state means in one sentence where the status alone would mislead, or null) |
+| `GET /api/integrations` | one entry per tool: `id`, `name`, `icon`, `installed`, `status`, `level`, `checks`, `limits`, `next_step`, `too_old` (why Protect would refuse the version that is installed, or null), `update`, `gap` (why the tool works without AgentWarden everywhere, or null), `unchecked` (the projects in which it does: `[{name, folder, file, line, unsure, on_purpose}]`; `name` is empty for the home folder; `unsure` is null, or why it only may do so: `too_large` and `elsewhere`, behind a link out of the project (`line` is null for both: the file was not read), or `local`: `settings.local.json` may switch the checks on again), `files`, `skill`, plus `best_level`, `built_from_docs` (it was tried nowhere), `tested_on` (the systems it was tried on: `["Windows"]`), `restart_hint`, `why` (what the state means in one sentence where the status alone would mislead, or null) |
 | `POST /api/integrations/{id}/preview` `{skill, remove}` | `{files: [{path, exists, before, after}]}`; secrets hidden; nothing is written |
 | `POST /api/integrations/{id}/protect` `{skill}` | the tool's entry |
 | `POST /api/integrations/{id}/unprotect` `{skill}` | the tool's entry |
