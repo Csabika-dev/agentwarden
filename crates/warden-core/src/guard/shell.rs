@@ -915,11 +915,14 @@ fn split(cmd: &str, sh: Sh) -> Split {
             // `${x//(/_}`: a sign there, and no bracket.
             '(' | ')' if sh == Sh::Bash && !word.ends_with('$') && brackets::in_braces(&word) => word.push(ch),
             // `!(a|b)`: every name but these.
-            '(' if sh == Sh::Bash && in_word && brackets::pattern(&c, i, &seg.words, &word).is_some() => {
+            '(' if sh == Sh::Bash && (in_word || !seg.words.is_empty()) && brackets::pattern(&c, i, &seg.words, &word).is_some() => {
                 let (names, end) = brackets::pattern(&c, i, &seg.words, &word).unwrap_or_default();
-                word.pop();
+                if word.pop().is_none() {
+                    // (In fish it runs commands.)
+                    out.inner.push(c[i + 1..end].iter().collect());
+                }
                 word.push_str(&names);
-                i = end;
+                (in_word, i) = (true, end);
             }
             '(' => {
                 let runs = word.ends_with('$');
