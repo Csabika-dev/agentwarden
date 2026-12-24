@@ -234,21 +234,57 @@ fn spawn_analyzer(data: &std::path::Path, port: u16) -> Option<std::process::Chi
     Some(watcher)
 }
 
-/// Ctrl+C or, on Linux and macOS, SIGTERM: what setup.sh, systemd and launchd stop it with.
-/// True for SIGTERM: nobody watches this process then, so it has to end by itself.
-async fn asked_to_stop() -> bool {
+/// Who ends the service, which says how long it may take.
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    /// Ctrl+C: somebody waits for it, a person at a console or the tray. An open dashboard page
+    /// holds it up; a second Ctrl+C ends it at once.
+    Asked,
+    /// SIGTERM, what setup.sh, systemd and launchd send: nobody watches this process then, so it
+    /// has to end by itself.
+    #[cfg(unix)]
+    Alone,
+    /// Its console closes, the person signs out or the PC shuts down: Windows ends it soon. Also
+    /// Ctrl+Break, for whoever does not want to wait.
+    #[cfg(windows)]
+    Soon,
+}
+
+async fn asked_to_stop() -> Stop {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
         if let Ok(mut term) = signal(SignalKind::terminate()) {
             return tokio::select! {
-                _ = tokio::signal::ctrl_c() => false,
-                _ = term.recv() => true,
+                _ = tokio::signal::ctrl_c() => Stop::Asked,
+                _ = term.recv() => Stop::Alone,
+            };
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        if let (Ok(mut now), Ok(mut close), Ok(mut logoff), Ok(mut shutdown)) = (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown()) {
+            return tokio::select! {
+                _ = tokio::signal::ctrl_c() => Stop::Asked,
+                _ = now.recv() => Stop::Soon,
+                _ = close.recv() => Stop::Soon,
+                _ = logoff.recv() => Stop::Soon,
+                _ = shutdown.recv() => Stop::Soon,
             };
         }
     }
     let _ = tokio::signal::ctrl_c().await;
-    false
+    Stop::Asked
+}
+
+/// Windows tells a program without a window nothing about a sign-out when it uses user32, and this
+/// one does. The tray is told, and stops this service in order. So that it comes first: programs
+/// with a lower number are ended after the others, which have 0x280.
+#[cfg(windows)]
+fn end_after_the_tray() -> bool {
+    use windows_sys::Win32::System::Threading::SetProcessShutdownParameters;
+    unsafe { SetProcessShutdownParameters(0x27f, 0) != 0 }
 }
 
 #[tokio::main]
@@ -263,6 +299,8 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(code);
     }
     let args = parse_args();
+    #[cfg(windows)]
+    end_after_the_tray();
     state::make_data_dir(&args.data)?;
     let data = std::fs::canonicalize(&args.data)?;
     // The dashboard, the record and the AI tools' settings name files in it, and they are text.
@@ -386,17 +424,26 @@ async fn main() -> anyhow::Result<()> {
     auditcheck::start(&app, &args.data);
     let app2 = app.clone();
     api::serve(listener, app.clone(), async move {
-        let ends_alone = asked_to_stop().await;
-        // The agents first: on macOS nothing else ends them, and launchd gives this process
-        // only a few seconds.
+        let stop = asked_to_stop().await;
+        // The agents at once: on macOS nothing else ends them, and launchd gives this process
+        // only a few seconds. What the record needs does not wait for them: at a sign-out there
+        // is even less time. (What their end adds to it gets fingerprints of its own.)
         let app3 = app2.clone();
         let agents = tokio::task::spawn_blocking(move || sandbox::stop_all_agents(&app3, "AgentWarden stopped"));
-        let _ = tokio::time::timeout(Duration::from_secs(8), agents).await;
         app2.record(Draft::new("control", "daemon.stop", "daemon"));
+        app2.audit.anchor_now("shutdown");
+        netwatch::save_now();
+        #[cfg(windows)]
+        if stop == Stop::Soon {
+            let _ = tokio::time::timeout(Duration::from_secs(2), agents).await;
+            crate::agents::unmap_all_drives();
+            std::process::exit(0);
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(8), agents).await;
         netwatch::save_now();
         crate::agents::unmap_all_drives();
-        app2.audit.anchor_now("shutdown");
-        if ends_alone {
+        #[cfg(unix)]
+        if stop == Stop::Alone {
             // An open dashboard page holds its connection for as long as it is open.
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(5));
@@ -425,6 +472,15 @@ mod tests {
         assert_eq!((a.data, a.port, a.agent_dir, a.analyzer, a.open), ("C:\\my data".into(), 7900, "agent".into(), false, true));
         let Ok(Asked::Run(a)) = read(&[]) else { panic!() };
         assert_eq!((a.port, a.analyzer, a.open), (7878, true, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ends_the_service_after_the_tray() {
+        use windows_sys::Win32::System::Threading::GetProcessShutdownParameters;
+        let (mut level, mut flags) = (0, 0);
+        assert!(end_after_the_tray() && unsafe { GetProcessShutdownParameters(&mut level, &mut flags) } != 0);
+        assert!(level < 0x280, "{level:#x}: the tray has the ordinary 0x280");
     }
 
     /// Once `--version` was no option and only ignored: the service started, on the port of the
