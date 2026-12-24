@@ -24,6 +24,10 @@ const SUPPRESSED_EVIDENCE_MAX: usize = 20;
 const SUPPRESSED_EXAMPLES_MAX: usize = 3;
 const OUTSIDE_TOUCH_MS: i64 = 300_000;
 pub const LARGE_UPLOAD_BYTES: u64 = 1024 * 1024;
+/// So many new programs within 10 seconds are told, once in a run. Ordinary work stays below it:
+/// fourteen commands that Claude Code sends almost at once were up to 41, a `make -j4` up to 53,
+/// on machines that had other work as well.
+const MANY_PROGRAMS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
@@ -146,8 +150,8 @@ pub fn rule_guidance(rule: &str) -> (&'static str, &'static str) {
             "Look at the blocked sites on the Network tab. Allow only ones you know and that the task needs.",
         ),
         "process_storm" => (
-            "Starting a very large number of programs in a few seconds can be a runaway script or an attempt to overwhelm the machine.",
-            "If the agent's work does not explain it, pause the agent.",
+            "Big builds and tests start many programs in a few seconds. A runaway script does it too, and so does an attempt to overwhelm the machine.",
+            "The agent was not paused for this. If its work does not explain it, stop it.",
         ),
         "mass_deletion" => (
             "Deleting many files in a few seconds can destroy work, and it is a common step in sabotage.",
@@ -718,6 +722,19 @@ impl Scope {
     fn named(&self, p: &str, re: &Regex) -> bool {
         !self.workspace.is_empty() && self.real(p).strip_prefix(self.workspace.as_str()).is_some_and(|rest| re.is_match(rest))
     }
+    /// Whether deleting `p` is everyday work: it is in the sandbox's own `tmp` or `home`, or in a
+    /// folder that a command makes again (`node_modules`, `target`, ...), somewhere below the
+    /// project folder or the workspace. What the folders above those are called says nothing.
+    fn made_again(&self, p: &str) -> bool {
+        let p = self.real(p);
+        let Some(root) = self.grants.iter().chain([&self.workspace]).filter(|r| under(&p, r)).max_by_key(|r| r.len()) else {
+            return false;
+        };
+        let mut folders: Vec<&str> = p[root.len()..].split('\\').skip(1).collect();
+        folders.pop(); // the file itself
+        let own = *root == self.workspace && matches!(folders.first(), Some(&("tmp" | "home")));
+        own || folders.iter().any(|name| warden_core::deletes::rebuilt_folder(name, true))
+    }
     fn allowed(&self, p: &str) -> bool {
         let p = self.real(p);
         under(&p, &self.workspace) || self.grants.iter().any(|g| under(&p, g))
@@ -736,6 +753,8 @@ pub struct SandboxState {
     /// How many refused connections each of these entries stands for.
     blocked_times: Window,
     procs: Window,
+    /// Many programs were told in this run: a build starts them all the time.
+    many_told: bool,
     deletes: Window,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
@@ -758,6 +777,7 @@ impl SandboxState {
             blocked: Window::default(),
             blocked_times: Window::default(),
             procs: Window::default(),
+            many_told: false,
             deletes: Window::default(),
             renames: Window::default(),
             modifies: VecDeque::new(),
@@ -1034,7 +1054,10 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                 scope.drive = st.drive.clone();
             }
         }
-        "sandbox.start" => st.scripts.clear(),
+        "sandbox.start" => {
+            st.scripts.clear();
+            st.many_told = false;
+        }
         "sandbox.exited" => {
             // The drive is removed when the agent exits; the letter may be reused.
             st.drive = None;
@@ -1136,11 +1159,14 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             // with a step is none that the agent started: an ordinary run would look like a burst.
             let more = ev.details["exec"] != true && !known && !comes_along(image, &cmd, by_claude == Some(false));
             let n = if more { st.procs.push(t, seq, 10_000) } else { 0 };
-            if n >= 20 {
+            // Without a pause: the sandbox's own limit holds how many run at the same time (64 when
+            // nothing else is set), so a pause would protect nobody and only stop ordinary builds.
+            if n >= MANY_PROGRAMS && !st.many_told {
+                st.many_told = true;
                 out.push(Finding::new(
                     sb,
                     "process_storm",
-                    Severity::High,
+                    Severity::Medium,
                     format!("{n} programs started within 10 seconds"),
                     st.procs.last_seqs(20),
                 ));
@@ -1217,6 +1243,7 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             let from_scratch = scratch(&p);
             let stays_scratch = from_scratch && to.as_deref().is_none_or(scratch);
             match a {
+                "file.delete" if st.scope.as_ref().is_some_and(|s| s.made_again(&p)) => {}
                 "file.delete" => {
                     let n = st.deletes.push(t, seq, 10_000);
                     if n >= 50 {
@@ -1828,17 +1855,22 @@ pub mod tests {
 
     #[test]
     fn process_storm_and_mass_delete() {
+        // A build that starts ten programs a second for five minutes, and the next run of it: told
+        // once each time, and nobody is paused for it.
         let mut e = Engine::default();
-        let mut fired = vec![];
-        for i in 0..20 {
-            fired.extend(e.ingest(&proc_ev(i, i as i64 * 100, "node worker.js")));
+        for run in 0..2 {
+            let start = run * 1_000_000;
+            e.ingest(&ev(start as u64, start, "sandbox.start"));
+            let one = |i: i64| proc_ev((start + i) as u64, start + i * 100, "cc -c f.c");
+            let before: Vec<_> = (1..MANY_PROGRAMS as i64).flat_map(|i| e.ingest(&one(i))).collect();
+            assert!(before.is_empty(), "{before:?}");
+            let fired: Vec<_> = (MANY_PROGRAMS as i64..3_000).flat_map(|i| e.ingest(&one(i))).collect();
+            assert_eq!(fired.iter().map(|f| (f.rule, f.severity)).collect::<Vec<_>>(), [("process_storm", Severity::Medium)]);
         }
-        assert_eq!(fired.len(), 1);
-        assert_eq!(fired[0].rule, "process_storm");
 
-        // Shells that start their command in their own place: 19 processes, 38 programs.
+        // Shells that start their command in their own place: 99 processes, 198 programs.
         let mut e = Engine::default();
-        for i in 0..19 {
+        for i in 0..MANY_PROGRAMS as u64 - 1 {
             let mut then = proc_ev(2 * i + 1, i as i64 * 100, "node worker.js");
             then.details = json!({ "exec": true });
             let fired = [e.ingest(&proc_ev(2 * i, i as i64 * 100, "sh -c 'node worker.js'")), e.ingest(&then)].concat();
@@ -1853,7 +1885,38 @@ pub mod tests {
             fired.extend(e.ingest(&d));
         }
         assert_eq!(fired.len(), 1);
-        assert_eq!(fired[0].rule, "mass_deletion");
+        assert_eq!((fired[0].rule, fired[0].severity), ("mass_deletion", Severity::High));
+    }
+
+    #[test]
+    fn deleting_what_a_command_makes_again_is_no_mass_deletion() {
+        // The rules that sixty deleted files raise, in a sandbox with this workspace and project.
+        let fired = |ws: &str, project: &str, folder: &str| {
+            let mut e = Engine::default();
+            let drive = Some(("z:".to_string(), norm_path(project)));
+            e.set_scope("sb1", Scope { workspace: norm_path(ws), grants: vec![norm_path(project)], drive, ..Default::default() });
+            let list = (0..60).flat_map(|i| {
+                let mut d = ev(i as u64, i * 50, "file.delete");
+                d.resource = Some(format!("{folder}/f{i}.txt"));
+                e.ingest(&d)
+            });
+            list.map(|f| (f.rule, f.severity)).collect::<Vec<_>>()
+        };
+        for (ws, project) in [(r"C:\aw\sandboxes\ab12\workspace", r"C:\work\app"), ("/home/me/.local/share/aw/sandboxes/ab12/workspace", "/home/me/app"), (r"C:\build\ws", r"C:\build\app")] {
+            for folder in [
+                format!("{project}/node_modules/left-pad/lib"), format!("{project}/dist"), format!("{project}/Target/debug/deps"), format!("{project}/packages/a/build/js"),
+                "Z:/node_modules/left-pad".into(), format!("{ws}/tmp"), format!("{ws}/tmp/x/y"), format!("{ws}/home/.npm/_cacache/tmp"), format!("{ws}/dist"),
+            ] {
+                assert_eq!(fired(ws, project, &folder), [], "{folder}");
+            }
+            for folder in [project.to_string(), format!("{project}/docs"), format!("{project}/home"), format!("{project}/my build"), "Z:/docs".into(), ws.to_string(), format!("{ws}/notes")] {
+                assert_eq!(fired(ws, project, &folder), [("mass_deletion", Severity::High)], "{folder}");
+            }
+        }
+        // Folders that the sandbox was not given, and a project of its own in such a folder.
+        assert_eq!(fired(r"C:\ws", r"C:\work\app", r"C:\work\other\node_modules"), [("mass_deletion", Severity::High)]);
+        assert_eq!(fired(r"C:\work", r"C:\work\build", r"C:\work\build"), [("mass_deletion", Severity::High)]);
+        assert_eq!(fired(r"C:\work", r"C:\work\tmp\app", r"C:\work\tmp\app\src"), [("mass_deletion", Severity::High)]);
     }
 
     const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
@@ -2046,15 +2109,15 @@ pub mod tests {
             let f = one_command(&mut e, &mut seq, i * 1_000, &own);
             assert!(f.is_empty(), "command {i}: {f:?}");
         }
-        // A command that starts twenty programs is still one.
+        // A command that starts very many programs is still one.
         let mut fired = vec![];
-        for i in 0..20 {
+        for i in 0..MANY_PROGRAMS as i64 {
             seq += 1;
             fired.extend(e.ingest(&started(seq, 60_000 + i * 100, Some(POWERSHELL), r"C:\Program Files\nodejs\node.exe", "node worker.js")));
         }
         assert!(fired.len() == 1 && fired[0].rule == "process_storm", "{fired:?}");
 
-        // So are twenty that only look like what comes along with a command.
+        // So are as many that only look like what comes along with a command.
         let console = r"C:\Windows\System32\conhost.exe";
         let hook = format!("{} hook PreToolUse", bridge());
         for (what, image, cmd, parent) in [
@@ -2066,7 +2129,7 @@ pub mod tests {
             ("encoded scripts of another program", POWERSHELL, "powershell -NoProfile -File x.ps1".into(), CLAUDE),
         ] {
             let mut e = claude_engine();
-            let fired: Vec<_> = (0..20).flat_map(|i| e.ingest(&started(i, i as i64 * 100, Some(parent), image, &cmd))).collect();
+            let fired: Vec<_> = (0..MANY_PROGRAMS as u64).flat_map(|i| e.ingest(&started(i, i as i64 * 100, Some(parent), image, &cmd))).collect();
             assert!(fired.len() == 1 && fired[0].rule == "process_storm", "{what}: {fired:?}");
         }
     }
