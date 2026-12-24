@@ -64,6 +64,8 @@ pub struct Plan {
     /// What could not be worked out, as written (shortened, secrets hidden).
     pub unclear: Vec<String>,
     pub git: Vec<GitDiscard>,
+    /// Some of it is named by what came through a pipe.
+    pub piped: bool,
 }
 
 impl Plan {

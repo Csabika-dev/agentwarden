@@ -481,3 +481,100 @@ fn a_here_document_ends_at_its_marker() {
         ("Bash", "git commit -m \"$(cat <<'EOF'\nIt's done (see $HOME) \"x\"\nEOF\n)\" && npm test"),
     ]);
 }
+
+/// Bash (with `extglob`) takes `.*(v|x)` for any number of them, zsh for the star and then one of
+/// them, and `*(N)` for the star alone. No shell may take a file that is not in the list.
+#[test]
+fn a_pattern_with_a_bracket_is_all_that_any_shell_takes_it_for() {
+    use Category::*;
+    all_ask(&[
+        ("Bash", "cat .*(v|x)", Secrets),
+        ("Bash", "cat .*(v)", Secrets),
+        ("Bash", "cat .env*(N)", Secrets),
+        ("Bash", "cat .e?(v|x)", Secrets),
+        ("Bash", "cat .+(env|x)", Secrets),
+        ("Bash", "cat .@(env|x)", Secrets),
+        ("Bash", "cat ?(.)env", Secrets),
+        ("Bash", "cat .en(v|x)", Secrets),
+        ("Bash", "cat .e(n|x)(v|y)", Secrets),
+        ("Bash", "cat .env(N)", Secrets),
+        ("Bash", "cat (.env|x)", Secrets),
+        ("Bash", "cat ~/.ss(h|x)/id_rsa", Secrets),
+        ("Bash", "rm -rf *(N)", Delete),
+        ("Bash", "rm -rf ~/Doc(uments|x)", Delete),
+        // What follows it still belongs to the command.
+        ("Bash", "rm -rf build(N) ~/Documents", Delete),
+        ("Bash", "rm (a|b) ~/Documents/x.txt", Delete),
+        // And here it is no pattern, but commands.
+        ("Bash", "if(rm -rf ~/Documents); then echo a; fi", Delete),
+        ("Bash", "if (cat<~/.ssh/id_rsa|sort); then echo a; fi", Secrets),
+        ("Bash", "case x in(x) rm -rf ~/Documents;; esac", Delete),
+        ("Bash", "f() { rm -rf ~/Documents; }; f", Delete),
+        ("Bash", "x=(a|b); rm -rf ~/Documents", Delete),
+        ("Bash", "for f (a|b) rm -rf ~/Documents", Delete),
+        ("Bash", "repeat 2 (a|b) && rm -rf ~/Documents", Delete),
+    ]);
+    let takes = |cmd: &str| -> Vec<String> {
+        let plan = crate::deletes::plan(&shell("Bash", cmd), &cfg("casual"), &ctx());
+        assert!(plan.unclear.is_empty(), "{cmd}: {:?}", plan.unclear);
+        plan.targets.iter().map(|t| t.path.rsplit('/').next().unwrap().to_string()).collect()
+    };
+    assert_eq!(takes("rm *(.txt|.md)"), ["*", ".txt", ".md"]);
+    assert_eq!(takes("rm img*([0-9]).png"), ["img*.png", "img[0-9].png"]);
+    assert_eq!(takes("rm img*(1|2).png"), ["img*.png", "img1.png", "img2.png"]);
+    assert_eq!(takes("rm img(1|2).png"), ["img1.png", "img2.png"]);
+    assert_eq!(takes("rm x(a|b)(c|d)"), ["xac", "xad", "xbc", "xbd"]);
+    assert_eq!(takes("rm (a|b).txt"), ["a.txt", "b.txt"]);
+    assert_eq!(takes("rm @(types|babel)"), ["types", "babel", "@types", "@babel"]);
+    assert_eq!(takes("rm !(keep)"), ["*"]);
+    assert_eq!(takes("rm *()"), ["*"]);
+    // zsh: only the files, only the folders, the newest three.
+    assert_eq!(takes("rm *(.) keep"), ["*", "keep"]);
+    assert_eq!(takes("rm -r *(/) keep"), ["*", "keep"]);
+    assert_eq!(takes("rm log(.)"), ["log"]);
+    assert_eq!(takes("rm *(om[1,3]) keep"), ["*", "om[1?3]", "keep"]);
+    quiet(&[
+        ("Bash", "if [[ $f =~ \\.(png|jpg)$ ]]; then echo a; fi"),
+        ("Bash", "if [[ $f =~ ^(rm|cp)$ ]]; then echo a; fi"),
+        ("Bash", "if [[ $f == *.(png|jpg) ]]; then echo a; fi"),
+        ("Bash", "ls src/*.(ts|tsx)"),
+        ("Bash", "wc -l src/**/*.@(ts|tsx) | tail -1"),
+        ("Bash", "cp logo.(png|svg) public/"),
+    ]);
+}
+
+/// What is written to a file with a `$` in its name is that file: its old text is saved first.
+#[test]
+fn a_file_with_a_dollar_in_its_name_is_written_by_that_name() {
+    let id = "c:/users/me/code/shop/src/routes/$id.tsx";
+    for (sh, cmd) in [
+        ("Bash", "mv new.tsx 'src/routes/$id.tsx'"),
+        ("Bash", "mv 'src/routes/$id.tsx' src/old.tsx"),
+        ("Bash", "mv 'lib/$id.tsx' src/routes/"),
+        ("Bash", "cp new.tsx src/routes/\\$id.tsx"),
+        ("Bash", "echo x > 'src/routes/$id.tsx'"),
+        ("Bash", "echo x >> \"src/routes/\\$id.tsx\""),
+        ("Bash", "cat > 'src/routes/$id.tsx' <<'EOF'\nx $y\nEOF"),
+        ("Bash", "echo x | tee 'src/routes/$id.tsx'"),
+        ("Bash", "sed -i 's/a/b/' 'src/routes/$id.tsx'"),
+        ("Bash", "cd src/routes && sed -i 's/a$/b/' '$id.tsx'"),
+        ("PowerShell", "Set-Content 'src/routes/$id.tsx' 'x'"),
+        ("PowerShell", "'x' | Out-File \"src/routes/`$id.tsx\""),
+        ("PowerShell", "'x' > 'src/routes/$id.tsx'"),
+        ("PowerShell", "Move-Item new.tsx 'src/routes/$id.tsx' -Force"),
+        ("cmd", "move new.tsx src\\routes\\$id.tsx"),
+        ("cmd", "echo x > src\\routes\\$id.tsx"),
+    ] {
+        let (changes, unclear) = announced_and_unclear(&shell(sh, cmd), &cfg("casual"), &ctx());
+        assert!(changes.iter().any(|c| c.path.to_string_lossy() == id), "{sh}: {cmd}: {:?}", changes.iter().map(|c| &c.path).collect::<Vec<_>>());
+        assert!(!unclear.iter().any(|u| u.contains('$')), "{sh}: {cmd}: {unclear:?}");
+    }
+    let (_, unclear) = announced_and_unclear(&shell("Bash", "echo x > \"src/routes/$id.tsx\""), &cfg("casual"), &ctx());
+    assert_eq!(unclear, ["src/routes/$id.tsx"]);
+    // A path of the person's stays what it is, in whatever quotes.
+    all_ask(&[
+        ("Bash", "cat '$HOME/.ssh/id_rsa'", Category::Secrets),
+        ("Bash", "cat 'a$b/../../../.ssh/id_rsa'", Category::Secrets),
+        ("Bash", "echo x >> '../$b/../../.bashrc'", Category::System),
+    ]);
+}
