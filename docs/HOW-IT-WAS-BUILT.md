@@ -16,7 +16,7 @@ This page says how that went, also where it went wrong. What was built on which 
 4. **Reviewers who did not write it.** Most parts were then attacked by other agents, often by three with different tasks. What they
    found was fixed before the merge or right after it.
 5. **Tests on three systems.** GitHub Actions runs them for each change. The scripts with the real Claude Code run on my Windows PC and on
-   GitHub's Ubuntu and macOS machines.
+   GitHub's Windows 11, Ubuntu and macOS machines.
 
 Before the event (December 11 to 13) it was simpler: a base and a review of it, then five parts at the same time and a review of those. In
 Git that is 41 commits before the event, and about 280 more until the morning of December 23.
@@ -39,6 +39,11 @@ Git that is 41 commits before the event, and about 280 more until the morning of
   with an error, because PowerShell read `$DataDir?` as one name. The test of the download now also uninstalls it.
 - **A security test that switched off security.** After about 14 runs of the attack lab, AgentWarden had forgotten the real session of the
   AI tool. A push to a new address was then no longer asked about. Now test sessions cannot push out real ones.
+
+## The worst mistake
+
+On December 24 a test really ran delete commands on my PC, and one of them deleted 95 GB of my own files. The danger of such a test had been
+written down days before (the first of the three problems above), and it was built all the same. [What happened, and what changed](WHY.md).
 
 ## The audit on December 23
 

@@ -286,8 +286,11 @@ pub(super) fn precious(p: &str) -> Option<&'static str> {
         Some("every user's files on this PC")
     } else if below("/users", 1) || below("/home", 1) || below("c:/users", 1) || matches!(p, "/root" | "/var/root") {
         Some("a whole home folder")
-    } else if matches!(p, "/volumes" | "/media" | "/mnt" | "/run/media") || below("/volumes", 1) || below("/mnt", 1) || below("/media", 2) || below("/run/media", 2) {
+    } else if matches!(p, "/volumes" | "/media" | "/mnt" | "/run/media") || below("/volumes", 1) || below("/run/media", 2) || (below("/mnt", 1) && p.len() == "/mnt/c".len()) {
         Some("a whole drive")
+    } else if below("/mnt", 1) || below("/media", 2) {
+        // Often a drive, but also a folder a container shares, or the pictures of a website.
+        Some("a whole mounted drive or folder")
     } else if brewed || DATABASES.iter().any(|d| inside(p, d)) {
         Some("the databases on this PC")
     } else if p == "/var/lib/docker" || p == "/var/lib/containerd" {

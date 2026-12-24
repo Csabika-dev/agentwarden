@@ -218,7 +218,8 @@ pub fn check(ask: &Ask) -> Value {
         Rule::Block if self_protect => (Rule::Block, "self_protect"),
         Rule::Block if lockdown && !blocked_anyway => (Rule::Block, "lockdown"),
         Rule::Block if lockdown => (Rule::Block, "rule"),
-        // A pause stops nothing but attempts on AgentWarden itself; everything is still recorded.
+        Rule::Block if mine.findings.iter().any(core::never_allowed) => (Rule::Block, "rule"),
+        // Otherwise a pause stops nothing but attempts on AgentWarden itself; everything is still recorded.
         _ if ask.pc.paused => (Rule::Allow, "paused"),
         Rule::Block => (Rule::Block, "rule"),
         Rule::Ask => (Rule::Ask, "you"),

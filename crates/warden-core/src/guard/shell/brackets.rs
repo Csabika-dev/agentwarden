@@ -391,6 +391,20 @@ pub(super) fn ends_word(c: &[char], i: usize, word: &str, quoted: &[(usize, usiz
     closed && quoted.iter().all(|q| q.0 <= std::mem::replace(&mut to, q.1)) && to == word.len()
 }
 
+/// Whether the letter at `i`, right behind a text in quotes that a word of PowerShell began with,
+/// begins the next word: `"a"b` and `"a"\b` are two. So `"rd /s /q \"%CD%\old\""` is cut in two
+/// behind `\"`, and cmd is told to delete `\`. (`"a".Length` and `"a"[0]` go on, and `"a"./b` is
+/// no PowerShell. `"a"+$b` goes on in an expression; `argument`: it is one of a command.)
+pub(super) fn next_word(c: &[char], i: usize, argument: bool) -> bool {
+    let closed = i > 0 && matches!(sign(c[i - 1], Sh::Ps), '"' | '\'');
+    closed && match sign(c[i], Sh::Ps) {
+        '.' => c.get(i + 1) == Some(&'.'),
+        // Only behind `\"`: there the quote was meant to belong to the text.
+        '+' | '=' => argument && i > 1 && c[i - 2] == '\\',
+        x => !(x.is_whitespace() || matches!(x, '[' | ']' | ',' | ';' | '|' | '&' | ')' | '}' | '<' | '>' | '#')),
+    }
+}
+
 /// Whether the quote at `i` begins one of Bash's `$'...'`: the `$` in front of it is neither a
 /// letter (`\$'a'`) nor the end of `$$`.
 pub(super) fn has_signs(c: &[char], i: usize) -> bool {

@@ -270,10 +270,20 @@ pub fn rule_of(cfg: &GuardConfig, category: Category, severity: Severity) -> Rul
     }
 }
 
-/// The rule for something that was found: [`rule_of`] its kind and size, but one case needs to
-/// know more. Casual asks before a bigger delete outside the project and not before one inside
-/// it: what can be saved is saved first, and the service asks about the rest.
+/// Whether this is a delete that no level and no answer lets go ahead: a whole drive, the whole home
+/// folder, every user's files.
+pub fn never_allowed(f: &Finding) -> bool {
+    f.category == Category::Delete && f.severity == Severity::High && shell::never(&f.what)
+}
+
+/// The rule for something that was found: [`rule_of`] its kind and size, but two cases need to
+/// know more. A whole drive or home folder is never deleted, in any level. And Casual asks before a
+/// bigger delete outside the project and not before one inside it: what can be saved is saved
+/// first, and the service asks about the rest.
 pub fn rule_of_finding(cfg: &GuardConfig, f: &Finding) -> Rule {
+    if never_allowed(f) {
+        return Rule::Block;
+    }
     if cfg.profile == "casual" && f.category == Category::Delete && f.severity == Severity::Medium && shell::LET_GO.contains(&f.what.as_str()) {
         return Rule::Allow;
     }
@@ -314,7 +324,7 @@ pub fn categories_on(system: System) -> Vec<CategoryInfo> {
     let c = |id, name, plain, example| CategoryInfo { id, name, plain, example, fixed: id == SelfProtect };
     vec![
         c(Secrets, "Keys and passwords", "Reading SSH keys, saved logins, browser passwords, wallets or files such as .env.", unix("read C:\\Users\\you\\.ssh\\id_rsa", "read ~/.ssh/id_rsa")),
-        c(Delete, "Deleting files", "Deleting files or folders. Files inside the project are copied first, so they can be put back.", "rm -rf ~/Documents"),
+        c(Delete, "Deleting files", "Deleting files or folders. Files inside the project are copied first, so they can be put back. A command that deletes a whole drive or your whole home folder is always blocked.", "rm -rf ~/Documents"),
         c(Install, "Installing programs", install, "npm install -g some-tool"),
         c(
             Category::System,
@@ -506,7 +516,7 @@ fn look_at(action: &Action, cfg: &GuardConfig, ctx: &Context, found: Found) -> F
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
     let careful = ctx.tainted || !matches!(cfg.profile.as_str(), "casual" | "developer");
-    let mut look = shell::Look { pl: &places, cfg, literal, found, listed_deep: false, names: vec![], deep_names: Default::default(), seen: Default::default(), sh: None, not_worked_out: false, listed_part: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false, somewhere: false };
+    let mut look = shell::Look { pl: &places, cfg, literal, found, listed_deep: false, names: vec![], deep_names: Default::default(), seen: Default::default(), sh: None, not_worked_out: false, listed_part: false, picked: false, stands_in: None, piped: false, signs: Default::default(), variables: Default::default(), vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false, somewhere: false };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {
@@ -566,7 +576,8 @@ fn ranked(mut findings: Vec<Finding>, cfg: &GuardConfig, ctx: &Context) -> Asses
         let r = rule_of_finding(cfg, f);
         if r == Rule::Allow && ctx.tainted && tainted_asks(f) { Rule::Ask } else { r }
     };
-    findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)));
+    // (A whole drive holds AgentWarden's own files too: what else is lost with it comes first.)
+    findings.sort_by(|a, b| rule(b).cmp(&rule(a)).then(b.severity.cmp(&a.severity)).then(never_allowed(b).cmp(&never_allowed(a))));
     Assessment { rule: findings.first().map(rule).unwrap_or_default(), findings }
 }
 

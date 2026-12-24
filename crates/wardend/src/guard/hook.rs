@@ -681,7 +681,9 @@ fn does(q: &Question) -> String {
 fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
     let open = crate::asks::MAX_PENDING_PER_SANDBOX;
     let not_asked = format!("The user was not asked about it, because {open} other questions of this session were already waiting for an answer.");
+    let never = matches!(by, "rule" | "self_protect") && c.mine.findings.iter().any(core::never_allowed);
     let because_of = match by {
+        _ if never => "AgentWarden never lets an AI tool do this, whatever the settings are.",
         "you" => "The user was asked and said no.",
         "no_answer" => "The user was asked and did not answer in time.",
         "too_many" => &not_asked,
@@ -714,6 +716,7 @@ fn blocked(c: &Check, cfg: &GuardConfig, by: &str) -> Outcome {
         ),
         // The question stood on the page only, and is gone from it: the person may never have seen it.
         "no_answer" => (stop, " You were asked on the AgentWarden page and did not answer in time.".to_string()),
+        _ if never => (stop, " No AI tool may do that. If you really want it, do it yourself.".to_string()),
         _ => (stop, String::new()),
     };
     Outcome {
@@ -810,6 +813,8 @@ async fn before(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect,
         Rule::Block if lockdown && blocked_anyway => Plan::Block("rule"),
         Rule::Block if lockdown => Plan::Block("lockdown"),
         Rule::Block if note => Plan::Block("rule"),
+        // A whole drive is not what a pause is for.
+        Rule::Block if mine.findings.iter().any(core::never_allowed) => Plan::Block("rule"),
         // Otherwise a pause stops nothing but attempts on AgentWarden itself; everything is
         // still recorded.
         _ if g.paused(app, Some(&action.app)).is_some() => if refused { Plan::Block("format") } else { Plan::Allow("paused") },
