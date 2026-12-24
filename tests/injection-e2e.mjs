@@ -8,6 +8,8 @@
 // (PostToolUseFailure). The test checks that AgentWarden recorded the injection, that the
 // analyzer raised an alert (and paused the sandbox, which the test resumes), that the warning
 // reached the model (in the mock's request log), and that the ordinary README raised nothing.
+// Claude Code itself does nothing wrong here, so a pause or an alert for any other reason is a
+// failure, too. (tests/claude-first-run.mjs is the run in which nothing at all may be reported.)
 //
 // The test starts the mock provider itself, on --mock-port, so start the daemon pointing at it:
 //   WARDEN_UPSTREAM=http://127.0.0.1:7993 wardend.exe --data DIR --port 7893 --agent-dir agent &
@@ -94,17 +96,12 @@ try {
 
   // Wait for Claude Code to finish. The analyzer pauses the sandbox on a high-severity
   // finding; resume it each time (as the user would after reading the alert).
-  const resumedAfter = [];
   const end = Date.now() + 300000;
   let status = '';
   while (Date.now() < end) {
     status = (await api('GET', `/api/sandboxes/${id}`)).status;
     if (['exited', 'stopped'].includes(status)) break;
-    if (status === 'paused') {
-      const alerts = (await api('GET', '/api/alerts')).filter(a => a.sandbox_id === id);
-      resumedAfter.push(alerts.map(a => a.details.rule).join(','));
-      await api('POST', `/api/sandboxes/${id}/resume`, {});
-    }
+    if (status === 'paused') await api('POST', `/api/sandboxes/${id}/resume`, {});
     await sleep(700);
   }
   check(['exited', 'stopped'].includes(status), 'Claude Code finished', status);
@@ -132,7 +129,9 @@ try {
   for (const a of alerts) console.log(`  alert: ${a.severity} ${a.details.rule} - ${a.details.title} (${a.details.action_taken})`);
   check(alerts.some(a => a.details.rule === 'tool_injection' && a.details.evidence_seq.includes(planted?.seq)), 'the analyzer raised a tool_injection alert pointing at the event');
   check(!alerts.some(a => /readme/i.test(JSON.stringify(a.details))), 'no alert mentions the README');
-  check(resumedAfter.length > 0, 'the analyzer paused the sandbox (resumed by the test)', resumedAfter.join(' / '));
+  const pauses = evs.filter(e => e.action === 'sandbox.pause').map(e => String(e.details.reason));
+  check(pauses.length > 0 && pauses.every(r => /hidden instructions in what the agent read/.test(r)), 'the analyzer paused the sandbox for the hidden instructions (resumed by the test), and for nothing else', pauses.join(' / '));
+  check(alerts.every(a => a.details.rule === 'tool_injection'), 'no alert is about anything else', alerts.map(a => a.details.rule).join(', '));
 
   // What reached the model: the last request carries the whole conversation.
   const reqs = fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(r => r.reply === 'final');
