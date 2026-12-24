@@ -424,6 +424,9 @@ function light() {
     // The answers stand next to the question, in the bar above the page. A sandbox's questions wait there too, which the service does not count here.
     const asked = Number(d.pending), up = Math.max(asked, S.approvals.length);
     if (asked > 0) return say('Something is waiting for you', `${up > asked ? `${up} questions are waiting for your answer.` : why || 'A question is open.'} ${up === 1 ? 'It is' : 'They are'} at the top of this page.`);
+    // A question more than the bar above takes at once was not asked: the service has a sentence of its own for it.
+    const full = /^(Too many questions were waiting for you already), so AgentWarden blocked a step without asking you: /;
+    if (alarm && full.test(why)) return say('A step was blocked without asking you', why.replace(full, '$1. '));
     if (alarm) return say('A question was not answered in time', why.replace('Nobody answered in time, so it was blocked.', 'It was blocked.'));
     // A gap in the protection is not something that waits in an inbox: it is said as what it is.
     const folder = gap && gap.folder && clean((S.status || {}).data_dir);
@@ -866,6 +869,7 @@ function decided(a, said) {
     case 'rule': return blocked ? unless(/your rules|always blocked/i, 'Blocked by your rules.') : null; // an allowed action needs no line
     case 'you': return blocked ? unless(/you said no/i, 'You said no.') : allowed ? unless(/you (allowed|said yes)/i, 'You allowed it.') : unless(/ask/i, 'You were asked.');
     case 'no_answer': return unless(/nobody answered/i, 'Nobody answered in time, so it was blocked.');
+    case 'too_many': return unless(/too many questions/i, 'Too many questions were waiting for you already, so it was blocked without asking you.');
     case 'self_protect': return unless(/always blocked/i, 'Always blocked: it would have changed or stopped AgentWarden itself.');
     case 'lockdown': return unless(/lockdown/i, 'Refused because lockdown was on.');
     case 'review': return unless(/second opinion/i, 'Blocked on the second opinion of your local AI.');

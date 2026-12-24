@@ -71,6 +71,7 @@ fn check(e: &Event) -> String {
     let said = match (ds(e, "rule").as_deref().unwrap_or("allow"), by.as_str()) {
         ("block", "you") => format!("{who} wanted to {doing}. {because}. You said no, so it was blocked."),
         ("block", "no_answer") => format!("{who} wanted to {doing}. {because}. Nobody answered in time, so it was blocked."),
+        ("block", "too_many") => format!("{who} wanted to {doing}. {because}. Too many questions were waiting for you already, so it was blocked without asking you."),
         ("block", "self_protect") => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. This is always blocked."),
         ("block", "off") => format!("{who} wanted to {doing}. {because}. AgentWarden was not running, so it was blocked, as you chose."),
         ("block", "late") => format!("{who} wanted to {doing}. {because}. AgentWarden did not answer in time and could not check it, so it was not allowed."),
@@ -343,6 +344,8 @@ mod tests {
         assert_eq!(tone(&check_ev("ask", "tool", f.clone())), Some("warning"));
         assert!(sentence(&check_ev("block", "you", f.clone())).unwrap().contains("You said no"));
         assert!(sentence(&check_ev("block", "no_answer", f.clone())).unwrap().contains("Nobody answered"));
+        let unasked = sentence(&check_ev("block", "too_many", f.clone())).unwrap();
+        assert!(unasked.ends_with("Too many questions were waiting for you already, so it was blocked without asking you.") && !unasked.contains("answered"), "{unasked}");
         assert!(sentence(&check_ev("block", "self_protect", f.clone())).unwrap().contains("always blocked"));
         assert!(sentence(&check_ev("block", "off", f.clone())).unwrap().ends_with("This would delete your Documents folder. AgentWarden was not running, so it was blocked, as you chose."));
         let late = sentence(&check_ev("block", "late", f.clone())).unwrap();

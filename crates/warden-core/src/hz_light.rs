@@ -20,7 +20,8 @@ pub enum Kind {
     Blocked,
     /// An AI tool read hidden instructions (red).
     Injection,
-    /// Nobody answered a question in time, so the action was blocked (yellow).
+    /// Nobody answered a question in time, or it could not be asked because too many were open:
+    /// the action was blocked (yellow).
     Unanswered,
 }
 
@@ -45,6 +46,7 @@ pub fn alarm(e: &Event, cwd: Option<&str>) -> Option<Alarm> {
             match ds(e, "decided_by").as_deref() {
                 Some("you" | "lockdown") => None,
                 Some("no_answer") => made(Kind::Unanswered, wanted),
+                Some("too_many") => made(Kind::Unanswered, format!("Too many questions were waiting for you already, so AgentWarden blocked a step without asking you: {} wanted to {wanted}.", who(e))),
                 Some("copy_failed") => made(Kind::Blocked, format!("AgentWarden could not save the files first, so it did not let {} {wanted}.", who(e))),
                 Some("copy_slow") => made(Kind::Blocked, format!("Saving copies for Undo took too long, so AgentWarden did not let {} {wanted}. Trying it again usually works.", who(e))),
                 _ => made(Kind::Blocked, wanted),
@@ -348,6 +350,11 @@ mod tests {
         assert_eq!(a.sentence(), "Claude Code wanted to delete 310 files outside this project. Nobody answered in time, so it was blocked.");
         // The page knows a question by this word.
         assert!(a.sentence().contains(" answer"));
+        // Where too many were open already, nobody was asked: a sentence of its own.
+        let a = blocked("too_many", "delete", "x", Some("delete 310 files outside this project")).unwrap();
+        assert_eq!((a.kind, a.is_red()), (Kind::Unanswered, false));
+        assert_eq!(a.sentence(), "Too many questions were waiting for you already, so AgentWarden blocked a step without asking you: Claude Code wanted to delete 310 files outside this project.");
+        assert_eq!(a.sentence(), a.text, "nothing is put around it");
     }
 
     #[test]
