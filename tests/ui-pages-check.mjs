@@ -1841,7 +1841,7 @@ try {
   check(false, `the check itself failed: ${err.stack || err}`);
 } finally {
   if (sandbox) { await api('POST', `/api/sandboxes/${sandbox}/terminate`, { reason: 'page check done' }); await api('DELETE', `/api/sandboxes/${sandbox}`); }
-  try { await send('Browser.close'); } catch { /* already gone */ }
+  try { await Promise.race([send('Browser.close'), sleep(3000)]); } catch { /* already gone */ } // it may be gone before it answers
   await Promise.all(children.map(stop));
   if (keyLeaks) {
     const files = fs.readdirSync(data, { recursive: true }).map(f => path.join(data, String(f))).filter(f => fs.statSync(f).isFile());
