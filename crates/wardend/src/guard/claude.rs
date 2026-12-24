@@ -111,6 +111,16 @@ fn specific(event: &str, fields: Value) -> HookReply {
     HookReply { stdout: Some(json!({ "hookSpecificOutput": out }).to_string()), stderr: None, exit: 0 }
 }
 
+/// The same answer with a line that Claude Code shows the person and does not give to the AI.
+fn and_shows(r: HookReply, line: &str) -> HookReply {
+    if line.is_empty() {
+        return r;
+    }
+    let mut v: Value = r.stdout.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| json!({}));
+    v["systemMessage"] = json!(clip(line));
+    HookReply { stdout: Some(v.to_string()), ..r }
+}
+
 impl Dialect for Claude {
     fn id(&self) -> &'static str {
         "claude-code"
@@ -144,19 +154,12 @@ impl Dialect for Claude {
     fn reply(&self, event: &str, _payload: &Value, outcome: &Outcome) -> HookReply {
         match (event, outcome.rule) {
             ("PreToolUse" | "PreSkillShellCommand", Rule::Block) | ("PreSkillShellCommand", Rule::Ask) => {
-                let mut r = specific(event, json!({ "permissionDecision": "deny", "permissionDecisionReason": clip(&outcome.for_model) }));
-                // Shown to the person; the reason above goes to the AI.
-                if !outcome.for_user.is_empty() {
-                    let mut v: Value = serde_json::from_str(r.stdout.as_deref().unwrap_or("{}")).unwrap_or_default();
-                    v["systemMessage"] = json!(clip(&outcome.for_user));
-                    r.stdout = Some(v.to_string());
-                }
-                r
+                and_shows(specific(event, json!({ "permissionDecision": "deny", "permissionDecisionReason": clip(&outcome.for_model) })), &outcome.for_user)
             }
             ("PreToolUse", Rule::Ask) => specific(event, json!({ "permissionDecision": "ask", "permissionDecisionReason": clip(&outcome.for_user) })),
             // The task's permission plan, shown to the person once (not to the model). A request
             // is never refused.
-            ("UserPromptSubmit", Rule::Allow) if !outcome.for_user.is_empty() => HookReply { stdout: Some(json!({ "systemMessage": clip(&outcome.for_user) }).to_string()), stderr: None, exit: 0 },
+            ("UserPromptSubmit", Rule::Allow) => and_shows(HookReply::default(), &outcome.for_user),
             ("PostToolUse" | "PostToolUseFailure", _) => {
                 let mut fields = json!({});
                 if let Some(w) = &outcome.warning {
@@ -166,7 +169,8 @@ impl Dialect for Claude {
                 if let (Some(v), "PostToolUse") = (&outcome.output, event) {
                     fields["updatedToolOutput"] = v.clone();
                 }
-                if fields.as_object().is_some_and(|f| f.is_empty()) { HookReply::default() } else { specific(event, fields) }
+                let r = if fields.as_object().is_some_and(|f| f.is_empty()) { HookReply::default() } else { specific(event, fields) };
+                and_shows(r, &outcome.for_user)
             }
             _ => HookReply::default(),
         }
@@ -287,6 +291,9 @@ mod tests {
         for event in ["PostToolUse", "PostToolUseFailure"] {
             assert_eq!(json_of(&Claude.reply(event, &p, &warn)), json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": "careful" } }));
             assert_eq!(Claude.reply(event, &p, &Outcome::default()), HookReply::default());
+            // What the person is told stands beside it: Claude Code does not give that to the AI.
+            let both = json_of(&Claude.reply(event, &p, &Outcome { for_user: "found it".into(), ..warn.clone() }));
+            assert_eq!(both, json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": "careful" }, "systemMessage": "found it" }));
         }
         // A result with its keys hidden goes back whole, next to the notice; a failed call's cannot.
         let done = json!({ "tool_response": { "stdout": "k", "stderr": "", "interrupted": false } });
