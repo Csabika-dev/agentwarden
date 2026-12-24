@@ -899,6 +899,22 @@ pub fn session_checked(app: &AppRef, session_key: &str) -> bool {
     shared(app).is_some_and(|sh| sh.sessions.lock().unwrap().map.get(session_key).is_some_and(|s| s.check == Check::Done))
 }
 
+/// For Guard core: whether the person called what is in this file a false alarm. Only this very
+/// content counts, wherever the file is: one more word in it is a finding of its own. (Sites are
+/// not asked about here: what they show can be different at every visit.) Reads the file.
+pub fn is_false_alarm(app: &AppRef, path: &str) -> bool {
+    let Some(sh) = shared(app) else { return false };
+    if sh.store.lock().unwrap().entries.iter().all(|e| e.dismissed.is_empty()) {
+        return false;
+    }
+    let here = || {
+        let full = fsafe::local_path(path)?;
+        fsafe::plain_dir(full.parent()?.to_str()?)?;
+        fsafe::read_file(&full, mem::MAX_FILE_BYTES)
+    };
+    here().is_some_and(|b| sh.store.lock().unwrap().is_false_alarm(&mem::sha256_hex(&b), Utc::now()))
+}
+
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 fn refuse(code: StatusCode, msg: &str) -> (StatusCode, Json<Value>) {

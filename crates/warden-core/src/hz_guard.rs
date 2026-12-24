@@ -142,7 +142,9 @@ pub fn sentence(e: &Event) -> Option<String> {
         "guard.injection" => {
             let from = read_what(e);
             let signs = plural(d(e, "signals").and_then(Value::as_array).map_or(0, Vec::len) as u64, "sign");
-            if flag(e, "tainted") {
+            if flag(e, "false_alarm") {
+                format!("{who} read {from}. You called what it says a false alarm, so AgentWarden does not warn about it.")
+            } else if flag(e, "tainted") {
                 format!("Warning: {who} read {from}. It looks like it has hidden instructions for the AI ({signs}). AgentWarden told {who} not to follow them. It now asks you before risky actions in this session.")
             } else {
                 format!("{who} read {from}. It talks about instructions for an AI, but looks harmless. AgentWarden told {who} to treat it as plain text.")
@@ -309,6 +311,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
             _ if what(e).is_some() => "info",
             _ => "ok",
         },
+        "guard.injection" if flag(e, "false_alarm") => "info",
         "guard.injection" if e.severity >= Severity::High => "danger",
         "guard.injection" | "guard.paused" | "guard.missed" => "warning",
         "guard.config" if d(e, "problem").is_some() => "warning",
@@ -434,6 +437,9 @@ mod tests {
         assert_eq!(s, "Warning: Claude Code read \"C:\\proj\\README.md\". It looks like it has hidden instructions for the AI (1 sign). AgentWarden told Claude Code not to follow them. It now asks you before risky actions in this session.");
         assert_eq!(tone(&inj(Severity::High, true)), Some("danger"));
         assert!(sentence(&inj(Severity::Medium, false)).unwrap().ends_with("but looks harmless. AgentWarden told Claude Code to treat it as plain text."));
+        let mut known = inj(Severity::Low, false);
+        known.details["false_alarm"] = json!(true);
+        assert_eq!((sentence(&known).as_deref(), tone(&known)), (Some("Claude Code read \"C:\\proj\\README.md\". You called what it says a false alarm, so AgentWarden does not warn about it."), Some("info")));
         for (kind, target, text) in [("shell", "npm view x", "the output of \"npm view x\""), ("web", "https://a.example/x", "the web page https://a.example/x"), ("mcp", "github: get_issue", "the answer of the connected tool \"github: get_issue\""), ("search", "dark mode", "the results of a web search (\"dark mode\")"), ("read", "", "something")] {
             let mut e = inj(Severity::High, true);
             (e.details["kind"], e.details["target"]) = (json!(kind), json!(target));

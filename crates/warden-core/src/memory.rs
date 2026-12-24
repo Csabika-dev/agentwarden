@@ -428,6 +428,11 @@ impl Store {
         (what, id)
     }
 
+    /// Whether the person called a file with exactly this content (`fp`: its SHA-256) a false alarm.
+    pub fn is_false_alarm(&self, fp: &str, now: DateTime<Utc>) -> bool {
+        self.entries.iter().any(|e| !e.ended(now) && e.dismissed.iter().any(|d| d == fp))
+    }
+
     /// "This was a false alarm": the entry stops warning and its findings stay quiet for a year.
     pub fn dismiss(&mut self, id: &str, now: DateTime<Utc>) -> Option<&Entry> {
         let i = self.entries.iter().position(|e| e.id == id)?;
