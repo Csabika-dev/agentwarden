@@ -10,7 +10,7 @@ import { launch, sleep, until, POINTER } from './cdp.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const OUT = path.resolve(arg('out', 'demo-out/web'));
 const URL_ = arg('url', 'https://csabika-dev.github.io/agentwarden/');
-const SIZE = { width: 1440, height: 720, scale: 4 / 3 };
+const SIZE = { width: 1280, height: 640, scale: 1.5 };
 fs.mkdirSync(path.join(OUT, 'frames'), { recursive: true });
 
 const page = await launch({ debugPort: Number(arg('debug-port', 9367)), profile: path.join(OUT, `edge-${Date.now()}`), ...SIZE });
@@ -18,6 +18,7 @@ const frames = [], marks = [];
 const mark = (type, value = null) => { marks.push({ t: Date.now() / 1000, type, value }); console.log(`[web] ${type} ${value ?? ''}`); };
 try {
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (window === top) ${POINTER}` });
+  await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
   await page.send('Page.navigate', { url: URL_ });
   await until(page, `document.querySelectorAll('#stories button').length >= 5 && !document.querySelector('#hint').textContent.includes('Starting')`, 'the browser page', 60000);
   await sleep(2500);

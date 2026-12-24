@@ -477,6 +477,8 @@ async function main() {
   dash = await launch({ debugPort: DEBUG, profile: path.join(DEMO, 'edge-dash'), ...DASH });
   term = await launch({ debugPort: DEBUG + 1, profile: path.join(DEMO, 'edge-term'), ...TERM });
   for (const p of [dash, term]) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: MASK });
+  // Dark, whatever this machine is set to: the same picture everywhere.
+  await dash.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
   await dash.send('Page.addScriptToEvaluateOnNewDocument', { source: POINTER });
   await term.send('Page.navigate', { url: 'data:text/html;base64,' + Buffer.from(TERM_HTML).toString('base64') });
   await until(term, '!!window.T', 'the terminal screen');

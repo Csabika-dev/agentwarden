@@ -84,6 +84,7 @@ const tab = async (name) => { await sleep(Math.max(0, shownAt + HOLD_MS - Date.n
 
 await send("Page.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: SCALE, mobile: false });
+await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }); // dark, whatever this machine is set to
 // Privacy: the only change to what the dashboard shows. Where it names a real path in the Windows
 // user's folder (the SSH key the scripted attacker goes for), the user name reads "you".
 const mask = maskScript(os.userInfo().username);
