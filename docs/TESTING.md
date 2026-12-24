@@ -3,9 +3,9 @@
 ## Test numbers
 
 Version {{VERSION}}, on GitHub's machines: **{{TESTS_WINDOWS}}** tests passed on Windows, **{{TESTS_LINUX}}** on Ubuntu 24.04 and
-**{{TESTS_MAC}}** on macOS. None failed, and two are switched off on each system. Some of the Linux and macOS sandbox tests run twice
-and are counted twice, and the macOS number includes one test that skipped itself
-([see below](#what-ci-proves-and-what-not)).
+**{{TESTS_MAC}}** on macOS. None failed. The few that a run counts as "ignored" are helpers that another test starts, and one that
+prints questions for a person to read. Some of the Linux and macOS sandbox tests run twice and are counted twice, and the macOS number
+includes one test that skipped itself ([see below](#what-ci-proves-and-what-not)).
 
 The newest runs of the unit tests: [Windows and Ubuntu](https://github.com/Csabika-dev/agentwarden/actions/workflows/ci.yml),
 [macOS](https://github.com/Csabika-dev/agentwarden/actions/workflows/macos.yml). Of the end-to-end tests:
