@@ -18,6 +18,16 @@ Your AI coding tool can delete your files, read your passwords and obey a senten
 It is made for people who let AI tools work on their own computer: developers, students, small teams. It runs on your PC, and
 its dashboard opens only there.
 
+## This is a real problem: it happened to me
+
+On December 24, 2026, during this hackathon, an AI agent that was testing AgentWarden on my PC ran a command with one wrong quote. It was
+meant to delete a small test folder. Windows read it as "delete the whole drive". **3,375 files of my school's news show were gone, at least
+95 GB**, about 300 to 400 hours of work.
+
+I had not switched AgentWarden on for myself. The sandbox is made to keep an agent away from such files. Guard mode alone would not have
+helped, because the command was inside a script. The accident also showed that AgentWarden misread this command. Now it reads it correctly, and
+always blocks a command that deletes a whole drive. **[The whole story](docs/WHY.md)**
+
 ## Two kinds of protection
 
 | | Guard mode | Sandbox |

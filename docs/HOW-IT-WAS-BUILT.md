@@ -40,6 +40,11 @@ Git that is 41 commits before the event, and about 280 more until the morning of
 - **A security test that switched off security.** After about 14 runs of the attack lab, AgentWarden had forgotten the real session of the
   AI tool. A push to a new address was then no longer asked about. Now test sessions cannot push out real ones.
 
+## The worst mistake
+
+On December 24 a test really ran delete commands on my PC, and one of them deleted 95 GB of my own files. The danger of such a test had been
+written down days before (the first of the three problems above), and it was built all the same. [What happened, and what changed](WHY.md).
+
 ## The audit on December 23
 
 <!-- POLISH-ROUND: check against what was really merged; add how many of the 101 findings were fixed -->
