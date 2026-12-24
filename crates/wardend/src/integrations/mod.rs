@@ -31,7 +31,7 @@ mod places;
 mod projects;
 mod shell;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -723,14 +723,16 @@ fn list_with(env: &Env, program: Option<&Path>) -> (Vec<Value>, Vec<(&'static st
 
 /// Records `integration.broken` once per problem, not on every look at the list.
 fn report_broken(app: &App, broken: Vec<(&'static str, &'static str, Problem)>) {
-    static REPORTED: OnceLock<Mutex<HashMap<&'static str, String>>> = OnceLock::new();
-    let mut reported = REPORTED.get_or_init(Default::default).lock().unwrap();
-    reported.retain(|id, _| broken.iter().any(|(b, _, _)| b == id));
+    // (By data folder: in the tests, several services share one process.)
+    static REPORTED: Mutex<BTreeMap<(PathBuf, &'static str), String>> = Mutex::new(BTreeMap::new());
+    let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+    reported.retain(|(data, id), _| *data != app.data || broken.iter().any(|(b, _, _)| b == id));
     for (id, name, problem) in broken {
-        if reported.get(id) == Some(&problem.what) {
+        let key = (app.data.clone(), id);
+        if reported.get(&key) == Some(&problem.what) {
             continue;
         }
-        reported.insert(id, problem.what.clone());
+        reported.insert(key, problem.what.clone());
         app.record(
             Draft::new("integration", "integration.broken", "daemon")
                 .resource(name)
