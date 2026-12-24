@@ -216,8 +216,7 @@ impl Look<'_> {
                         let to = a.strip_prefix("--directory=").or_else(|| a.strip_prefix("-C").filter(|dir| !dir.is_empty()));
                         let moves = a == "--directory" || (short && a.ends_with('C'));
                         let takes = moves || a.strip_prefix("--").is_some_and(|n| NAMES.contains(&n)) || (short && (a.ends_with(['f', 'T', 'X', 'b', 'g', 'I', 'K', 'N', 'V', 'H', 'L', 'F']) || (k == 1 && a.contains('f'))));
-                        // (A longer one is no path any more.)
-                        if let Some(to) = to.or_else(|| args.get(k).filter(|_| moves).map(String::as_str)).filter(|_| folder.len() < 4_000) {
+                        if let Some(to) = to.or_else(|| args.get(k).filter(|_| moves).map(String::as_str)).filter(|to| self.vars.spend(folder.len() + to.len())) {
                             folder = under(&folder, to);
                         }
                         k += usize::from(takes);
@@ -298,6 +297,27 @@ impl Look<'_> {
         self.deleted_from_a_list(&files);
     }
 
+    /// `Write-Host (gi x).Delete()`, `return $p.Kill()`: what is called on an object among the words
+    /// of another command. `listed`: what the commands in brackets list. True: it ends a program.
+    pub(super) fn called_on_an_object(&mut self, seg: &Seg, listed: &HashMap<usize, Vec<String>>) -> bool {
+        let mut ends = false;
+        for (k, w) in seg.words.iter().enumerate().skip(1) {
+            if !w.starts_with(['$', '[']) || seg.marks.get(k).is_some_and(|m| m.text) {
+                continue;
+            }
+            let lower = w.to_ascii_lowercase();
+            ends |= [".kill(", ".terminate(", ".closemainwindow("].iter().any(|m| lower.contains(m));
+            let Some(object) = lower.find(".delete(").map(|at| &w[..at]) else { continue };
+            let files = match seg.brackets.iter().find(|(n, text, _)| *n == k && object.starts_with(text.as_str())) {
+                Some((_, _, by)) => listed.get(by).cloned().unwrap_or_default(),
+                None => self.filled(object),
+            };
+            let files: Vec<&String> = files.iter().filter(|f| f.as_str() != object && self.norm(f).is_some()).collect();
+            self.deleted_from_a_list(&files);
+        }
+        ends
+    }
+
     /// The files are deleted one by one, and something may still pick among them.
     pub(super) fn deleted_from_a_list(&mut self, files: &[&String]) {
         let from = self.found.deletes.targets.len();
@@ -326,18 +346,21 @@ fn run_by_netcat(args: &[String]) -> Vec<String> {
 
 /// Whether a command is a shell that runs what it is sent: `/bin/bash -i`. (`bash x.sh` runs that.)
 fn is_a_shell(code: &str) -> bool {
-    let words: Vec<&str> = code.split_whitespace().map(|w| w.trim_matches(['"', '\''])).take(12).collect();
-    let Some(k) = words.iter().take(4).position(|w| {
+    let words: Vec<&str> = code.split_whitespace().map(|w| w.trim_matches(['"', '\''])).collect();
+    let shell = |w: &&str| {
         let p = program(w);
         SHELLS.contains(&p.as_str()) || matches!(p.as_str(), "cmd" | "powershell" | "pwsh" | "ash" | "python" | "python3" | "perl" | "ruby" | "node")
-    }) else {
-        return false;
     };
-    let options = &words[k + 1..];
-    match options.iter().position(|w| *w == "-c") {
-        Some(c) => is_a_shell(&options[c + 1..].join(" ")),
-        None => options.iter().all(|w| w.starts_with(['-', '2', '0', '>', '<', '&']) || (program(words[k]) == "cmd" && w.starts_with('/'))),
+    // `sh -c "exec sh"`: the last one counts.
+    let mut rest = words.as_slice();
+    while let Some(k) = rest.iter().position(shell) {
+        let (first, options) = (rest[k], &rest[k + 1..]);
+        let Some(c) = options.iter().position(|w| *w == "-c") else {
+            return options.iter().all(|w| w.starts_with(['-', '2', '0', '>', '<', '&']) || (program(first) == "cmd" && w.starts_with('/')));
+        };
+        rest = &options[c + 1..];
     }
+    false
 }
 
 /// `x` as seen from the folder `dir`.
