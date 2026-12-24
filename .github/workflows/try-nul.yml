@@ -1,0 +1,43 @@
+# Temporary: who may open the NUL device on GitHub's Windows machines? (Reads it, changes nothing.)
+name: Try nul
+on:
+  push:
+    branches: [unix-tests]
+    paths: [.github/workflows/try-nul.yml]
+permissions:
+  contents: read
+jobs:
+  nul:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022, windows-11-arm]
+    name: nul ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - shell: powershell
+        run: |
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, ProductType | Format-List | Out-String).Trim()
+          whoami /groups /fo csv /nh | Select-String 'S-1-5-32-544|S-1-16-' | ForEach-Object { $_.Line }
+          "EnableLUA: " + (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
+          Add-Type -TypeDefinition @'
+          using System; using System.Runtime.InteropServices; using System.Text;
+          public static class Sd {
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sa, uint d, uint f, IntPtr t);
+            [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+            [DllImport("advapi32.dll", SetLastError=true)] static extern uint GetSecurityInfo(IntPtr h, int type, uint what, IntPtr o, IntPtr g, IntPtr d, IntPtr s, out IntPtr sd);
+            [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, uint what, out IntPtr s, out uint len);
+            public static string Of(string name) {
+              IntPtr h = CreateFileW(name, 0x20000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+              if (h == new IntPtr(-1)) return "cannot open: " + Marshal.GetLastWin32Error();
+              IntPtr sd; uint e = GetSecurityInfo(h, 1, 0x17, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+              if (e != 0) { CloseHandle(h); return "error " + e; }
+              IntPtr s; uint n; string r = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x17, out s, out n) ? Marshal.PtrToStringUni(s) : "cannot convert";
+              CloseHandle(h); return r;
+            }
+          }
+          '@
+          "NUL:   " + [Sd]::Of('\\.\NUL')
+          "pipes: " + [Sd]::Of('\\.\pipe\')
+          Get-Service docker, vmcompute, hns -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String
