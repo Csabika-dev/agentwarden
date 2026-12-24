@@ -806,7 +806,7 @@ fn a_flagged_file_with_an_unusual_name_is_remembered_too() {
     // The next session there starts with questions. On screen the name is cleaned.
     let hit = begin(&app, &sh, &rx, "s2", "codex", &p).expect("the project is remembered");
     assert_eq!(hit.effect, Effect::Taint);
-    assert!(hit.plain.contains("found hidden instructions in a_b _x.md here"), "{}", hit.plain);
+    assert!(hit.plain.contains("found hidden instructions in \"a_b _x.md\" here"), "{}", hit.plain);
     // A shared list carries only names that another AgentWarden would take in.
     assert_eq!(sh.store.lock().unwrap().export(Utc::now())["entries"][0]["files"], json!([]));
     let _ = std::fs::remove_dir_all(&base);
@@ -936,6 +936,28 @@ fn a_session_start_check_is_not_lost_and_a_risky_step_asks_while_it_is_pending()
     let s4 = view("s4", "codex", &p);
     Memory.session_started(&app, &s4);
     assert!(opinion(&app, &s4, delete(), &risky(Category::Delete)).is_none());
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&app.data);
+}
+
+/// Without a project folder a sandboxed agent works in the sandbox's own empty workspace.
+/// That is no project: nothing about it is looked up or remembered.
+#[test]
+fn a_sandbox_without_a_project_is_no_session() {
+    let app = test_app_for("memory-workspace");
+    let (sh, rx) = open(&app, Duration::ZERO);
+    let base = scratch("workspace");
+    let ws = project(&base, "workspace", None, &[("README.md", BAD)]);
+    let sb = "sbempty0001";
+    let drive = |what: &str| Draft::new("tool", "tool.project_drive", "daemon").sandbox(sb).details(json!({ "drive": "P:", (what): ws }));
+    assert!(feed(&app, &sh, &rx, drive("workspace")).is_empty());
+    assert!(sh.sessions.lock().unwrap().map.is_empty() && !session_checked(&app, sb));
+    let found = || Draft::new("tool", "tool.injection", "hook").sandbox(sb).agent("claude-code").severity(Severity::High).details(json!({ "source": "file", "path": ws.join("README.md"), "kinds": ["hidden_comment"] }));
+    feed(&app, &sh, &rx, found());
+    assert!(entries(&sh).is_empty() && events(&app, "memory.recorded").is_empty());
+    // The same folder as a project is one.
+    feed(&app, &sh, &rx, drive("project"));
+    assert!(session_checked(&app, sb));
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_dir_all(&app.data);
 }

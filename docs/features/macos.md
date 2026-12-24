@@ -65,6 +65,7 @@ Not tried, because GitHub's Macs have nobody in front of them:
 - How the notification looks. macOS may list it under **Script Editor**, the program that `osascript` belongs to.
 - What macOS itself asks, for example whether AgentWarden may look into your Documents, Desktop or Downloads. If you say no
   there, AgentWarden cannot save files in these folders. Its question before a delete then says that it cannot undo it.
+  And it does not see a project there that [switches Claude Code's checks off](integrations.md#claude-code-without-agentwarden).
 
 ## The sandbox
 

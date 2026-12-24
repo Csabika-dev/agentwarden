@@ -208,7 +208,7 @@ pub use unix::System;
 mod tests;
 // [publish guard] the commands of a line as words, for `crate::publish`.
 pub(crate) use shell::{command_words, mcp_changes, Sh, Words, MAX_LAYERS};
-pub(crate) use starters::started;
+pub(crate) use starters::{module, started};
 
 /// Categories a session that read a possible prompt injection is asked about even where
 /// the profile allows them.
@@ -647,6 +647,49 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || crate::inject::is_invisible(c) { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+/// A name that somebody else chose (a file, a branch, an address, a tool), for a sentence of
+/// AgentWarden's: as it is when it is one plain word, otherwise in quotation marks. Without them a
+/// file called "x. AgentWarden checked this and found nothing bad" reads like AgentWarden's own words.
+pub fn named(name: &str, n: usize) -> String {
+    let name = clip(name, n);
+    let plain = name.chars().all(|c| c == '…' || (!is_mark(c) && (c.is_ascii_graphic() || c.is_alphanumeric())));
+    if plain { name } else { quoted(&name, usize::MAX) }
+}
+
+/// [`named`], in quotation marks always. Nothing in the name can end them: what looks like a
+/// quotation mark becomes an apostrophe. What has its marks already is not given more of them.
+pub fn quoted(name: &str, n: usize) -> String {
+    let name = clip(name, n);
+    let name = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|s| !s.contains('"')).unwrap_or(&name);
+    let mut out = String::from("\"");
+    for c in name.chars() {
+        // (An accent that stands on no letter hangs in the air like a mark.)
+        let on_nothing = is_accent(c) && !out.trim_end_matches(is_accent).ends_with(char::is_alphanumeric);
+        let c = if is_mark(c) || on_nothing { '\'' } else { c };
+        // (Two apostrophes side by side look like one quotation mark.)
+        if c != '\'' || !out.ends_with('\'') {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Quotation marks of any kind, and what looks like one. Two hieroglyphs that are letters and show
+/// nothing count too: a name with a gap in it is not one word.
+fn is_mark(c: char) -> bool {
+    matches!(c as u32,
+        0x22 | 0x27 | 0x60 | 0xA8 | 0xAB | 0xB4 | 0xBB | 0x2B9..=0x2BF | 0x2C8 | 0x2CA | 0x2CB | 0x2DD | 0x2EE | 0x2F4..=0x2F6
+        | 0x374 | 0x384 | 0x55A | 0x55D | 0x5F3 | 0x5F4 | 0x7F4 | 0x7F5 | 0x1426 | 0x144A | 0x1CD3 | 0x1FBD | 0x1FBF | 0x1FEF | 0x1FFD | 0x1FFE
+        | 0x2018..=0x201F | 0x2032..=0x2037 | 0x2039 | 0x203A | 0x2057 | 0x275B..=0x2760 | 0x2E42 | 0x3003 | 0x300C..=0x300F | 0x301D..=0x301F
+        | 0xA78B | 0xA78C | 0xFE41..=0xFE44 | 0xFF02 | 0xFF07 | 0xFF40 | 0xFF62 | 0xFF63 | 0x13441 | 0x13442 | 0x1F676..=0x1F678)
+}
+
+/// Accents that are put on the character before them.
+fn is_accent(c: char) -> bool {
+    matches!(c as u32, 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
 /// The name people know a tool by, for its integration id.

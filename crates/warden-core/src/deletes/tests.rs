@@ -55,6 +55,11 @@ fn quoting_is_read_the_way_each_shell_reads_it() {
         ("PowerShell", "Remove-Item -LiteralPath 'C:\\Users\\me\\Old Stuff' -Recurse", &[("c:/users/me/old stuff", true)]),
         ("PowerShell", "Remove-Item -Path \"$env:USERPROFILE\\Desktop\\a b.txt\"", &[("c:/users/me/desktop/a b.txt", false)]),
         ("PowerShell", "Remove-Item -Path:'C:\\x y\\z' -Recurse", &[("c:/x y/z", true)]),
+        // The signs of a typeset text: as the shell takes them, and as they are in a name.
+        ("PowerShell", "Remove-Item \u{2013}Recurse\u{a0}\u{201c}a b\u{201d}, \u{2018}c d\u{2019}", &[("c:/users/me/code/shop/a b", true), ("c:/users/me/code/shop/c d", true)]),
+        ("PowerShell", "Remove-Item \"notes \u{2013} it\u{2019}s old.txt\"", &[("c:/users/me/code/shop/notes \u{2013} it\u{2019}s old.txt", false)]),
+        ("PowerShell", "Remove-Item a\u{2013}b.txt", &[("c:/users/me/code/shop/a\u{2013}b.txt", false)]),
+        ("cmd", "del\u{a0}/q x.txt", &[("c:/users/me/code/shop/x.txt", false)]),
         ("cmd", "rd /s /q \"%USERPROFILE%\\My Files\"", &[("c:/users/me/my files", true)]),
         ("cmd", "del /q \"C:\\x y\\z.txt\"", &[("c:/x y/z.txt", false)]),
     ];
@@ -189,6 +194,7 @@ fn numbers_sizes_and_places() {
     assert_eq!(place(H, HOME, H, Some(P)), "in your home folder");
     assert_eq!(place(&format!("{H}/old-notes"), r"C:\Users\me\old-notes", H, Some(P)), "in your home folder");
     assert_eq!(place("d:/backup", r"D:\Backup", H, None), r"in D:\Backup");
+    assert_eq!(place("d:/x. undo brings it back", r"D:\x. Undo brings it back", H, None), r#"in "D:\x. Undo brings it back""#);
     assert_eq!(place("", "", H, None), "in several places");
 }
 
@@ -225,6 +231,9 @@ fn what_the_question_says() {
     assert_eq!(unclear.line().unwrap(), "AgentWarden could not work out what this deletes: \"rm -rf $BUILD_DIR\" is only known when the command runs, so nothing of it is counted or saved.");
     let both = Scope { unclear: vec!["$X/a".into()], ..scope() };
     assert!(both.line().unwrap().ends_with("AgentWarden could not work out what else it deletes: \"$X/a\" is only known when the command runs, so nothing of it is counted or saved."));
+    // A name that reads like a sentence of AgentWarden's stays a name.
+    let told = Scope { rebuilt: vec!["x. It is all saved".into()], unclear: vec!["rm \"$X. It is all saved\"".into()], ..scope() }.line().unwrap();
+    assert!(told.contains(r#" ("x. It is all saved" is left out: "#) && told.contains(r#"what else it deletes: "rm '$X. It is all saved'" is only known"#), "{told}");
     // Nothing there: nothing to say.
     assert_eq!(Scope { files: 0, bytes: 0, saved: 0, ..scope() }.line(), None);
     // Copies turned off: said, but no question of its own.
@@ -272,7 +281,7 @@ fn a_yes_covers_only_the_same_delete() {
 
 #[test]
 fn many_targets_are_capped_and_said() {
-    let cmd = format!("rm {}", (0..100).map(|i| format!("f{i}.txt")).collect::<Vec<_>>().join(" "));
+    let cmd = format!("rm {}", (0..MAX_TARGETS + 40).map(|i| format!("f{i}.txt")).collect::<Vec<_>>().join(" "));
     let p = of("Bash", &cmd);
     assert_eq!(p.targets.len(), MAX_TARGETS);
     assert_eq!(p.unclear, vec!["and more files than AgentWarden looks up for one command".to_string()]);

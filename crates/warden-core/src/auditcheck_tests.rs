@@ -628,6 +628,67 @@ fn several_findings_and_one_answer() {
 }
 
 #[test]
+fn a_file_that_was_taken_away_is_a_finding_although_no_entry_is_missing() {
+    let mut r = Runs::new();
+    let write = |r: &Runs| drop(r.log().record(Draft::new("process", "process.start", "test")));
+    r.start(10);
+    std::fs::remove_file(&r.path).unwrap();
+    write(&r);
+    let found = r.verdict();
+    assert_eq!((found.state, found.kind, found.from_seq, found.to_seq, found.gap(), found.put_back()), (State::Mismatch, Some("put_back"), None, None, false, true), "{found:?}");
+    assert!(found.sentence.starts_with("While AgentWarden was running, the file of its activity record was deleted, moved or replaced (noticed on ")
+        && found.sentence.contains("). AgentWarden still had it open and wrote it again, so no entry is missing. A clean-up program "), "{}", found.sentence);
+    let key = found.key.clone().unwrap();
+    // As with everything else that the log noticed itself: over any number of starts, and no
+    // closing fingerprint explains it, not even one of the record right before it.
+    r.out.0.lock().unwrap().push(parse_anchor(&anchor_text(SHUTDOWN, 11, &r.log().query(&crate::audit::Filter::default()).iter().find(|e| e.seq == 11).unwrap().hash, MINE), Utc::now()).unwrap());
+    for _ in 0..2 {
+        r.stop().start(1);
+        let v = r.verdict();
+        assert_eq!((v.state, v.key.as_deref(), v.explained.len(), &v.sentence), (State::Mismatch, Some(key.as_str()), 0, &found.sentence));
+    }
+    // A start that finds no head file is less certain, so it waits for its turn.
+    r.kill().head(None).start(1);
+    let v = r.verdict();
+    assert!(v.put_back() && v.also.is_empty() && v.notes.iter().any(|n| n.contains("the small file that remembers where the record ends was missing")), "{v:?}");
+    r.answer(KNOWN_ACTION, serde_json::json!({ "key": key }));
+    let v = r.verdict();
+    assert_eq!((v.state, v.kind, v.past.len(), v.past[0].put_back(), v.past[0].certain()), (State::Unclear, Some("no_head"), 1, true, false), "{v:?}");
+    r.answer(KNOWN_ACTION, serde_json::json!({ "key": v.key }));
+    assert_eq!((r.verdict().state, r.verdict().past.len()), (State::Intact, 2));
+
+    // Only the small file, twice; and then entries that are certainly missing: those come first,
+    // and one answer is enough.
+    std::fs::remove_file(r.path.with_extension("head")).unwrap();
+    write(&r);
+    r.stop().start(1);
+    std::fs::remove_file(r.path.with_extension("head")).unwrap();
+    write(&r);
+    let v = r.verdict();
+    assert!(v.put_back() && v.also.len() == 1 && v.sentence.contains("the small file that remembers where its activity record ends was deleted") && v.sentence.contains("Something like that was also found on "), "{v:?}");
+    r.kill();
+    let n = r.lines().len();
+    r.keep(n - 1).start(1);
+    let v = r.verdict();
+    assert_eq!((v.state, v.kind, v.also.len()), (State::Mismatch, Some("cut"), 1), "{v:?}");
+}
+
+/// It was emptied as well: then the file that is still open does not have them either.
+#[test]
+fn a_file_that_was_emptied_and_taken_away_is_not_called_complete() {
+    let mut r = Runs::new();
+    r.start(10);
+    r.keep(4);
+    std::fs::remove_file(&r.path).unwrap();
+    r.log().record(Draft::new("process", "process.start", "test"));
+    let v = r.verdict();
+    assert_eq!((v.state, v.kind, v.from_seq), (State::Mismatch, Some("order"), Some(11)), "{v:?}");
+    r.answer(KNOWN_ACTION, serde_json::json!({ "key": v.key }));
+    let v = r.verdict();
+    assert!(v.gap() && v.known.is_none() && v.sentence.contains("A part of it had been removed before that. AgentWarden wrote the rest again, so entries are missing."), "{v:?}");
+}
+
+#[test]
 fn a_changed_entry_is_not_hidden_by_missing_ones() {
     let mut r = Runs::new();
     r.start(10).kill().keep(6).start(3).kill();

@@ -103,7 +103,7 @@ fn the_question_says_which_package_it_looks_like() {
         let q = ask("npm install lodahs", level);
         assert_eq!(q.title(), "Claude Code wants to install \"lodahs\", almost the name of the well-known package \"lodash\"");
         assert_eq!(q.reasons, ["Fake packages use such names."]);
-        assert_eq!(q.text(), "Claude Code wants to install \"lodahs\", almost the name of the well-known package \"lodash\": npm install lodahs. Fake packages use such names.");
+        assert_eq!(q.text(), "Claude Code wants to install \"lodahs\", almost the name of the well-known package \"lodash\": \"npm install lodahs\". Fake packages use such names.");
     }
     let q = ask("npm i lodahs expresss reac", "casual");
     assert_eq!(q.action, "install \"lodahs\" and \"expresss\", almost the names of the well-known packages \"lodash\" and \"express\" (and 1 more like them)");

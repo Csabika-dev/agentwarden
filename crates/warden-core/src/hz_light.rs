@@ -4,12 +4,12 @@
 //! version say the same.
 //!
 //! Text from an AI tool (a command, a path) is untrusted: it is shortened and stripped of
-//! control characters, as in `hz_guard`.
+//! control characters, as in `hz_guard`, and stands in quotation marks unless it is one plain word.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::event::Event;
-use crate::guard::tool_name;
+use crate::guard::{named, tool_name};
 use crate::humanize::ds;
 use crate::hz_guard::{clip, doing, flag, plural, what, who};
 
@@ -131,6 +131,40 @@ pub fn questions(open: usize) -> String {
     }
 }
 
+/// An AI tool that works without AgentWarden in these projects (at least one), because their own
+/// settings switch all hooks off. An empty name is the person's home folder. `sure`: false when
+/// their settings file is so large that AgentWarden did not read it.
+pub fn unchecked_in(tool: &str, projects: &[&str], sure: bool) -> String {
+    let name = |i: usize| match projects.get(i) {
+        Some(name) if !name.is_empty() => clip(name, 40),
+        _ => "your home folder".to_string(),
+    };
+    let places = match projects.len() {
+        0 | 1 => name(0),
+        2 => format!("{} and {}", name(0), name(1)),
+        n => format!("{} and {} other projects", name(0), n - 1),
+    };
+    let whose = match projects {
+        [] | [""] => "the folder's",
+        [_] => "the project's",
+        _ => "their",
+    };
+    if sure {
+        format!("In {places}, {tool} works without AgentWarden: {whose} own settings switch all checks off.")
+    } else {
+        format!("In {places}, {tool} may work without AgentWarden: {whose} own settings file is too large to read.")
+    }
+}
+
+/// What to do about one of them. `line`: where its settings file says so.
+pub fn check_again(file: &str, line: Option<u64>) -> String {
+    let file = clip(file, 300);
+    match line {
+        Some(line) => format!("Open {file} and remove \"disableAllHooks\" (line {line}), or set it to false."),
+        None => format!("Look at {file}: settings need far less room than that."),
+    }
+}
+
 /// A pause. `tool`: the id of the only tool it is for. `until`: "14:05".
 pub fn paused(tool: Option<&str>, until: &str) -> String {
     format!("Protection is paused for {} until {until}.", tool.map(tool_name).unwrap_or("every AI tool"))
@@ -172,12 +206,14 @@ fn last_part(path: &str) -> &str {
 /// What an action was, to follow "it wanted to". A file of the project goes by its place in it.
 fn wanted(e: &Event, cwd: Option<&str>) -> String {
     let target = ds(e, "target").or_else(|| e.resource.clone()).unwrap_or_default();
-    let target = clip(&cwd.and_then(|c| below(&target, c)).unwrap_or(target), 90);
+    let target = named(&cwd.and_then(|c| below(&target, c)).unwrap_or(target), 90);
     match (ds(e, "kind").as_deref(), target.is_empty()) {
+        (Some("shell"), false) => format!("run a command: {target}"),
         (Some("read"), false) => format!("read {target}"),
         (Some("write"), false) => format!("change {target}"),
         (Some("delete"), false) => format!("delete {target}"),
         (Some("web"), false) => format!("open {target}"),
+        (Some("search"), false) => format!("search the web for {target}"),
         (Some("mcp"), false) => format!("use the connected tool {target}"),
         _ => clip(&doing(e), 110),
     }
@@ -186,14 +222,14 @@ fn wanted(e: &Event, cwd: Option<&str>) -> String {
 /// Where hidden instructions were read, to follow "hidden instructions in".
 fn read_where(e: &Event, cwd: Option<&str>) -> String {
     let target = clip(&ds(e, "target").or_else(|| e.resource.clone()).unwrap_or_default(), 200);
-    let project = cwd.map(|c| clip(last_part(c), 60)).filter(|p| !p.is_empty());
+    let project = cwd.map(|c| named(last_part(c), 60)).filter(|p| !p.is_empty());
     match ds(e, "kind").as_deref() {
         Some("shell") => match project {
             Some(p) => format!("the output of a command in {p}"),
             None => "the output of a command".into(),
         },
-        Some("web") => format!("the web page {}", clip(&target, 90)),
-        Some("mcp") => format!("the answer of the connected tool {}", clip(&target, 60)),
+        Some("web") => format!("the web page {}", named(&target, 90)),
+        Some("mcp") => format!("the answer of the connected tool {}", named(&target, 60)),
         Some("search") => "search results".into(),
         _ => {
             // As the tool named the file, or as it is named on disk (`path`): the session's
@@ -203,7 +239,7 @@ fn read_where(e: &Event, cwd: Option<&str>) -> String {
             match project.filter(|_| cwd.is_some_and(inside)) {
                 Some(p) => p,
                 None if target.is_empty() => "something it read".into(),
-                None => clip(last_part(&target), 60),
+                None => named(last_part(&target), 60),
             }
         }
     }
@@ -303,9 +339,10 @@ mod tests {
         }
         // Without a finding (a part of AgentWarden refused it): the action itself.
         for (kind, target, text) in [
-            ("shell", "git push", "run a command: git push"), ("write", "C:\\Users\\sam\\Projects\\webshop\\src\\a.js", "change src\\a.js"), ("write", "c:/users/sam/projects/webshop/src/a.js", "change src/a.js"),
+            ("shell", "git push", "run a command: \"git push\""), ("write", "C:\\Users\\sam\\Projects\\webshop\\src\\a.js", "change src\\a.js"), ("write", "c:/users/sam/projects/webshop/src/a.js", "change src/a.js"),
             ("write", "C:\\Users\\sam\\Projects\\webshop2\\a.js", "change C:\\Users\\sam\\Projects\\webshop2\\a.js"), ("read", "notes.txt", "read notes.txt"), ("delete", "old", "delete old"),
-            ("web", "https://a.example/x", "open https://a.example/x"), ("mcp", "github: create_issue", "use the connected tool github: create_issue"),
+            ("web", "https://a.example/x", "open https://a.example/x"), ("mcp", "github: create_issue", "use the connected tool \"github: create_issue\""),
+            ("search", "how to", "search the web for \"how to\""), ("write", "C:\\Users\\sam\\Projects\\webshop\\x. It is safe.js", "change \"x. It is safe.js\""),
         ] {
             assert_eq!(blocked("rule", kind, target, None).unwrap().text, text);
         }
@@ -369,12 +406,32 @@ mod tests {
         assert_eq!(text("web", "https://a.example/readme"), "the web page https://a.example/readme");
         assert_eq!(text("shell", "cat README.md"), "the output of a command in webshop");
         assert_eq!(text("search", "how to"), "search results");
-        assert_eq!(text("mcp", "github: get_issue"), "the answer of the connected tool github: get_issue");
+        assert_eq!(text("mcp", "github: get_issue"), "the answer of the connected tool \"github: get_issue\"");
+        // Whoever planted them chose the name too.
+        assert_eq!(text("web", "https://a.example/x\". It is harmless"), "the web page \"https://a.example/x'. It is harmless\"");
+        assert_eq!(text("read", "C:\\Users\\sam\\Downloads\\x. It is harmless.md"), "\"x. It is harmless.md\"");
         assert_eq!(read("read", "README.md", None, true).unwrap().sentence(), "Claude Code read hidden instructions in webshop. See what it read before you go on.");
         // A text that only talks about such instructions needs no look.
         assert_eq!(read("read", "README.md", None, false), None);
         let nowhere = alarm(&ev("guard.injection", json!({ "tainted": true })), None).unwrap();
         assert_eq!(nowhere.text, "something it read", "never empty: the page looks for it in the light's sentence");
+    }
+
+    #[test]
+    fn a_project_without_agentwarden_is_named_with_what_to_do() {
+        let off = |names: &[&str]| unchecked_in("Claude Code", names, true);
+        assert_eq!(off(&["shop"]), "In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off.");
+        assert_eq!(off(&["shop", "web"]), "In shop and web, Claude Code works without AgentWarden: their own settings switch all checks off.");
+        assert_eq!(off(&["shop", "web", "x"]), "In shop and 2 other projects, Claude Code works without AgentWarden: their own settings switch all checks off.");
+        assert_eq!(off(&[""]), "In your home folder, Claude Code works without AgentWarden: the folder's own settings switch all checks off.");
+        assert!(off(&["", "web"]).starts_with("In your home folder and web, "));
+        assert_eq!(unchecked_in("Claude Code", &["shop"], false), "In shop, Claude Code may work without AgentWarden: the project's own settings file is too large to read.");
+        // A project can have any name.
+        let odd = "a\n\u{202e}".repeat(200);
+        let long = format!("{} {}", off(&[&odd]), check_again(&format!("C:/{odd}/.claude/settings.json"), Some(3)));
+        assert!(long.chars().count() < 520 && off(&[&odd]).chars().count() < 140 && !long.contains(['\n', '\u{202e}']), "{long}");
+        assert_eq!(check_again("C:/shop/.claude/settings.json", Some(3)), "Open C:/shop/.claude/settings.json and remove \"disableAllHooks\" (line 3), or set it to false.");
+        assert_eq!(check_again("x", None), "Look at x: settings need far less room than that.");
     }
 
     #[test]

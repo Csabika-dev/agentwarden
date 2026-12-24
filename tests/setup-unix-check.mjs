@@ -48,7 +48,8 @@ for (const d of ['agent', 'skills']) cpSync(join(repo, d), join(src, d), { recur
     const names = Object.fromEntries([...code.matchAll(/const (\w+): &str = "([^"]+)";/g)].map(m => [m[1], m[2]]));
     for (const [, name, by] of code.matchAll(/\b(?:data|data_dir)\.join\((?:"([\w.-]+)"|([A-Z]+))\)/g)) made.add(name ?? names[by]);
   }
-  for (const n of ['agent', 'home', undefined]) made.delete(n);   // folders of the unit tests
+  // Folders of the unit tests, and the mark of the demo's own folder, which Demo.ps1 makes and removes.
+  for (const n of ['agent', 'home', '.agentwarden-demo', undefined]) made.delete(n);
   const forgotten = [...made].filter(n => !deletes.some(d => d === n || (d.endsWith('*') && n.startsWith(d.slice(0, -1)))));
   check(made.size > 20 && forgotten.length === 0, 'setup.sh knows everything that the service puts into its data folder', `${[...made].sort().join(' ')}\nforgotten: ${forgotten.join(' ')}`);
 }

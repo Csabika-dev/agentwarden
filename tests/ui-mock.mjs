@@ -56,7 +56,7 @@ const CATEGORIES = [
 const FROM_DOCS = "Built from the tool's documentation; not yet tested with the real program.";
 const TOOLS = [
   { id: 'claude-code', name: 'Claude Code', best_level: 'full', restart_hint: "Claude Code normally picks the change up at once. Type /hooks in Claude Code to see AgentWarden's entries.",
-    limits: ['A file you mention with @ goes into the conversation without a check.', "A project's own settings can switch all hooks off, and so does starting Claude Code with --bare."], files: ['C:\\Users\\sam\\.claude\\settings.json', 'C:\\Users\\sam\\.claude\\skills\\agentwarden-safety\\SKILL.md'] },
+    limits: ['A file you mention with @ goes into the conversation without a check.', "A project's own settings can switch all checks off. The light says so once AgentWarden knows the project: after a first start in a new folder that can take a moment."], files: ['C:\\Users\\sam\\.claude\\settings.json', 'C:\\Users\\sam\\.claude\\skills\\agentwarden-safety\\SKILL.md'] },
   { id: 'codex', name: 'Codex', best_level: 'partial', restart_hint: "If Codex is open, close it and start it again: it then asks you to review AgentWarden's hooks. Until you approve them, Codex skips the check.",
     checks: ['Codex was found on this PC.', 'Tried with the real Codex 0.180.0 in a Windows terminal, with a stand-in for the AI. The desktop app and the editor extension use the same settings, but were not tried.', 'Codex 0.180.0 was found.'],
     limits: ["Codex's built-in web search runs on OpenAI's servers and is neither checked nor looked at.", 'Codex skips the check until you approve it in /hooks, and again after every change to it.'], files: ['C:\\Users\\sam\\.codex\\hooks.json'] },
@@ -73,7 +73,7 @@ const checked = t => t.level === 'full' || t.level === 'partial';
 const tool = (id, status, extra = {}) => {
   const t = TOOLS.find(x => x.id === id);
   return { icon: id, installed: status !== 'not_installed', status: t.best_level === 'none' ? 'not_supported' : status, checks: t.built_from_docs ? [FROM_DOCS] : [], skill: status === 'protected', ...t,
-    level: status === 'protected' ? t.best_level : 'none', update: null,
+    level: status === 'protected' ? t.best_level : 'none', update: null, gap: null, unchecked: [],
     next_step: status === 'needs_attention' ? "Open Codex, type /hooks and approve AgentWarden's entries. Until then Codex skips the check." : status === 'off' ? 'Click Protect to let AgentWarden check what it does.' : null, ...extra };
 };
 /** What Protect would write, in the shape of POST /api/integrations/<id>/preview. */
@@ -145,14 +145,26 @@ const CALLED = {
 };
 const alarmed = (kind, text, session, more = 0, who = 'Claude Code') => ({ light: kind === 'unanswered' ? 'yellow' : 'red', alarm: { kind, tool_name: who, text, session, more },
   light_reason: (/^[A-Z].*\.$/.test(text) ? text : CALLED[kind](who, text)) + (more ? ` And ${more} more.` : '') });
+/** A project whose own settings switch all hooks off, as the service lists it with the tool. */
+const without = (name, extra = {}) => ({ name, folder: `C:\\Users\\sam\\Projects\\${name}`, file: `C:\\Users\\sam\\Projects\\${name}\\.claude\\settings.json`, line: 3, on_purpose: false, ...extra });
+/** The light when a tool, or one in some projects, works without AgentWarden (`concern` in wardend/src/integrations/mod.rs). */
+function concern(tools) {
+  const t = tools.find(t => t.gap), off = tools.flatMap(t => (t.unchecked || []).filter(p => !p.on_purpose)), [first, second] = off;
+  if (t) return { problem: 'tool_off', what: t.gap, todo: t.next_step };
+  if (!first) return null;
+  const more = off.length > 2 ? ` and ${off.length - 1} other projects` : second ? ` and ${second.name}` : '';
+  return { problem: 'project_off', what: `In ${first.name}${more}, Claude Code works without AgentWarden: ${more ? 'their' : "the project's"} own settings switch all checks off.`,
+    todo: `Open ${first.file} and remove "disableAllHooks" (line ${first.line}), or set it to false.${more ? ' The Protection page lists the others.' : ''}` };
+}
 /** The light when nothing is called out, in the order of the service (`state` in wardend/src/guard/store.rs). */
 function calm(st, tools) {
-  const fix = tools.find(t => t.status === 'needs_attention'), n = st.protected.length, p = st.paused;
+  const fix = tools.find(t => t.status === 'needs_attention'), n = st.protected.length, p = st.paused, c = !st.pending && !p && concern(tools);
+  if (c) return { light: 'yellow', light_reason: `${c.what} ${c.todo}`, alarm: null, problem: c.problem, problem_stays: true, todo: c.todo };
   const [light, light_reason] = st.pending ? ['yellow', st.pending > 1 ? `${st.pending} questions are waiting for your answer.` : 'An AI tool has a question for you.']
     : p ? ['yellow', `Protection is paused for ${p.tool ? toolName(p.tool) : 'every AI tool'} until ${new Date(p.until).toTimeString().slice(0, 5)}.`]
     : fix ? ['yellow', `${fix.name} needs attention.`]
     : ['green', n ? `AgentWarden is checking ${n} AI tool${n === 1 ? '' : 's'}.` : 'No AI tool is protected yet.'];
-  return { light, light_reason, alarm: null, problem: null, problem_stays: false };
+  return { light, light_reason, alarm: null, problem: null, problem_stays: false, todo: null };
 }
 
 /** As the service cuts them out: one piece around every sign, so they overlap. */
@@ -310,6 +322,17 @@ function scenario(name) {
       }
       break;
     }
+    // Claude Code works without AgentWarden: in projects that switch all hooks off, or everywhere.
+    case 'project-off': case 'projects-off': case 'tool-off': {
+      sessions = [everyday(session('k3m9x2p0qa', 'claude-code', 'webshop', 'Add a shopping cart to the product page', 50, 25))]; Object.assign(st.today, { checked: 48 });
+      if (name === 'project-off') tools[0].unchecked = [without('shop')];
+      if (name === 'projects-off') tools[0].unchecked = [...['api', 'customer-portal-with-a-long-name', 'docs-site', 'mobile', 'reports'].map(n => without(n)), without('playground', { on_purpose: true }), without('huge', { line: null })];
+      if (name === 'tool-off') {
+        tools[0] = tool('claude-code', 'needs_attention', { gap: 'Claude Code works without AgentWarden: it ignores its settings file, because line 14 has a comma too many.', next_step: 'Open C:\\Users\\sam\\.claude\\settings.json and remove the last comma in line 14.' });
+        st.protected = [];
+      }
+      break;
+    }
     case 'paused':
       sessions = [everyday(session('p4u5s6e7dd', 'claude-code', 'webshop', 'Refactor the checkout', 90, 5))];
       st.paused = { until: later(42), tool: null };
@@ -347,7 +370,7 @@ function scenario(name) {
         act(19, 'read', 'C:\\Users\\samantha\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\abcdefgh.default-release-1234567890\\logins.json', 'block', 'no_answer', 'read the passwords saved in Firefox')];
       sessions = [s];
       // Stopped while AgentWarden was off: it belongs to no session. As long as the service lets a command get.
-      Object.assign(st, alarmed('blocked', 'run a command: powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\samantha.van.der.berg-oosterh…', '', 12)); st.pending = 1;
+      Object.assign(st, alarmed('blocked', 'run a command: "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\samantha.van.der.berg-oosterh…"', '', 12)); st.pending = 1;
       Object.assign(st.today, { checked: 123456, asked: 12, blocked: 3, injections: 1 });
       st.last = { seq: 5, ts: ago(4), tone: 'warning', summary: s.actions[1].summary, session: s.key };
       approvals = [question('ask-gd2', s.key, 'delete files outside the project, ' + 'and in a folder with a very long name '.repeat(7), 'Command: ' + 'x'.repeat(3000) + '\nThis session has a low trust score, so AgentWarden asks more often. If you say yes, this kind of action is allowed for the rest of this session.', { can_remember: true, scope: 'session', expires_in_s: 100 })];
@@ -554,10 +577,15 @@ function others(req, p, body) {
   if (p === '/api/auditcheck') return M.audit || { phase: 'done', finished: ago(5), source: 'the Windows event log', known: false, seen: false, verdict: { state: 'intact', key: null, sentence: 'The record is as AgentWarden wrote it.', records: 1234, matched: 12, notes: [] } };
   if (p === '/api/update' && opts.has('update')) return REFUSED(Number(opts.get('update')));
   if (p === '/api/update' && M.update) return M.update;
-  const t = (p.match(/^\/api\/integrations\/([^/]+)\/(preview|protect|unprotect)$/) || []);
+  const t = (p.match(/^\/api\/integrations\/([^/]+)\/(preview|protect|unprotect|on-purpose)$/) || []);
   if (t[1]) {
     const i = M.tools.findIndex(x => x.id === t[1]);
     if (t[2] === 'preview') return preview(M.tools[i], body);
+    if (t[2] === 'on-purpose') {
+      for (const x of M.tools[i].unchecked) if (body.folders.includes(x.folder)) x.on_purpose = body.on_purpose;
+      Object.assign(M.st, calm(M.st, M.tools));
+      return M.tools[i];
+    }
     protect([t[1]], t[2] === 'protect');
     return M.tools[i];
   }
@@ -575,7 +603,7 @@ function protect(ids, on) {
   // Codex waits for the person to approve the check in Codex itself.
   for (const id of ids) M.tools[M.tools.findIndex(x => x.id === id)] = tool(id, !on ? 'off' : id === 'codex' ? 'needs_attention' : 'protected', { strict: M.cfg.profile === 'strict' });
   M.st.protected = M.tools.filter(checked).map(t => t.id);
-  if (!M.st.alarm && !M.st.problem && !M.st.lockdown) Object.assign(M.st, calm(M.st, M.tools));
+  if (!M.st.alarm && (!M.st.problem || M.st.todo) && !M.st.lockdown) Object.assign(M.st, calm(M.st, M.tools));
 }
 
 http.createServer((req, res) => {
@@ -622,7 +650,7 @@ http.createServer((req, res) => {
     if (p === '/api/approvals') return json(res, 200, M.approvals);
     if (p.startsWith('/api/approvals/')) {
       M.approvals = M.approvals.filter(a => a.id !== p.split('/').pop()); M.st.pending = M.approvals.filter(a => a.kind === 'guard').length;
-      if (!M.st.alarm && !M.st.problem && !M.st.lockdown) Object.assign(M.st, calm(M.st, M.tools));
+      if (!M.st.alarm && (!M.st.problem || M.st.todo) && !M.st.lockdown) Object.assign(M.st, calm(M.st, M.tools));
       return json(res, 200, { ok: true });
     }
     if (p === '/api/events') return json(res, 200, second === 'off' && !M.cfg.local_ai.enabled ? [] : AI_EVENTS.filter(e => e.category === u.searchParams.get('category')));

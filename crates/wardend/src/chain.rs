@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use warden_core::chain::{self as rules, FileKind, FileScan, ItemKind, Level, Scope};
 use warden_core::event::{Draft, Severity};
-use warden_core::guard::{tainted_asks, Action, ActionKind, Assessment, Category, Finding as Risk, Rule};
+use warden_core::guard::{named, tainted_asks, Action, ActionKind, Assessment, Category, Finding as Risk, Rule};
 
 use crate::advise::{Advice, Adviser, Origin, SessionView};
 use crate::api::{Caller, Cred};
@@ -1277,6 +1277,15 @@ pub fn not_trusted(app: &AppRef, s: &SessionView) -> bool {
     mark_of(app, s).is_some()
 }
 
+/// The project folders this part knows: those the person marked as "not trusted", then those that
+/// were checked, the latest first. Memory only.
+pub fn known_projects(app: &AppRef) -> Vec<String> {
+    let Some(chain) = loaded(app) else { return vec![] };
+    let mut out: Vec<String> = chain.untrusted.read().unwrap().iter().map(|m| m.path.clone()).collect();
+    out.extend(chain.results.lock().unwrap().projects.iter().rev().map(|p| p.root.clone()));
+    out
+}
+
 /// The person's mark on a project, without the dashboard.
 #[cfg(test)]
 pub fn mark_for_test(app: &AppRef, folder: &Path, untrusted: bool) {
@@ -1317,7 +1326,7 @@ impl Adviser for ChainAdviser {
         Some(Advice {
             source: "chain",
             floor: Rule::Ask,
-            reason: format!("You marked this project ({}) as not trusted.", rules::clean(&name_of(Path::new(&marked.path)), 60)),
+            reason: format!("You marked this project ({}) as not trusted.", named(&name_of(Path::new(&marked.path)), 60)),
             key: format!("untrusted:{covers}"),
             evidence_seq: vec![marked.seq],
         })

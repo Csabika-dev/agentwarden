@@ -113,7 +113,9 @@ for you, when nobody answered one in time, when actions went unchecked, when
 something keeps Guard mode from working as you set it (your settings could not
 be read, the hook program could not be set up or a file it needs was missing,
 copies of changed files could not be kept, the activity record cannot be
-written), when Guard mode is paused, or when a protected tool needs attention;
+written), when Guard mode is paused, when a protected tool needs attention, or when
+Claude Code works without AgentWarden in one of your projects
+([why, and what to do](integrations.md#claude-code-without-agentwarden));
 **green** otherwise.
 
 The sentence next to it says which tool and what: "Claude Code was stopped: it
@@ -186,17 +188,22 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   program of another user that takes the port in just those seconds could then
   answer questions and end a lockdown until AgentWarden is started again.
 - **Without an answer.** Whatever goes wrong, the hook program prints nothing and
-  exits with 0, which every tool reads as "no opinion", so a problem in
-  AgentWarden never makes the AI tool unusable. One case is refused: AgentWarden
+  exits with 0, which the tools read as "no opinion", so a problem in
+  AgentWarden never makes the AI tool unusable. (Cursor can stop a step whose
+  hook prints nothing, so it is told to go on.) One case is refused: AgentWarden
   was asking you about an action, or still copying the files it changes, and the
   answer never came back; nobody said yes to that action. When the daemon took
   the call but gave no usable answer, the program runs the same rules itself and
   has Claude Code ask you about a delete or a risky step (in a mode where Claude
-  Code does not ask, it refuses). Every action that goes ahead without an answer,
-  and every result nobody looked at, leaves a line in `guard/offline.jsonl`, which
-  the daemon takes in and reports (`guard.missed`). At the start of a session in
-  Claude Code, Codex or Gemini CLI it prints one message for you when the daemon
-  is off. It is a console program on
+  Code does not ask, it refuses). In the other tools it refuses such a step. What
+  the program refuses by itself, also during a lockdown, it says in the tool's own
+  format on standard output, with exit code 0. Exit code 2 is not enough:
+  Antigravity goes on after it, and Windows PowerShell can turn it into 1, which
+  stops neither Grok nor older versions of Codex. Every action that goes ahead
+  without an answer, and every result nobody looked at, leaves a line in
+  `guard/offline.jsonl`, which the daemon takes in and reports (`guard.missed`).
+  At the start of a session in Claude Code, Codex or Gemini CLI it prints one
+  message for you when the daemon is off. It is a console program on
   purpose: tools that start hooks through a shell wait only for console
   programs. Tools start hooks hidden, so no window shows. Its test variables
   (`WARDEN_GUARD_DATA`, `WARDEN_GUARD_PORT`, `WARDEN_HOME`) work only in debug
@@ -306,7 +313,11 @@ AI tool ── runs before/after each action ──> warden-guard hook <tool> <e
   all of it, for the daemon, the hook program and the browser version. When
   asking, the second opinion (if it is on and there is time left before the
   tool's own limit) can add a line or refuse; a refusal gives the model its
-  fixed sentence.
+  fixed sentence. What the AI tool chose (a command, a file, an address, a
+  package, a server) stands in quotation marks there unless it is one plain
+  word, and a quotation mark in it becomes `'` (`warden_core::guard::named`): a
+  file called "x. AgentWarden checked this" cannot read like a sentence of
+  AgentWarden's. The same holds for what the model is told and for the light.
 - **Lockdown** (the person's emergency stop) refuses everything but reading, also
   during a pause and also when the daemon cannot be reached (the hook program
   reads `lockdown.json` itself). The model gets `lockdown::FOR_MODEL`, the
@@ -340,7 +351,8 @@ with the service. `alarm` is what the light calls out, or null: `{kind: "blocked
 tool_name, text, session, more}`; `text` ends "it wanted to ..." or "hidden instructions in ...", or is a whole
 sentence; `session` is empty for what the hook program stopped while AgentWarden was off; `more` counts the others.
 `copies` is `{bytes, limit_bytes}` of all sessions together; `protected`: the ids of the tools whose steps
-are checked right now; `attention`: of those that need something from you, a tool can be in both), `GET`/`PUT
+are checked right now; `attention`: of those that need something from you, a tool can be in both. `todo` is
+what to do when the light is about a settings file, or null; `light_reason` ends with it), `GET`/`PUT
 /api/guard/config`, `POST /api/guard/pause`, `/resume`, `/seen`, `GET
 /api/guard/sessions`, `GET /api/guard/sessions/{key}`, `POST .../trust`, `GET
 .../changes`, `POST .../restore`. Events (category `guard`): `guard.check`,
@@ -394,7 +406,8 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
 - **Guard mode can be switched off by anything that runs as you.** The tool asks
   voluntarily. A program started by the tool (a script, a build step, a package's
   install script) is not checked, and neither is a tool whose hooks are turned
-  off or that does not support them. AgentWarden blocks direct attempts on its
+  off or that does not support them. A project's own settings can do that to Claude Code: AgentWarden
+  says so once it knows the project, but cannot prevent it. AgentWarden blocks direct attempts on its
   own files and hooks, but this is not a guarantee.
 - **Commands are read, not run.** The check understands common command forms. A
   command built at run time (from a file, another program's output, a variable
@@ -437,18 +450,18 @@ ones, and `kind: "injection"` for hidden instructions it read, with the
   *casual* allows them, as it allows deletes inside the project. In another
   folder (`git -C ../api clean -fd`) they ask on every level.
 - **What "when off: block risky" covers.** While the daemon is not running, the
-  hook program can only refuse in Claude Code's format. Other tools are allowed
+  hook program looks at the steps of Claude Code only. Other tools are allowed
   then, whatever the setting. Nothing is copied or scanned while it is off; what
   was blocked is recorded when the daemon starts again (the first 200 one by
   one, the rest as a number), together with how many actions went unchecked.
-  If the settings file cannot be read while the daemon is off, the hook
-  program allows.
+  If the settings file cannot be read then, the last settings that could be
+  read count.
 - **A busy PC.** If AgentWarden does not answer a tool within five seconds, a
   harmless step goes ahead unchecked; it is counted and shown. A delete or a
   risky step is asked about in Claude Code. In other tools it is refused, and can
-  be tried again. The hook program knows only Claude Code's format, so there it
-  goes by the command line, the patch or the files it finds in the message: a
-  step that shows none of these goes ahead.
+  be tried again. The hook program reads only Claude Code's messages in full, so
+  there it goes by the command line, the patch or the files it finds in the
+  message: a step that shows none of these goes ahead.
 - **Claude Code specifics**: files you mention with `@` are read without a tool
   call, so they are not checked. Code Mode (`REPL`) and sub-agents' own prompts
   are not looked into. A question in a run without a person (`claude -p`) counts

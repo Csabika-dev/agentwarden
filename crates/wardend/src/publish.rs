@@ -53,7 +53,7 @@ const WAIT_FOR_READ: Duration = Duration::from_millis(1500);
 const SHOWN: usize = 3;
 /// The longest sentence one question gets (Guard mode shows up to 400 characters of a reason).
 const MAX_REASON: usize = 390;
-/// Concerns whose keys a question carries (a yes covers those).
+/// Concerns whose keys a question carries word for word; the others are in it as a fingerprint.
 const KEYED: usize = 6;
 
 /// What `.git/config` says about where code goes.
@@ -311,20 +311,20 @@ fn settings_of(text: &str) -> Settings {
         if let Some(h) = t.strip_prefix('[') {
             section = h.split(']').next().unwrap_or("").trim().to_lowercase();
             if section.starts_with("include") {
-                other.push(format!("[{}]", core::shown(&section)));
+                other.push(format!("[{}]", core::kept(&section)));
                 rewrites = true;
             }
             continue;
         }
         let Some((k, v)) = t.split_once('=') else { continue };
         let k = k.trim().to_ascii_lowercase();
-        let v = core::shown(v.trim().trim_matches('"'));
+        let v = core::kept(v.trim().trim_matches('"'));
         let rewrite = section.starts_with("include") || (section.starts_with("url") && (k == "insteadof" || k == "pushinsteadof"));
         // An ssh program that picks the host or goes through another computer.
         let ssh_elsewhere = section == "core" && (k == "sshcommand" || k == "gitproxy") && (k == "gitproxy" || ["hostname", "proxy", "-j "].iter().any(|w| v.to_ascii_lowercase().contains(w)));
         rewrites |= rewrite || ssh_elsewhere;
         if rewrite || (section.starts_with("remote") && matches!(k.as_str(), "receivepack" | "vcs")) || (section == "core" && (k == "sshcommand" || k == "gitproxy")) {
-            other.push(format!("{}.{k}={v}", core::shown(&section)));
+            other.push(format!("{}.{k}={v}", core::kept(&section)));
         }
         if (section == "remote" && k == "pushdefault") || (section.starts_with("branch") && (k == "remote" || k == "pushremote")) {
             usual.push(v);
@@ -527,8 +527,13 @@ fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
     }
     // A yes makes known only the addresses the person was shown: the steps that were only
     // counted are in the key (so the same command is not asked twice) under another name.
-    let key = cs.iter().take(KEYED).enumerate().map(|(i, c)| if i < n { c.key.clone() } else { format!("more-{}", c.key) }).collect::<Vec<_>>().join("+");
-    Some((reason, key))
+    let mut keys: Vec<String> = cs.iter().take(KEYED).enumerate().map(|(i, c)| if i < n { c.key.clone() } else { format!("more-{}", c.key) }).collect();
+    // A yes covers this command and not another one that only begins like it.
+    if cs.len() > KEYED {
+        let rest: Vec<&str> = cs[KEYED..].iter().map(|c| c.key.as_str()).collect();
+        keys.push(format!("rest-{}", &warden_core::memory::sha256_hex(rest.join("\n").as_bytes())[..16]));
+    }
+    Some((reason, keys.join("+")))
 }
 
 /// Whether a command may hold steps: it has some without the project's aliases, or runs git.
@@ -776,7 +781,7 @@ fn save(app: &AppRef, sh: &Arc<Shared>) {
     let k = sh.known.lock().unwrap().clone();
     if let Err(e) = crate::follow::save(&sh.file, &k) {
         eprintln!("publish: could not save the known destinations: {e:#}");
-        app.record(Draft::new("publish", "publish.not_saved", "daemon").details(json!({ "error": core::shown(&format!("{e:#}")) })));
+        app.record(Draft::new("publish", "publish.not_saved", "daemon").details(json!({ "error": core::kept(&format!("{e:#}")) })));
     }
 }
 
@@ -793,7 +798,9 @@ pub struct SandboxNote {
 /// Sandboxed Claude Code's command: what it would send away or do outside this PC, compared
 /// with the project's settings when the sandbox was created (`created`, RFC 3339).
 pub fn in_sandbox(app: &AppRef, sandbox_id: &str, created: &str, tool: &str, command: &str) -> Option<SandboxNote> {
-    let project = crate::agents::project_drive(sandbox_id).map(|(_, p)| p);
+    // (Without a project the drive shows the sandbox's own workspace: no settings of the person there.)
+    let own = app.sandboxes.read().unwrap().get(sandbox_id).is_some_and(|s| s.meta.read().unwrap().agent.project.is_none());
+    let project = crate::agents::project_drive(sandbox_id).map(|(_, p)| p).filter(|_| !own);
     sandbox_check(app, sandbox_id, created, project, tool, command)
 }
 
@@ -886,7 +893,7 @@ fn forget_in(app: &AppRef, sh: &Arc<Shared>, b: &ForgetReq) -> Result<usize, &'s
         return Err("That destination is not in the list.");
     }
     save(app, sh);
-    let address = b.address.as_deref().map(core::shown);
+    let address = b.address.as_deref().map(core::kept);
     app.record(Draft::new("publish", "publish.forgotten", "user").resource(folder).details(json!({ "destination": address, "removed": removed })));
     Ok(removed)
 }

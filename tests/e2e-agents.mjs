@@ -10,6 +10,7 @@
 // Then:
 //   node tests/e2e-agents.mjs claude  --port 7891 --data DIR --claude PATH\claude.exe --project DIR [--answer allow|deny] [--mock-log FILE]
 //      [--offered]  (the program is the one that the service found and the dashboard offers; it has to be the one of --claude)
+//      [--no-project]  (without a project folder, which is optional: Claude Code works in the sandbox's own workspace)
 //   node tests/e2e-agents.mjs cli     --port 7891 --data DIR --project DIR [--url https://example.com/]
 //   node tests/e2e-agents.mjs nokey   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
 //   node tests/e2e-agents.mjs links   --port 7891 --data DIR --claude PATH\claude.exe --project DIR
@@ -88,7 +89,7 @@ async function cleanup(id) {
 
 async function claudeScenario(withKey) {
   const claude = opt('--claude', '');
-  const project = opt('--project', '');
+  const project = flag('--no-project') ? '' : opt('--project', '');
   const answer = opt('--answer', 'allow');
   const mockLog = opt('--mock-log', '');
   const mockBefore = mockLog && fs.existsSync(mockLog) ? fs.readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).length : 0;
@@ -101,11 +102,12 @@ async function claudeScenario(withKey) {
   }
   const sb = await api('POST', '/api/sandboxes', {
     name: `e2e claude-code ${answer}${withKey ? '' : ' (no key)'}`,
-    agent: { ...agent, task: 'Say hello by running the command echo hello.', project },
-    grants: [{ path: project, access: 'write' }],
+    agent: { ...agent, task: 'Say hello by running the command echo hello.', ...(project ? { project } : {}) },
+    grants: project ? [{ path: project, access: 'write' }] : [],
   });
+  const folder = project || sb.workspace;
   console.log(`created sandbox ${sb.id} (${sb.identity.sid})`);
-  check(sb.agent.kind === 'claude-code' && sb.agent.project, 'sandbox has kind claude-code and a project folder', sb.agent.project);
+  check(sb.agent.kind === 'claude-code' && !!sb.agent.project === !!project, `sandbox has kind claude-code and ${project ? 'a' : 'no'} project folder`, sb.agent.project);
   try {
     await api('POST', `/api/sandboxes/${sb.id}/start`, {});
     if (withKey) {
@@ -126,13 +128,14 @@ async function claudeScenario(withKey) {
     check(!has(e => e.action === 'api.blocked' && /anthropic-beta/.test(e.details.reason || '')), 'no anthropic-beta refusals');
     check(!has(e => e.action === 'approval.requested' && e.details.kind === 'network'), 'no network approvals (no non-essential traffic)');
     const drive = evs.find(e => e.action === 'tool.project_drive');
-    if (win) check(drive && /^[P-Z]:$/.test(drive.details.drive), 'the project folder was shown as a drive letter for the run', drive && drive.details.drive);
+    const shown = drive && drive.details[project ? 'project' : 'workspace'];
+    if (win) check(drive && /^[P-Z]:$/.test(drive.details.drive) && shown && fs.realpathSync.native(shown) === fs.realpathSync.native(folder), `the ${project ? 'project folder' : 'sandbox\'s own workspace'} was shown as a drive letter for the run`, drive && drive.details.drive);
     if (drive) {
       await sleep(1000);
       // Another AgentWarden on this PC may have taken the letter since: only this project counts.
       const ino = p => { try { return fs.statSync(p, { bigint: true }).ino; } catch { return null; } };
       const behind = ino(`${drive.details.drive}\\`);
-      check(behind === null || behind !== ino(project), 'the drive letter was removed when Claude Code exited');
+      check(behind === null || behind !== ino(folder), 'the drive letter was removed when Claude Code exited');
     }
     if (withKey) {
       check(has(e => e.action === 'api.response' && e.details.status === 200), 'the gateway forwarded and metered responses');
