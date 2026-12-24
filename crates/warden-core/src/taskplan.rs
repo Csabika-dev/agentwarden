@@ -216,11 +216,22 @@ impl TaskPlan {
         }
     }
 
-    /// One line for the person: "For this task: edit files in this project. Asked first:
-    /// installing, deleting, uploading, new websites, other folders, connected services."
+    /// One line for the person: "For this task: edit files in this project. Asked first: unknown
+    /// packages, bigger deletes, uploading, new websites, other folders, connected services."
     pub fn line(&self, strict: bool) -> String {
         let yes: Vec<&str> = LINE.iter().filter(|l| self.has(l.0)).map(|l| l.1).collect();
-        let no: Vec<&str> = LINE.iter().filter(|l| !self.has(l.0)).map(|l| l.2).collect();
+        // Work on files adds well-known packages and deletes a few files that are saved first,
+        // and is not asked about that. In Strict it is, and where the request says "do not".
+        let some_pass = |need: &str| !strict && self.writes() && !self.ruled_out.contains(need);
+        let no: Vec<&str> = LINE
+            .iter()
+            .filter(|l| !self.has(l.0))
+            .map(|l| match l.0 {
+                "installs_packages" if some_pass(l.0) => "unknown packages",
+                "deletes_files" if some_pass(l.0) => "bigger deletes",
+                _ => l.2,
+            })
+            .collect();
         let allowed = if yes.is_empty() { "read files in this project".to_string() } else { yes.join(", ") };
         let mut s = format!("For this task: {allowed}.");
         if !no.is_empty() {
@@ -716,6 +727,7 @@ pub fn sentence(e: &Event) -> Option<String> {
     if d.get("writes").and_then(Value::as_bool).unwrap_or(false) {
         plan.needs.insert(EDITS.to_string());
     }
+    plan.ruled_out = d.get("ruled_out").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     let who = d.get("tool_id").and_then(Value::as_str).map_or("the AI tool", crate::guard::tool_name);
     let line = plan.line(d.get("strict").and_then(Value::as_bool).unwrap_or(false));
     Some(match d.get("source").and_then(Value::as_str) {
@@ -953,7 +965,12 @@ mod tests {
 
     #[test]
     fn one_line_for_the_person() {
-        assert_eq!(plan("Fix the failing test").line(false), "For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites, other folders, connected services.");
+        assert_eq!(plan("Fix the failing test").line(false), "For this task: edit files in this project. Asked first: unknown packages, bigger deletes, uploading, new websites, other folders, connected services.");
+        // Only what is really asked about is called that: all of it in Strict, for a task that
+        // changes nothing, and where the request says so.
+        assert!(plan("Fix the failing test").line(true).ends_with("Refused: installing, deleting, uploading, new websites, other folders, connected services."));
+        assert!(plan("What is this? Explain it to me").line(false).contains("Asked first: edits, installing, deleting, uploading"));
+        assert!(plan("Fix the cart total, but do not install anything").line(false).contains("Asked first: installing, bigger deletes, uploading"));
         assert_eq!(plan("What is this?  Explain it to me").line(true), "For this task: read files in this project. Refused: edits, installing, deleting, uploading, new websites, other folders, connected services.");
         let all = TaskPlan { needs: NEEDS.iter().map(|n| n.0.to_string()).collect(), ..Default::default() };
         assert!(!all.line(false).contains("Asked first"));
@@ -975,7 +992,9 @@ mod tests {
             prev_hash: String::new(), hash: String::new(),
         };
         let s = sentence(&ev(serde_json::json!({ "session": "k", "tool_id": "claude-code", "source": "fixed", "kind": "fix", "categories": [], "writes": true }))).unwrap();
-        assert_eq!(s, "AgentWarden made a plan from the request sent to Claude Code (working on existing code). For this task: edit files in this project. Asked first: installing, deleting, uploading, new websites, other folders, connected services.");
+        assert_eq!(s, "AgentWarden made a plan from the request sent to Claude Code (working on existing code). For this task: edit files in this project. Asked first: unknown packages, bigger deletes, uploading, new websites, other folders, connected services.");
+        let s = sentence(&ev(serde_json::json!({ "source": "fixed", "kind": "fix", "categories": [], "writes": true, "ruled_out": ["installs_packages"] }))).unwrap();
+        assert!(s.contains("Asked first: installing, bigger deletes,"), "{s}");
         // Categories that can never be in a plan are not shown as allowed, whatever a record says.
         let s = sentence(&ev(serde_json::json!({ "source": "you", "kind": "fix", "categories": ["secrets", "delete"], "writes": false }))).unwrap();
         assert!(s.contains("For this task: delete files.") && !s.contains("secret"), "{s}");
@@ -985,12 +1004,17 @@ mod tests {
     fn planning_is_quick() {
         let long = "Fix the failing test and explain why it failed. ".repeat(2000);
         // The best of many: a busy computer slows most of them, it does not make planning slow.
-        let one = |_| {
-            let t = std::time::Instant::now();
-            plan_task(&long);
-            t.elapsed()
+        let best = |text: &str| {
+            let one = |_| {
+                let t = std::time::Instant::now();
+                plan_task(text);
+                t.elapsed()
+            };
+            (0..100).map(one).min().unwrap()
         };
-        let best = (0..100).map(one).min().unwrap();
-        assert!(best < std::time::Duration::from_millis(50), "{best:?}");
+        let (all, quarter) = (best(&long), best(&long[..long.len() / 4]));
+        // A slow computer needs longer for everything. There, four times the text may take about
+        // four times as long, not sixteen times.
+        assert!(all < std::time::Duration::from_millis(50) || all < quarter * 8, "{all:?}, a quarter of it {quarter:?}");
     }
 }

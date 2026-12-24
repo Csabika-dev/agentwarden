@@ -176,8 +176,14 @@ console.log('A change of profile shows until Protect is clicked again');
   fs.writeFileSync(guard, '{ "profile": "strict" }');
   let t = await tool('cursor');
   check(t.status === 'needs_attention' && t.level === 'partial' && t.next_step === 'Click Protect to apply the Strict profile.', 'out of date, still checked', [t.status, t.level, t.next_step]);
+  check(/still checks this tool, but the check was written for another level/.test(t.why), 'the entry says what that means', t.why);
+  // STOP ALL and lockdown count these: a tool that is still checked must be among them.
+  let st = (await call('GET', '/api/guard/state')).json;
+  check(st.protected.includes('cursor') && st.attention.includes('cursor'), 'the state counts it as protected, and as waiting for you', [st.protected, st.attention]);
   r = await protect('cursor');
   check(r.json.status === 'protected' && read(files.cursor) !== before && read(files.cursor).includes('failClosed'), 'Protect writes the Strict entries');
+  st = (await call('GET', '/api/guard/state')).json;
+  check(st.protected.includes('cursor') && !st.attention.includes('cursor') && r.json.why === null, 'then nothing waits any more', [st.protected, st.attention, r.json.why]);
   if (had === null) fs.rmSync(guard); else fs.writeFileSync(guard, had);
   t = await tool('cursor');
   check(t.status === 'needs_attention' && t.checks.some(c => c.includes('written for the Strict profile')), 'and back', t.checks);

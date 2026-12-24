@@ -42,15 +42,38 @@ secrets are removed) are described in [agents.md](agents.md) and [SANDBOX.md](..
   - changes the same text in the same way in every request, and
   - leaves out the notes that follow a removed secret within the same answer, because the provider
     would refuse them (`thinking_left_out` in `api.request` says how many).
+- **These secrets are taken out** and replaced by a mark such as `[REDACTED:github_token]`, unless you
+  switch that off for the sandbox:
+  - keys in a format that one service uses: Anthropic, OpenAI and others that begin with `sk-`, AWS
+    (key id, and the secret key behind its name), GitHub, GitLab, Slack (tokens and webhook
+    addresses), Google (API keys and client secrets), Stripe (live keys), npm, PyPI, Hugging Face,
+    SendGrid, DigitalOcean, Azure storage (`AccountKey=`),
+  - signed sign-in tokens (JWT),
+  - private keys (PEM, OpenSSH, PGP, age), also when the end of the file is missing,
+  - the password in an address (`postgres://shop:...@db.example.com/shop`), unless it is one from a
+    manual (`password`, `postgres`) or has a `$` or a bracket in it, as a variable has,
+  - what stands after `password=` or `pwd=`, up to the next space or semicolon (four characters or
+    more).
+
+  Everything else is sent as it is: for example `password: ...` in a YAML or JSON file, the end of a
+  password with a space in it, a key in a format that is not on this list, or a secret that is encoded.
 - **Only what looks like a secret is changed, and never a name.**
   - Secrets are looked for in the texts of the conversation, of the system prompt and of the tools,
     not in the settings of a request (for example `metadata` or `stop_sequences`) and not in the
     names of fields. Your AI key is taken out wherever it stands.
   - A key that starts with `sk-` counts only where a word begins, so `task-` with a long number
     behind it stays.
-  - After `password=` or `pwd=`, a value that is no password stays: `None`, a placeholder such as
-    `****`, a variable or function that the real one is read from (`os.environ[...]`, `$DB_PASSWORD`,
-    `get_password()`), and a folder after `PWD=`.
+  - After `password=` or `pwd=`, a value stays that is written like code or like a placeholder:
+    `None`, `****`, `$DB_PASSWORD`, `os.environ[...]`, `request.form['password']`, `get_password()`, a
+    name such as `db_password` or `newPassword`, and a folder after `PWD=`. So the AI can read and
+    change login code.
+  - This has a price. Two words in small letters with an underscore between them (`kims_dog`) are
+    also how programs write a name. Without quotes, and with a bracket or a comma behind it, such a
+    password stays. The same goes for a longer name with `pass`, `password`, `pwd`, `secret`, `token`
+    or `key` in it (`kims_secret_dog`, `blueSecret`). And of passwords made of random letters, digits
+    and signs of every kind, 1 to 2 in 1,000 look like code by chance.
+  - In the other direction, a password from an example is taken for a real one
+    (`POSTGRES_PASSWORD=postgres`).
   - The names of tools and the ids of calls are never changed, because the same name stands in
     other places too. If a real key stands in such a place, the request is refused with a 400
     answer that says so, and nothing is sent.
@@ -211,7 +234,7 @@ dropped, and records `approval.decided` with "the request was withdrawn".
 - **Do not switch the removal of secrets on or off in the middle of a conversation.** If there was a
   secret in it, the text that was sent before changes, and newer Claude models then refuse to go
   on with that conversation. A new one works.
-- **An update can change what is taken out.** If AgentWarden recognizes secrets in another way after
+- **An update can change what is taken out.** If AgentWarden recognises secrets in another way after
   an update, the same can happen to a conversation that was started before it.
 - **Sealed notes are not searched for secrets.** The AI wrote them after the secrets were taken out
   of its prompt, but if you switch the removal on later, older notes can still mention one.
@@ -265,8 +288,9 @@ dropped, and records `approval.decided` with "the request was withdrawn".
     refusals, lowering `max_tokens` to fit, and what is booked: each model at its own speed,
     summaries, cache writes without a lifetime, and answers without a final usage (reported prompt
     plus full output for one pass; the full reserve otherwise). It also covers sealed notes in a
-    conversation that contained a secret, what is a password and what only looks like one, and
-    models without a price.
+    conversation that contained a secret, which keys are taken out, what is a password and what only
+    looks like one, and models without a price. The formats of the keys have their own tests
+    (`cargo test -p warden-core secretscan`).
   - Its part `whole_way` sends requests through the real gateway to a pretend provider: the
     provider's own fallbacks, a summary below and above its size, the count for a PDF (also when
     there is no answer, or AI access ends meanwhile), 30 PDFs at once that nobody counts, answers that

@@ -574,11 +574,12 @@ async fn clearing_a_session_twice_turns_the_entry_into_a_note() {
     // `guard.trust` is what Guard core records when the person says "I checked, continue".
     // Only when the record says it was memory's warning they checked does it count for the entry.
     let trust = |s: &str| Draft::new("guard", "guard.trust", "user").details(json!({ "session": s, "tool_id": "codex", "reason": "memory" }));
-    for key in ["o1", "o2", "o3"] {
+    for (key, reason) in [("o1", "injection"), ("o2", "same_warning"), ("o3", "injection")] {
         let s = view(key, "codex", &p);
         assert!(begin(&app, &sh, &rx, key, "codex", &p).is_some_and(|h| h.effect == Effect::Taint));
         // The session read a hostile page later, and that is what the person looked at and cleared.
-        feed(&app, &sh, &rx, Draft::new("guard", "guard.trust", "user").details(json!({ "session": key, "tool_id": "codex", "reason": "injection" })));
+        // Or they cleared this warning in another session of the folder: one look, counted there.
+        feed(&app, &sh, &rx, Draft::new("guard", "guard.trust", "user").details(json!({ "session": key, "tool_id": "codex", "reason": reason })));
         assert!(opinion(&app, &s, ActionKind::Web { url: "https://example.com".into() }, &risky(Category::UnknownSite)).is_none(), "the session itself is cleared");
     }
     assert_eq!((entries(&sh)[0].cleared, entries(&sh)[0].warn_only), (0, false), "but nobody checked the project, so the entry keeps asking");

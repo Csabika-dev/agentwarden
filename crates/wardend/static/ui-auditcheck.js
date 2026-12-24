@@ -35,14 +35,15 @@ async function checkNow() {
 
 async function iKnow(v) {
   const yes = await confirmDialog({
-    title: 'You know about this change?',
+    title: 'You know about this?',
     confirm: 'I know about this',
     body: [String(v.sentence || ''), 'AgentWarden stops raising an alarm about it, but goes on saying here what is wrong. If the record changes again, it raises a new alarm.',
       `Your answer is written into the record, and its fingerprint into ${(data && data.source) || "the system's own log"}. Where that log cannot be read back, the answer holds until the next start.`],
   });
   if (!yes) return;
   const r = await act('save this', () => api('POST', '/api/auditcheck/known', { key: v.key }), 'Noted. Another change raises a new alarm');
-  if (r) data = r;
+  // The service looks again, for what there is to say apart from that.
+  if (r) { data = r; clearTimeout(timer); timer = setTimeout(load, 300); }
   redraw();
 }
 
@@ -64,12 +65,23 @@ const LOOK = {
 /** Something is wrong with the record that was not there at this check: the row at the top says so, and Activity says what. */
 const since = v => v.state === 'intact' && ((AW.S.status && AW.S.status.audit) || {}).state === 'changed';
 
+/** Entries are missing. A power cut does that too, so it is not called a change. */
+const missing = v => !!v && v.state === 'mismatch' && /^cut/.test(String(v.kind));
+
+/** What happened to the record at some time and the person knows about. It is no alarm any more, and still true. */
+const past = v => (v && Array.isArray(v.past) ? v.past : []);
+
 function result(v, known) {
-  const [box, cls, word] = since(v) ? ['bad', 'verify-bad', 'Not any more'] : LOOK[v.state] || LOOK.unconfirmed;
+  const [box, cls, word] = since(v) ? ['bad', 'verify-bad', 'Not any more']
+    : missing(v) ? ['bad', 'verify-bad', 'Not complete']
+    : v.state === 'intact' && past(v).length ? ['', '', ''] // its sentence says already that this is not all
+    : LOOK[v.state] || LOOK.unconfirmed;
+  const said = at => ['You said ', at ? [when(at, fmtAt), ' '] : null, 'that you know about this. If that was not you, export the record and keep the file.'];
   return h('div', { class: ('callout ' + box).trim(), role: 'status', style: 'overflow-wrap:anywhere' },
     word ? h('span', { class: cls, style: 'font-weight:600' }, word + ': ') : null,
     since(v) ? 'The record was unchanged at this check, but something is wrong with it now. Activity says what.' : String(v.sentence || ''),
-    known ? h('div', { class: 'muted', style: 'margin-top:4px' }, 'You said ', v.known ? [when(v.known, fmtAt), ' '] : null, 'that you know about this. If that was not you, export the record and keep the file.') : null);
+    known ? h('div', { class: 'muted', style: 'margin-top:4px' }, said(v.known)) : null,
+    since(v) ? null : past(v).map(p => h('div', { class: 'muted', style: 'margin-top:8px' }, String(p.sentence), ' ', said(p.known))));
 }
 
 const quote = s => '"' + String(s).replace(/"/g, '') + '"';
@@ -135,16 +147,21 @@ function cardEl() {
 function notice() {
   const v = data && data.verdict;
   if (!v || !['mismatch', 'unclear'].includes(v.state) || data.known || (!v.key && data.seen)) return null;
-  return { id: 'record', title: v.state === 'mismatch' ? 'The activity record was changed' : 'The activity record needs a look', text: String(v.sentence || ''),
+  const title = missing(v) ? 'Entries of the activity record are missing' : v.state === 'mismatch' ? 'The activity record was changed' : 'The activity record needs a look';
+  return { id: 'record', title, text: String(v.sentence || ''),
     buttons: [{ id: 'keep', label: 'Export the record', icon: 'download', href: '/api/audit/export', download: 'agentwarden-record.ndjson' },
       { id: 'check', label: 'Check now', icon: 'refresh', disabled: data.phase === 'checking', onclick: checkNow },
       v.key ? { id: 'known', label: 'I know about this', onclick: () => iKnow(v) } : null].filter(Boolean) };
 }
 
-/** What the comparison with the fingerprints outside says when the record is not what AgentWarden wrote, else ''. */
-const changed = () => (data && data.verdict && data.verdict.state === 'mismatch' ? String(data.verdict.sentence || '') : '');
+/** The sentence of the last comparison when its result was this one ('mismatch', 'unclear', 'unconfirmed'), else ''. */
+const said = state => (data && data.verdict && data.verdict.state === state ? String(data.verdict.sentence || '') : '');
+/** The same when it was about missing entries. */
+const gone = () => (data && missing(data.verdict) ? said('mismatch') : '');
+/** The sentences about what the person knows about: a gap that a fingerprint still shows, and those that only the record tells. */
+const known = () => [data && data.known ? gone() : '', ...past(data && data.verdict).map(p => String(p.sentence))].filter(Boolean);
 
-AW.auditcheck = { notice, changed, reload: load };
+AW.auditcheck = { notice, said, gone, known, reload: load };
 
 // Settings: the last card of "This installation".
 const sys = AW.VIEWS.system;
