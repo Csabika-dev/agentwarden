@@ -502,8 +502,8 @@ delete_data() {
     own_data && cd -- "$DATA" || exit 1
     rm -rf -- audit logs sandboxes snapshots guard integrations chain memory netwatch publish review anomaly \
       taskplan decoy vault runlater auditcheck testlab runtime helpers jobs update
-    rm -f -- guard.json guard.json.bad* notify.json analyzer.json analyzer.state update.json update-state.json \
-      update.log mcp-hosts.json mcp-tools.json lockdown.json lockdown.json.bad-* \
+    rm -f -- guard.json guard.json.bad* notify.json notify.json.bad-* analyzer.json analyzer.json.bad-* analyzer.state \
+      update.json update-state.json update.log mcp-hosts.json mcp-tools.json lockdown.json lockdown.json.bad-* \
       wardend.log wardend.previous.log wardend-login.log wardend.run.json
     rm -rf -- secrets && rm -f -- setup.conf
   )
