@@ -1513,7 +1513,6 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
     out
 }
 
-/// " Matched text: «…» «…»." for a summary (first two excerpts, bounded).
 /// What the rules say about a command line. `cmd` is what the person reads, `judged` the same with
 /// a hidden script decoded.
 fn command_findings(sb: &str, seq: u64, cmd: &str, judged: &str) -> Vec<Finding> {
@@ -1590,6 +1589,7 @@ fn unquoted(line: &str) -> String {
     line.replace(r"'\''", "'").replace("'\"'\"'", "'")
 }
 
+/// " Matched text: «…» «…»." for a summary (first two excerpts, bounded).
 fn matched_text(excerpts: &[String]) -> String {
     if excerpts.is_empty() {
         return String::new();

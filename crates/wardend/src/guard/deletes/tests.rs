@@ -745,3 +745,37 @@ fn a_link_that_leads_to_the_project_is_a_way_to_it() {
     #[cfg(unix)]
     let _ = std::fs::remove_file(&way);
 }
+
+/// `find` lists files of every folder, and `xargs -I{}` puts them where the `{}` is. An answer that
+/// can be undone has all of them.
+#[test]
+fn names_from_a_pipe_are_all_found_or_it_cannot_be_undone() {
+    let w = World::new("piped");
+    for rel in ["a/b/one.tmpl", "a/two.tmpl", "top.tmpl", "my docs/x/three.tmpl", "keep.txt"] {
+        w.put(rel, 5);
+    }
+    let every = ["one.tmpl", "three.tmpl", "top.tmpl", "two.tmpl"];
+    for cmd in [
+        "find . -name '*.tmpl' | xargs -I{} rm {}",
+        "find . -name '*.tmpl' -print0 | xargs -0 -I{} rm -f \"{}\"",
+        "find . -name '*.tmpl' | xargs -I % rm %",
+        "find . -name '*.tmpl' | xargs -I{} sh -c 'rm -f \"{}\"'",
+        "find . -name '*.tmpl' | grep -v keep | xargs -I{} rm -f {}",
+    ] {
+        let f = w.look("Bash", cmd);
+        assert_eq!(names(&f), every, "{cmd}: {:?}", f.scope);
+        assert!(f.scope.can_undo(), "{cmd}: {:?}", f.scope);
+    }
+    let f = w.look("Bash", "find 'my docs' -name '*.tmpl' | xargs -I{} rm {}");
+    assert_eq!((names(&f), f.scope.can_undo()), (vec!["three.tmpl".to_string()], true));
+    // One folder only.
+    let f = w.look("Bash", "ls a/*.tmpl | xargs -I{} rm {}");
+    assert_eq!((names(&f), f.scope.can_undo()), (vec!["two.tmpl".to_string()], true));
+    // Nobody knows them, or no file is found for what was read.
+    for cmd in ["git ls-files '*.tmpl' | xargs -I{} rm {}", "cat list.txt | xargs -I{} rm ./{}", "ls *.md | xargs rm", "find . -name '*.md' | xargs -I{} rm {}"] {
+        let f = w.look("Bash", cmd);
+        assert!(!f.scope.can_undo(), "{cmd}: {:?}", f.scope);
+    }
+    // A pipe behind it says nothing about its files.
+    assert!(w.look("Bash", "rm -f old.txt | tail -1").scope.can_undo());
+}
