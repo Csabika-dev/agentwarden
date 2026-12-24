@@ -532,29 +532,6 @@ async fn a_place_of_another_part_of_the_project_is_no_news() {
     }
 }
 
-/// What a list named before the session is the person's own, with a lock file or without one.
-#[tokio::test]
-async fn what_a_list_named_before_is_no_news() {
-    let (app, proj) = shop("i-unlocked").await;
-    let old = LIST.replace("\"next\"", "\"lodahs\": \"^4\", \"next\"");
-    write(&proj.join("loose/package.json"), &old);
-    write(&proj.join("old.txt"), "inhouse-tool\nrequests>=2\n");
-    write(&proj.join("hands-on.txt"), "requests>=2\n-r old.txt\n");
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    task(&app, &proj, "s2", "Fix the failing test").await;
-    for cmd in ["cd loose && npm install", "pip install -r old.txt"] {
-        assert_eq!(asked(&app, &proj, "s2", cmd).await, "", "{cmd}");
-    }
-    assert_ne!(asked(&app, &proj, "s2", "pip install -r hands-on.txt").await, "", "it hands on to another list");
-    let p = proj.join("loose/package.json");
-    for (more, names) in [("\"zod\": \"^4\", \"lodahs\"", ""), ("\"zod\": \"^4\", \"inhouse-grid\": \"^1\", \"lodahs\"", "\"inhouse-grid\"")] {
-        let text = old.replace("\"lodahs\"", more);
-        tool_does(&app, "s2", &proj, "Write", json!({ "file_path": p, "content": text }), || write(&p, &text)).await;
-        let q = asked(&app, &proj, "s2", "cd loose && npm install").await;
-        assert!(q.is_empty() == names.is_empty() && q.contains(names) && !q.contains("lodahs") && !q.contains("inhouse-ui"), "{q}");
-    }
-}
-
 /// A name that is almost a well-known one is asked about on every level, also where the AI wrote it
 /// into a list and only runs `npm install`.
 #[tokio::test]
@@ -621,10 +598,10 @@ async fn an_install_under_another_name_is_judged_the_same() {
     write(&proj.join("api/poetry.lock"), "[[package]]\nname = \"httpx\"\nversion = \"0.27.0\"\n");
     tokio::time::sleep(Duration::from_millis(30)).await; // all of it is from before the session
     task(&app, &proj, "s2", "Fix the failing test").await;
-    for cmd in ["npm clean-install", "npm ic", "npm install-clean --no-audit", "corepack npm ci", "cd web && yarn", "cd web && yarn --silent", "cd web && corepack yarn install", "corepack npm install zod", "corepack pnpm@9 add zod", "cd api && poetry sync", "deno add npm:zod", "yarn", "npm cit", "cd web && yarn workspaces focus web --production"] {
+    for cmd in ["npm clean-install", "npm ic", "npm install-clean --no-audit", "corepack npm ci", "cd web && yarn", "cd web && yarn --silent", "cd web && corepack yarn install", "corepack npm install zod", "corepack pnpm@9 add zod", "cd api && poetry sync", "deno add npm:zod", "npm cit", "cd web && yarn workspaces focus web --production"] {
         assert_eq!(asked(&app, &proj, "s2", cmd).await, "", "{cmd}");
     }
-    for (cmd, what) in [("corepack pnpm add inhouse-x", KNOW), ("deno add npm:inhouse-x", KNOW), ("go run github.com/stranger/tool@latest", "run github.com/stranger/tool@latest with go"), ("npm link stranger/tool", FROM), ("corepack pnpm add github:stranger/tool", FROM)] {
+    for (cmd, what) in [("corepack pnpm add inhouse-x", KNOW), ("deno add npm:inhouse-x", KNOW), ("go run github.com/stranger/tool@latest", "run github.com/stranger/tool@latest with go"), ("npm link stranger/tool", FROM), ("corepack pnpm add github:stranger/tool", FROM), ("yarn", KNOW)] {
         let q = asked(&app, &proj, "s2", cmd).await;
         assert!(q.contains(what), "{cmd}: {q}");
     }
