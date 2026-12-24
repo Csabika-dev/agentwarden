@@ -13,6 +13,7 @@ const small = matchMedia('(max-width: 899px)');
 
 let P = null;           // the pretend computer, in the frame
 let turn = 0;           // the story that is playing; an older one stops at its next step
+let told = false;       // where the real questions appear: said once, after the first answer
 const done = new Set(); // stories played to their end
 class Stopped extends Error {}
 
@@ -79,6 +80,10 @@ async function act(me, key, tool, what, does) {
   const [words, colour] = verdict(r);
   answer.replaceChildren(el('span', { className: `${colour} says` }, words));
   if (r.goes) result(answer, r, does); else if (!['you', 'no_answer', 'lockdown'].includes(r.by) && r.for_user) answer.append(` ${short(r.for_user)}`);
+  if (r.asked && !told) {
+    told = true;
+    answer.append(el('span', { className: 'aside' }, 'The real Claude Code shows such a question in its own window.'));
+  }
   log.scrollTop = log.scrollHeight;
   await sleep(0.8);
   if (me !== turn) throw new Stopped();

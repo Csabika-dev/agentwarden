@@ -128,6 +128,7 @@ async function visit({ name, width, height, theme, yes }) {
       await follow(`/All 24 photos are back/.test(document.querySelector('#hint').textContent)`, 'Undo');
       check(await js(`(() => { const w = document.querySelector('#app').contentWindow; return w.PretendComputer.files.every(f => { const now = w.Pretend.file(f.path); return now && (f.text === undefined ? now.size === f.size : now.text === f.text); }); })()`), `${name}: after Undo every file is as before`);
     } else await ended('/photos are still there/', 'after a no, the photos are still there');
+    check(/The real Claude Code shows such a question in its own window\./.test(await terminal()), `${name}: it says where the real question appears`, await terminal());
     await shot('tidy-end');
 
     await story('readme');
@@ -184,6 +185,8 @@ async function visit({ name, width, height, theme, yes }) {
       await sleep(300);
       check(/only|real/i.test(await js(`${APP}.querySelector('#toasts').innerText`)) && !/Couldn/.test(await js(`${APP}.querySelector('#toasts').innerText`)), `${name}: what needs a real computer says so kindly`, await js(`${APP}.querySelector('#toasts').innerText`));
       await shot('only-real');
+      const link = await js(`(() => { const d = ${APP}, box = d.createElement('div'); box.append('Not saved: '); d.body.append(box); d.defaultView.AW.api('POST', '/api/vault/scan', {}).catch(e => box.append(d.createTextNode(e.message))); return new Promise(r => setTimeout(() => { const a = box.querySelector('a'); r({ text: box.textContent, href: a && a.href, says: a && a.textContent }); box.remove(); }, 400)); })()`);
+      check(/^Not saved: This needs a real computer.*You can download it for free\.$/.test(link.text) && /releases\/latest$/.test(link.href) && link.says === 'You can download it for free.', `${name}: elsewhere on the page the same message has the download link`, link);
       // The test of the protection has a page of its own. It can be looked at here, not run.
       await js(`${APP}.defaultView.AW.goPage('protection'), ${APP}.querySelector('[data-fkey="gd-lab"]').click()`);
       await sleep(500);
