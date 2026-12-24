@@ -140,7 +140,9 @@ not be read to its end, the page says that too.
 - The system's log reaches back only so far: it drops old entries when it is full. A change made before the
   oldest fingerprint that is left is not noticed by the comparison. The sentence says how far back it goes.
 - Entries newer than the newest fingerprint are covered by the chain alone. Fingerprints are written at the
-  start, at the end, on lockdown, and every 10 minutes or 1,000 entries in between.
+  start, at the end, on lockdown, and every 10 minutes or 1,000 entries in between. At a sign-out or shutdown of
+  Windows the tray sees to it that AgentWarden ends in order. Without the tray, Windows does not tell AgentWarden
+  about it: then the last entry and its fingerprint are missing. That raises no alarm.
 - A program running as you can write entries into the system's log too. With that it can:
   - cause a false alarm;
   - fill the log until its oldest entries, and with them the older fingerprints, are dropped. When they are

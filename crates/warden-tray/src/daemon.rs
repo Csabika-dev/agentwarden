@@ -13,6 +13,9 @@ use windows_sys::Win32::System::Threading::*;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// How long a sign-out waits for the daemon at most. With all else the tray needs, about 3 seconds.
+pub const SIGN_OUT_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// An open handle to a process: it cannot be confused with a later process that gets the same pid.
 pub struct Proc {
     pub pid: u32,
@@ -164,8 +167,10 @@ impl Daemon {
 
     /// Asks the daemon to stop (Ctrl+C, so it records that it stopped and closes its audit log),
     /// and ends it after 8 seconds if it is still there (open dashboard pages keep it waiting).
+    /// `signing_out`: Windows does that itself then, and must not be held up for long. The daemon
+    /// writes its last entry before anything else.
     /// Says how it went, for the log.
-    pub fn stop(&mut self) -> String {
+    pub fn stop(&mut self, signing_out: bool) -> String {
         let Some(p) = self.proc_.take() else { return String::new() };
         let mut how = "it had already stopped".to_string();
         if p.alive() {
@@ -177,7 +182,11 @@ impl Daemon {
                 }
             }
             how = "it stopped".into();
-            if !p.wait(8000) {
+            if signing_out {
+                if !p.wait(SIGN_OUT_WAIT.as_millis() as u32) {
+                    how = "it was still busy, and Windows ends it".into();
+                }
+            } else if !p.wait(8000) {
                 p.kill();
                 p.wait(3000);
                 how = "it did not stop within 8 seconds and was ended".into();
