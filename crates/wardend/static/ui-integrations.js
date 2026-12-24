@@ -99,6 +99,8 @@
       text: `They are ${joined(rest.map(placeOf))}. “Details and limits” of ${said(t)} below lists their files.`,
       buttons: [{ id: `om-${t.id}-rest`, label: 'All of these are on purpose', onclick: () => mean(t, rest, true) }] }] : [])];
   }
+  /** Where a tool that is checked otherwise does not ask AgentWarden, on purpose or not: no lockdown reaches it there. */
+  const apart = () => (state.list || []).filter(t => uncheckedIn(t).length).map(t => `${said(t)} works without AgentWarden in ${some(uncheckedIn(t).map(placeOf))}, so lockdown does not stop it there.`);
   /** The person says that a tool is meant to work without AgentWarden in these projects, or takes it back. */
   async function mean(t, projects, onPurpose) {
     const where = some(projects.map(placeOf));
@@ -425,7 +427,7 @@
     return el;
   }
 
-  AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list, canProtect, protect: tools => changeDialog(tools, false), unchecked: uncheckedRows };
+  AW.integrations = { section, refresh: () => load(true), repaint: paint, list: () => state.list, canProtect, protect: tools => changeDialog(tools, false), unchecked: uncheckedRows, apart };
   // The Protection page may have been drawn already, with a plain list in this place.
   if (S.view === 'protection') AW.updateMounted();
 

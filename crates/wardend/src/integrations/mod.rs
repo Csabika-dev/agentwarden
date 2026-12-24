@@ -1168,7 +1168,7 @@ async fn post_unprotect(State(app): State<AppRef>, Extension(caller): Extension<
 }
 
 async fn post_on_purpose(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
-    user_only(&caller)?;
+    may_change(&app, &caller)?;
     let req: Meant = serde_json::from_slice(&body).map_err(|e| Fail(StatusCode::BAD_REQUEST, format!("the request could not be read: {e}")))?;
     blocking(&app, move |app, env| mean(app, &env, hook_program().ok().as_deref(), &id, &req, caller.actor)).await.map(Json)
 }

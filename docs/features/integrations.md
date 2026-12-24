@@ -217,13 +217,14 @@ such a tool are gone without "Remove protection" (the tool rewrote its settings,
 was put back, or something wanted the check out of the way), the row does not fall back to "Not protected"
 without a word: it says the check is no longer there, and that is recorded as `integration.broken`.
 
-A problem is noticed when something asks for the list. The light is made from it, so the icon next to the clock
-and an open dashboard do that every few seconds. There is no other watcher.
+A problem is noticed when something asks for the list. The light is made from it, so an open dashboard and, on
+Windows, the icon next to the clock do that every few seconds. There is no other watcher: on Linux and macOS nothing is
+noticed while no dashboard is open.
 
 ### Claude Code without AgentWarden
 
 Claude Code decides which hooks it runs. Two things make it run none of AgentWarden's. Both turn the light yellow,
-with the file and what to do in it. What follows was tried with the real Claude Code 2.1.337
+with the file and what to do in it. What follows was tried with the real Claude Code 2.1.337 on Windows
 ([the list](../tool-facts/claude.md#tried-with-the-real-program-when-no-hook-runs)).
 
 **Your own settings file.** Claude Code ignores the whole file, and with it every hook, when the file says
@@ -241,9 +242,9 @@ there, so nothing tells AgentWarden. It looks by itself (`projects.rs`):
   lately (its session files in `~/.claude/projects` say where they began), and those in its list `~/.claude.json`. At
   most 300.
 - *How*: in the background, at most every ten seconds, while something asks for the light. It reads only those two
-  files, only to find that setting, and only up to 4 MB (a larger one is named as too large to read). It stays on this
-  computer's own disks and follows a link only inside the project. A folder that does not answer for 20 seconds is left
-  out until it does.
+  files, only to find that setting, and only up to 4 MB (a larger one is named as too large to read). It follows a
+  link only inside the project. On Windows it stays on this computer's own disks; on Linux and macOS a network disk that
+  is mounted counts as one. A folder that does not answer for 20 seconds is left out until it does.
 - *What you see*: the light names the project, and "Needs your decision" has a row with the file and the line. The tool
   stays "Protected", because it is checked everywhere else, and Protect would change nothing in that project.
 - **This is on purpose** takes the project out of the light. Its name stays under the tool, and "Details and limits"
