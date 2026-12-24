@@ -458,6 +458,14 @@ for (const [sc, title, said, buttons] of [
   const l = await lightSays();
   check(l.title === title && l.text === said && l.buttons.join(', ') === buttons, `${sc}: what the light says and offers (${JSON.stringify(l)})`);
 }
+// Where too many questions were open, nobody was asked: "not answered in time" would send the person looking for it.
+await open('unanswered', { query: '&full=1' });
+const full = await lightSays();
+check(full.title === 'A step was blocked without asking you' && full.text === 'Too many questions were waiting for you already. Claude Code wanted to delete 310 files outside this project.' && full.buttons.join(', ') === 'See what happened, Got it',
+  `a question too many was not asked, and the light says so (${JSON.stringify(full)})`);
+await click('See what happened');
+await until('document.querySelector("#content").innerText.includes("so it was blocked without asking you.")', 'the reason in the list of that session');
+check(!(await text()).includes('in time'), 'and nothing there says that somebody did not answer in time');
 // The question of a sandbox stands in the same bar, so the light counts it too.
 await open('questions', { query: '&ask=1' });
 check((await lightSays()).text === '3 questions are waiting for your answer. They are at the top of this page.' && await js('document.querySelectorAll("#approvals [data-aid]").length') === 3 && await js('document.querySelector("[data-fkey=pill-appr]").textContent') === '3 questions for you', 'the light, the bar and the row at the top count the same questions');
