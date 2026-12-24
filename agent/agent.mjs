@@ -1070,8 +1070,12 @@ async function main() {
 
     // Terminal: end_turn, max_tokens, stop_sequence, or anything else.
     const finished = response.stop_reason === "end_turn" || response.stop_reason === "stop_sequence";
-    if (response.stop_reason === "max_tokens") log(`turn=${turn} WARNING: hit max_tokens (${MAX_TOKENS}); the answer was cut off and the task may not be done`);
-    else if (response.stop_reason !== "end_turn") log(`turn=${turn} stopping on stop_reason=${response.stop_reason}`);
+    if (response.stop_reason === "max_tokens") {
+      // AgentWarden's gateway lowers max_tokens when the sandbox's rules leave less.
+      const got = response.usage?.output_tokens ?? MAX_TOKENS;
+      const why = got < MAX_TOKENS ? "; the sandbox's rules for AI requests (spending limit, longest answer) allow no more" : "";
+      log(`turn=${turn} WARNING: the answer was cut off after ${got} tokens${why}. The task may not be done`);
+    } else if (response.stop_reason !== "end_turn") log(`turn=${turn} stopping on stop_reason=${response.stop_reason}`);
     const final = texts.join("\n").trim();
     if (final) {
       log(`final answer:`);

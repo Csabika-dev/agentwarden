@@ -232,7 +232,7 @@ its last lines is noticed.
   "pid": 1234,
   "stats": {"active_processes": 1, "total_processes": 3, "memory_bytes": 0, "peak_memory_bytes": 0, "cpu_time_ms": 0, "io_read_bytes": 0, "io_write_bytes": 0},
   "usage": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.0, "blocked": 0,
-            "by_model": {"claude-opus-5-6": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}}},
+            "by_model": {"claude-opus-5-6": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.0}}},
   "snapshots": [{"id": "s1", "label": "before run", "created": "...", "files": 3, "bytes": 1024}]
 }
 ```
