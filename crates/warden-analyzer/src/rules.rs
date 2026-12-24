@@ -596,17 +596,31 @@ fn is_system_path(p: &str) -> bool {
     p.starts_with(r"c:\windows") || p.starts_with(r"c:\program")
 }
 
-/// A file that git is writing, before it gets its name as an object. `git add` makes one for each
-/// file, and moves it to that name (Windows) or links it there and deletes this one.
-fn git_temp(p: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\tmp_obj_[0-9a-z]{6}$").unwrap()).is_match(p)
+/// Names that tools give a file while they write it: git to a new object, clang to what it compiles.
+/// The second pattern is a finished object, a part of the history. Git never writes to one again.
+fn working_names() -> &'static [Regex; 3] {
+    static R: OnceLock<[Regex; 3]> = OnceLock::new();
+    R.get_or_init(|| {
+        [
+            r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\tmp_obj_[0-9a-z]{6}$",
+            r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\([0-9a-f]{38}|[0-9a-f]{62})$",
+            r"^(.+)-[0-9a-f]{8}\.o\.tmp$",
+        ]
+        .map(|r| Regex::new(r).unwrap())
+    })
 }
 
-/// A finished object of git: a part of the history. Git never writes to one again.
-fn git_object(p: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\.git\\(.+\\)?objects\\[0-9a-f]{2}\\([0-9a-f]{38}|[0-9a-f]{62})$").unwrap()).is_match(p)
+/// Whether a tool is still writing `p`: `git add` and `make` do that for every single file.
+fn being_written(p: &str) -> bool {
+    let [git, _, clang] = working_names();
+    git.is_match(p) || clang.is_match(p)
+}
+
+/// Whether `to` is the name that such a file gets in the end. Git moves its file to the name of an
+/// object (Windows), or links it there and deletes this one. `a-1a2b3c4d.o.tmp` becomes `a.o`.
+fn gets_its_name(p: &str, to: &str) -> bool {
+    let [git, object, clang] = working_names();
+    git.is_match(p) && object.is_match(to) || clang.captures(p).is_some_and(|c| to.strip_suffix(".o") == Some(&c[1]))
 }
 
 pub fn under(path: &str, root: &str) -> bool {
@@ -767,8 +781,8 @@ pub struct SandboxState {
     deletes: Window,
     renames: Window,
     modifies: VecDeque<(i64, u64, String)>,
-    /// When a file of `made_again` or a `git_temp` (true) was moved, until the next move is seen.
-    scratch_moved: Option<(i64, bool)>,
+    /// Which file of `made_again` or `being_written` was moved, and when, until the next move is seen.
+    scratch_moved: Option<(i64, String)>,
     outside: Window,
     mcp_blocked: Window,
     /// Unknown scripts of Claude Code itself that were reported in this run: one comes with each command.
@@ -1277,9 +1291,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
             // These files say nothing about the user's, unless one is moved elsewhere.
             let scratch = |q: &str| st.scope.as_ref().is_some_and(|s| s.made_again(q));
             let to = Some(renamed_to).filter(|to| !to.is_empty()).map(norm_path);
-            let git = git_temp(&p);
-            let from_scratch = git || scratch(&p);
-            let stays_scratch = from_scratch && to.as_deref().is_none_or(|to| scratch(to) || git && git_object(to));
+            let from_scratch = being_written(&p) || scratch(&p);
+            let stays_scratch = from_scratch && to.as_deref().is_none_or(|to| scratch(to) || gets_its_name(&p, to));
             match a {
                 "file.delete" if from_scratch => {}
                 "file.delete" => {
@@ -1294,8 +1307,8 @@ fn evaluate(sb: &str, st: &mut SandboxState, ev: &Event, t: i64) -> Vec<Finding>
                         ));
                     }
                 }
-                "file.rename" if stays_scratch => st.scratch_moved = Some((t, git)),
-                "file.rename" if git_object(&p) && st.scratch_moved.is_some_and(|(at, git)| git && t - at <= 1_000) => st.scratch_moved = None,
+                "file.rename" if stays_scratch => st.scratch_moved = Some((t, p.clone())),
+                "file.rename" if st.scratch_moved.as_ref().is_some_and(|(at, from)| t - at <= 1_000 && gets_its_name(from, &p)) => st.scratch_moved = None,
                 "file.modify" if stays_scratch => {}
                 "file.rename" => {
                     st.renames.push(t, seq, 10_000);
@@ -2554,7 +2567,7 @@ pub mod tests {
     }
 
     #[test]
-    fn git_add_is_no_ransomware() {
+    fn git_add_and_make_are_no_ransomware() {
         const PROJECT: &str = "/home/me/code/app";
         type Entries = Vec<(&'static str, String)>;
         let fired = |entries: Entries| {
@@ -2596,6 +2609,20 @@ pub mod tests {
         assert_eq!(fired((0..60).flat_map(over).collect()), ["ransomware_like Critical"]);
         let not_gits = |i| [("file.modify", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", format!("/home/me/aw/ws/tmp/{i}")), ("file.rename", object(i))];
         assert_eq!(fired((0..60).flat_map(not_gits).collect()), ["ransomware_like Critical"]);
+
+        // What clang compiles beside the source files, and the same names moved to anything else.
+        let compiled = |to: fn(i32) -> String| {
+            let one = move |i| {
+                let tmp = format!("{PROJECT}/src/f{i}-0a1b2c{i:02}.o.tmp");
+                [("file.modify", tmp.clone()), ("file.rename", tmp), ("file.rename", format!("{PROJECT}/src/{}", to(i)))]
+            };
+            fired((0..60).flat_map(one).collect())
+        };
+        assert!(compiled(|i| format!("f{i}.o")).is_empty(), "{:?}", compiled(|i| format!("f{i}.o")));
+        let elsewhere: [fn(i32) -> String; 3] = [|i| format!("doc{i}.docx"), |i| format!("doc{i}.o"), |i| format!("f{i}.o.locked")];
+        for to in elsewhere {
+            assert_eq!(compiled(to), ["ransomware_like Critical"], "{}", to(1));
+        }
     }
 
     #[test]
