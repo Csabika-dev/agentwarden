@@ -1288,6 +1288,8 @@ try {
   errors.length = 0;
   await js('document.querySelector("[data-fkey=gd-o-falsealarm]").click()');
   await until('document.querySelector("#dlg").open', 'the false alarm question');
+  const named = await js('[...document.querySelectorAll("#dlg li")].map(li => li.innerText)');
+  check(named.length === 1 && named[0] === 'notes.md', `the question names the file that it covers (${named.join(', ')})`);
   await js('[...document.querySelectorAll("#dlg button")].find(b => b.textContent.includes("false alarm")).click()');
   let entry = null;
   for (let i = 0; i < 40 && !(entry && entry.state === 'dismissed'); i++) { entry = ((await api('GET', '/api/memory')).json?.entries || []).find(e => e.id === remembered?.id); await sleep(150); }

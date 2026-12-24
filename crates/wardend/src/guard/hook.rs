@@ -1123,11 +1123,13 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
                 ActionKind::Read { paths } if paths.len() == 1 && Path::new(&paths[0]).is_absolute() && (!paths[0].contains(['*', '?']) || Path::new(&paths[0]).is_file()) => Some(paths[0].clone()),
                 _ => None,
             };
-            // The person looked at this very text and called it a false alarm: it is only recorded.
+            // The person looked at this very text and called it a false alarm: it is recorded, and
+            // they hear nothing of it. The AI is told what it is told about the weaker signs: that
+            // the text is harmless to the person does not make it an order.
             let cleared = match file.clone().filter(|_| severity >= Severity::High) {
                 Some(path) => {
-                    let app = app.clone();
-                    tokio::task::spawn_blocking(move || crate::memory::is_false_alarm(&app, &path)).await.unwrap_or(false)
+                    let (app, answer) = (app.clone(), text.to_string());
+                    tokio::task::spawn_blocking(move || crate::memory::is_false_alarm(&app, &path, &answer)).await.unwrap_or(false)
                 }
                 None => false,
             };
@@ -1204,7 +1206,7 @@ async fn after(app: &AppRef, g: std::sync::Arc<Guard>, d: &'static dyn Dialect, 
             // The taint is saved at once, off the hook's path.
             let g = g.clone();
             tokio::task::spawn_blocking(move || g.flush());
-            outcome.warning = (!cleared).then_some(warning);
+            outcome.warning = Some(warning);
         }
         scanned = Some(scan);
     }
