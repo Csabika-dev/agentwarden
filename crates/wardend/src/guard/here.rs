@@ -22,6 +22,25 @@ pub fn own_program() -> std::io::Result<PathBuf> {
     Ok(if cfg!(windows) { exe } else { std::fs::canonicalize(&exe).unwrap_or(exe) })
 }
 
+/// Which start of which computer this is: another text on every computer, and after every start
+/// of the system. None where the system does not say it (Windows).
+pub fn boot() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    #[cfg(target_os = "macos")]
+    let text = {
+        let (mut text, mut size) = ([0u8; 64], 64);
+        // SAFETY: the name ends with a zero, and the call writes no more than `size` bytes and
+        // says how many.
+        let r = unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), text.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
+        if r == 0 { String::from_utf8_lossy(&text[..size]).into_owned() } else { String::new() }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let text = String::new();
+    let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 /// Which processes this program can see. A tool that runs in a container or as a Flatpak counts
 /// its processes by itself, so "there is no process 4711" says nothing about the daemon there.
 /// None where every program sees the same ones.

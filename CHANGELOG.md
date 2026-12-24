@@ -17,6 +17,9 @@ What is new in each version, in plain words. The full list of commits is on
 - **Another program on AgentWarden's port could answer your AI tools in its name.** Once AgentWarden had ended, any program
   on the computer could listen there, read what your AI tool was doing and say that every step is fine. Now AgentWarden has
   to prove who it is before the helper program tells it anything.
+- **Any program could switch the checks off by keeping AgentWarden's port busy.** With a few hundred connections at once,
+  your AI tool was not let in, took AgentWarden for closed and went ahead without a question, for example with reading an
+  SSH key. Now it tries again, and a risky step that gets no answer is asked about or refused.
 - **Settings that could not be read turned into the standard ones without a word**, for example a file that a backup
   program held open or that was saved in another format. Strict and your protected folders were gone, and the light stayed
   green. Now the last readable settings stay in use, the light is yellow, and your file is never written over.
