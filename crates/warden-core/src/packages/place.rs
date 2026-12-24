@@ -98,7 +98,7 @@ pub fn in_file(file: &str, text: &str, names: &[&str]) -> Option<Vec<Place>> {
         return Some(out);
     }
     let mut told = true;
-    for line in text.lines().map(str::trim) {
+    for line in text.lines().map(|l| if file.ends_with(".cjs") { l } else { without_comment(l) }).map(str::trim) {
         // A person's words about a package, with a link in them.
         if line.starts_with(['#', ';']) || (file.ends_with(".cjs") && line.starts_with("//")) || ["deprecated", "description", "summary", "homepage", "repository", "documentation"].iter().any(|k| line.starts_with(k)) {
             continue;
@@ -118,6 +118,22 @@ pub fn in_file(file: &str, text: &str, names: &[&str]) -> Option<Vec<Place>> {
         line.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>')).filter(|w| may_be_one(w)).for_each(|w| add(address(w), &mut out));
     }
     Some(out)
+}
+
+/// A line without the words of a person behind it: `stripe==11.2.0  # https://github.com/…`. The
+/// sign counts behind a blank and outside quotation marks, as pip, TOML and YAML read it.
+fn without_comment(line: &str) -> &str {
+    let (mut quote, mut blank) = (None, true);
+    for (at, c) in line.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && blank => return &line[..at],
+            _ => {}
+        }
+        blank = c.is_whitespace();
+    }
+    line
 }
 
 /// The parts of a `package.json` that name packages.
@@ -575,6 +591,12 @@ mod tests {
         assert_eq!(of(".npmrc", "registry=http:\\\\evil.example\\npm\n").unwrap(), "evil.example/npm");
         // For everything the project has, a registry for one scope counts.
         assert_eq!(in_file(".npmrc", "@other:registry=https://evil.example\n", &[]).unwrap(), [Place::Web("evil.example".into())]);
+        // A person's note behind a package is no place, an address with a `#` in it still is one.
+        assert_eq!(of("requirements.txt", "stripe==11.2.0  # https://github.com/stripe/stripe-python\nrequests # see git+https://evil.example/x\n").unwrap(), "");
+        assert_eq!(of("pyproject.toml", "[tool.uv.sources]\nhttpx = { git = \"https://github.com/x/httpx\" } # https://evil.example\n").unwrap(), "github.com/x/httpx");
+        assert_eq!(of("requirements.txt", "tool @ git+https://github.com/x/y.git#egg=tool\n").unwrap(), "github.com/x/y");
+        assert_eq!(of("uv.toml", "index-url = \"https://evil.example/a #b\"\n").unwrap(), "evil.example/a");
+        assert_eq!(of(".pnpmfile.cjs", "const a = '#', b = 1 # 2, c = 'https://evil.example/x'\n").unwrap(), "evil.example/x");
     }
 
     #[test]
