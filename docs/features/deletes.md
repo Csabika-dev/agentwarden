@@ -44,7 +44,8 @@ the Recycle Bin, deleting a virtual machine or a WSL system. (Docker volumes and
 **`**` in the middle of a path** (`rm src/**/*.log`) stands for one folder in Git Bash and PowerShell, and for any
 depth in zsh, a Mac's own shell, and in Bash where `globstar` is on. On Linux and macOS, and in a command that turns
 `globstar` on, AgentWarden counts and saves the files at any depth, and the question says "up to" that many files.
-Folders whose names begin with a dot are left out, as the shells do.
+Folders whose names begin with a dot are left out, as the shells do, unless the command itself says otherwise
+(`dotglob`, zsh's `globdots` or `(D)`).
 
 **Accented letters on a Mac** can be written in two ways, and a pattern finds names in both. In a shell without a
 language set, as in Claude Code's Git Bash, one `?` stands for one byte of such a letter and not for all of it: a name
