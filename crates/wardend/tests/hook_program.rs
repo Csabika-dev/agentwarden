@@ -376,9 +376,10 @@ fn every_tool_is_told_no_in_its_own_form() {
 /// A step there is nothing to say about goes on, also while AgentWarden is off or was removed.
 /// To Cursor that has to be said: with `failClosed`, which AgentWarden's entries have on the
 /// Strict profile so that a check that breaks lets nothing through, it stops a step whose hook
-/// prints nothing as well, so closing AgentWarden would stop its every step.
+/// prints nothing as well, so closing AgentWarden would stop its every step. Antigravity's
+/// documentation asks for an answer each time.
 #[test]
-fn cursor_is_told_to_go_on_and_the_others_by_silence() {
+fn cursor_and_antigravity_are_told_to_go_on_and_the_others_by_silence() {
     let (place, listener) = Place::new("go-on");
     let said = |tool: &str, event: &str| {
         let out = run_for(tool, &place.program, event, br#"{"tool_name":"Shell","toolName":"bash","tool_input":{"command":"git status"}}"#);
@@ -401,9 +402,11 @@ fn cursor_is_told_to_go_on_and_the_others_by_silence() {
     for event in ["postToolUse", "sessionStart"] {
         assert_eq!(said("cursor", event), "{}", "{event}");
     }
-    for (tool, before, after) in [("claude-code", "PreToolUse", "PostToolUse"), ("codex", "PreToolUse", "PostToolUse"), ("gemini", "BeforeTool", "AfterTool"), ("copilot", "preToolUse", "postToolUse"), ("antigravity", "PreToolUse", "PostToolUse"), ("grok", "PreToolUse", "PostToolUse")] {
+    for (tool, before, after) in [("claude-code", "PreToolUse", "PostToolUse"), ("codex", "PreToolUse", "PostToolUse"), ("gemini", "BeforeTool", "AfterTool"), ("copilot", "preToolUse", "postToolUse"), ("grok", "PreToolUse", "PostToolUse")] {
         assert_eq!((said(tool, before).as_str(), said(tool, after).as_str()), ("", ""), "{tool}");
     }
+    let antigravity = ["PreToolUse", "PostToolUse", "SessionStart"].map(|event| said("antigravity", event));
+    assert_eq!(antigravity, [r#"{"decision":"allow"}"#, "{}", "{}"]);
     // Nothing leads to it any more.
     std::fs::remove_file(place.program.with_file_name("warden-guard.json")).unwrap();
     assert_eq!(said("cursor", "preToolUse"), go_on);
@@ -468,7 +471,7 @@ fn a_session_that_starts_while_agentwarden_is_off_is_told_so() {
         assert_eq!(start(tool, "SessionStart", "compact"), "", "{tool}: this session has heard it");
     }
     for (tool, event) in [("copilot", "sessionStart"), ("cursor", "sessionStart"), ("antigravity", "SessionStart"), ("grok", "SessionStart")] {
-        // (An empty answer says nothing either, and Cursor may need one.)
+        // (An empty answer says nothing either, and Cursor and Antigravity may need one.)
         let said = start(tool, event, "startup");
         assert!(said.is_empty() || said == "{}", "{tool}: {said}");
     }

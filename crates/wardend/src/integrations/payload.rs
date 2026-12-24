@@ -276,11 +276,13 @@ pub fn decides_in_cursor(event: &str) -> bool {
 
 /// Go on, about a step there is nothing to say about. Most tools read no output that way. Cursor
 /// stops a step whose hook says nothing, by its documentation surely where the entry says
-/// `failClosed` (AgentWarden's do on the Strict profile), so it is told each time.
+/// `failClosed` (AgentWarden's do on the Strict profile), and Antigravity's documentation asks for
+/// an answer always, so they are told each time.
 pub fn go_on(tool: &str, event: &str) -> HookReply {
     match tool {
         "cursor" if decides_in_cursor(event) => answer(json!({ "permission": "allow" })),
-        "cursor" => answer(json!({})),
+        "antigravity" if event == "PreToolUse" => answer(json!({ "decision": "allow" })),
+        "cursor" | "antigravity" => answer(json!({})),
         _ => silent(),
     }
 }

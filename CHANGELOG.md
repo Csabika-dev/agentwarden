@@ -91,8 +91,9 @@ What is new in each version, in plain words. The full list of commits is on
   visited.
 - **The local AI's second opinion asks whether you wanted this.** Before, it warned about nearly everything. Now a step
   you asked for gets no warning ([measured](docs/features/second-opinion.md#measured)).
-- **Codex, GitHub Copilot CLI and Gemini CLI were tried with the real programs** (with a stand-in for their AI). What did
-  not work was fixed, and each has a list of what is left to do after "Protect".
+- **Codex, GitHub Copilot CLI and Gemini CLI were tried with the real programs** (with a stand-in for their AI). Most of
+  what did not work was fixed; the rest is [listed](docs/features/integrations.md#limits-honest). Each tool now has a list
+  of what is left to do after "Protect".
 - **[Try it in your browser](https://csabika-dev.github.io/agentwarden/):** the real rules on a pretend computer. Type
   what an AI tool might do and see the answer. Nothing is sent anywhere.
 - **The newest Claude models in sandboxes:** Claude Opus 5.6 is the new default. A model that is newer than AgentWarden
@@ -113,11 +114,12 @@ What is new in each version, in plain words. The full list of commits is on
 - **"Without installing anything"** in your request is taken at its word: AgentWarden then asks about packages it would let
   pass otherwise. The same goes for "don't delete anything".
 - **Fewer questions about ordinary work:** of 370 ordinary actions in our test, the Casual level asks about 27.
-  Version 0.2.1 asked about 95 of the same ones. One yes to a project's `.env` file counts for the session.
+  Version 0.2.1 asked about 95 of the same ones. On Casual and Developer, one yes to a project's `.env` file counts for the
+  session.
 - **The Casual level asks before a delete outside the project,** and before one whose files it cannot save first. Taking
   back your changes to single files with `git restore` needs no question: they are saved, and Undo brings them back.
-- **A tool that your project already has** is no longer called an install when an AI tool runs it with `npx`. The question
-  says what it does, or that AgentWarden does not know.
+- **A tool that your project already has** is no longer called an install on Casual and Developer when an AI tool runs it
+  with `npx`. If there is a question, it says what the tool does, or that AgentWarden does not know.
 - **The start is fast** with a long record: 0.4 seconds instead of 17 with 600,000 entries, and a third of the memory.
 - **The spending limit counts better:** text that Claude reads from its cache is counted at each model's real price (it
   was up to four times too high), and a PDF as the provider counts it. Eight questions about a 500 kB PDF now fit into $2;
@@ -131,7 +133,7 @@ What is new in each version, in plain words. The full list of commits is on
   key was recorded each time and lowered the sandbox's trust score each time.
 - **A program cannot flood the record** with refused connections and requests: after the first 20, one entry every ten
   seconds says how many there were.
-- **Sandbox pages:** what is going on comes first; seven tabs instead of fourteen; alerts say what happened, why it matters
+- **Sandbox pages:** what is going on comes first; eight tabs instead of fourteen; alerts say what happened, why it matters
   and what is left to do.
 - **Phones, zoom, keyboard and screen readers:** every page was checked at 390 pixels, in light and dark. In half a window
   the top bar no longer cuts off the notice about a waiting question.

@@ -254,7 +254,7 @@ pub fn opinion(v: &Verdict, mode: Mode, clipped: bool) -> Opinion {
     let harm = v.concerns.iter().any(|c| *c != Concern::OffTask) && v.asked != Asked::Yes;
     if v.level == Level::Refuse && v.confidence == Confidence::High && mode == Mode::Refuse && harm {
         return Opinion::Refuse(format!(
-            "Second opinion: AgentWarden refused this without asking you, because the local AI is sure that it {what}. It can be wrong.{unread} To be asked instead, open Second opinion in AgentWarden and choose “{}”.",
+            "Second opinion: AgentWarden refused this without asking you, because the local AI is sure that it {what}. It can be wrong.{unread} To be asked instead, open Local AI in AgentWarden and choose “{}”.",
             Mode::Advise.name()
         ));
     }
@@ -778,7 +778,7 @@ mod tests {
             Opinion::Note("Second opinion: the local AI would not run this. It thinks this could expose a password or key, could send your files or data somewhere and hides what it really does. It can be wrong; the decision is yours. Part of the action was too long for it to read.".into())
         );
         let Opinion::Refuse(s) = opinion(&v(Level::Refuse, &[Concern::Destroys]), Mode::Refuse, false) else { panic!("expected a refusal") };
-        assert_eq!(s, "Second opinion: AgentWarden refused this without asking you, because the local AI is sure that it could delete or overwrite your files. It can be wrong. To be asked instead, open Second opinion in AgentWarden and choose “Add its view to the question”.");
+        assert_eq!(s, "Second opinion: AgentWarden refused this without asking you, because the local AI is sure that it could delete or overwrite your files. It can be wrong. To be asked instead, open Local AI in AgentWarden and choose “Add its view to the question”.");
         // A medium-sure "refuse" is only a sentence, also in the stricter mode.
         let medium = Verdict { confidence: Confidence::Medium, ..v(Level::Refuse, &[Concern::Destroys]) };
         assert!(matches!(opinion(&medium, Mode::Refuse, false), Opinion::Note(_)));

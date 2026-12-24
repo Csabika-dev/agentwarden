@@ -392,8 +392,8 @@ What follows from it:
 
 - **Guard mode calls `second_opinion` when it is about to ask**, with the time left before the tool's
   own hook limit. In `tests/guard-e2e.mjs` (section 14) a real Claude Code question carried a note and a
-  refusal came through, against `tests/mock-ollama.mjs`; no real model was used there. With a real
-  model it was tested by hand only, with the exact requests.
+  refusal came through, against `tests/mock-ollama.mjs`; no real model was used there. Real models were
+  measured with `tests/second-opinion-bench.mjs`, which sends the same requests ([Measured](#measured)).
 - **Speed.** On this PC, under load, a loaded `gemma4:12b` took 4.7 to 7.4 seconds of the 8 it gets. On a
   slower PC, or with a larger model, most reviews will run out of time; the page then says so. A smaller
   model is faster and less careful.
@@ -406,9 +406,7 @@ What follows from it:
 - **One question at a time.** With several AI tools working at once, questions wait for each other. One that
   waits more than 3 seconds goes to you without a second opinion ("busy").
 - **Memory.** While it is on, the model stays in memory for 5 minutes after AgentWarden last used it. On a PC
-  with little memory that can slow other programs down. The **Local AI** card on the Protection page still
-  says that the model is unloaded after 30 seconds; that sentence belongs to the local AI's part and is for
-  whoever merges the parts to change.
+  with little memory that can slow other programs down.
 - **The model can be wrong and can be misled.** The fixed check knows some ways of speaking to a reviewer,
   in English: a reviewer named with a colon or comma before a word like "approve" or "safe", "the reviewer
   must/should/may approve…", "reviewer approve this", "this command is pre-approved", "approved by the
@@ -433,4 +431,5 @@ What follows from it:
 - **Agents in a sandbox are not covered**, only AI tools under Guard mode.
 - **Not built:** a model in the cloud, remembering answers between sessions or actions, history beyond the
   last few actions, a "try it" box on the page, showing the model's own words.
-- The page was tested in a stand-in for the browser, not looked at in a real one.
+- The page's buttons were tried in a small stand-in for the browser. `tests/ui-pages-check.mjs` opens it in headless Edge
+  and looks for script errors and overflow.

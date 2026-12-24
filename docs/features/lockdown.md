@@ -38,9 +38,11 @@ the lockdown froze; it lists them by name and asks first.
 
 **If you cannot reach the dashboard.** Lockdown never locks you out of your own PC:
 
-1. Delete the file `lockdown.json` in AgentWarden's data folder (the folder `warden-data` next
-   to `AgentWarden.ps1`, unless you chose another one). From this moment AI tools outside a
-   sandbox are no longer refused when AgentWarden is not running.
+1. Delete the file `lockdown.json` in AgentWarden's data folder. From this moment AI tools outside
+   a sandbox are no longer refused when AgentWarden is not running. The folder is
+   `%LOCALAPPDATA%\AgentWarden` on Windows, `~/.local/share/agentwarden/data` on Linux and
+   `~/Library/Application Support/AgentWarden/data` on a Mac. If you start AgentWarden with
+   `AgentWarden.ps1`, it is `warden-data` next to that file, and if you chose a folder, that one.
 2. Stop AgentWarden if it is still running (quit it from the tray icon, or end `wardend.exe`
    in Task Manager), and start it again.
 

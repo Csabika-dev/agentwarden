@@ -55,7 +55,7 @@ pub fn sentence(e: &Event) -> Option<String> {
     Some(match e.action.as_str() {
         "review.opinion" => match ds(e, "outcome").as_deref() {
             Some("note") => format!("The local AI looked at an action of {} before you were asked. The question got a warning: it {}.", tool(e), concerns(e)),
-            Some("refuse") => format!("AgentWarden refused an action of {} without asking you, because the local AI was sure that it {}. You can change this under Second opinion.", tool(e), concerns(e)),
+            Some("refuse") => format!("AgentWarden refused an action of {} without asking you, because the local AI was sure that it {}. You can change this on the Local AI page.", tool(e), concerns(e)),
             // Worried, but not sure enough for a warning: not the same as finding nothing.
             _ if matches!(ds(e, "verdict").as_deref(), Some("concern" | "refuse")) => {
                 format!("The local AI looked at an action of {} before you were asked. Something worried it, but it was not sure, so the question got no warning.", tool(e))
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(h.summary, "The local AI looked at an action of Claude Code before you were asked. The question got a warning: it could send your files or data somewhere and hides what it really does.");
         assert_eq!(h.tone, "warning");
         let h = describe(&ev("review.opinion", json!({ "tool_id": "codex", "outcome": "refuse", "concerns": ["destroys"] })));
-        assert_eq!(h.summary, "AgentWarden refused an action of Codex without asking you, because the local AI was sure that it could delete or overwrite your files. You can change this under Second opinion.");
+        assert_eq!(h.summary, "AgentWarden refused an action of Codex without asking you, because the local AI was sure that it could delete or overwrite your files. You can change this on the Local AI page.");
         assert_eq!(h.tone, "blocked");
         let h = describe(&ev("review.opinion", json!({ "tool_id": "new-tool", "outcome": "none", "verdict": "fine" })));
         assert_eq!(h.summary, "The local AI looked at an action of an AI tool before you were asked. It found nothing to warn you about.");

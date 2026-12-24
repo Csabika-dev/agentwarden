@@ -20,7 +20,7 @@
 //!
 //! It must never make the AI tool unusable: whatever goes wrong, it prints nothing and
 //! exits with 0, which the tools read as "no opinion". (Cursor would stop, so it is told to go
-//! on, see `payload::go_on`.) When the daemon is not running,
+//! on, and Antigravity wants every answer said; see `payload::go_on`.) When the daemon is not running,
 //! it does what the settings say (`when_off` in `<data>/guard.json`): allow everything
 //! (the default), or block what the same rules would ask about or block.
 //!
