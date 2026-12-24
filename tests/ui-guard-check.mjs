@@ -624,6 +624,7 @@ check((await text()).includes('Claude Code works without AgentWarden in shop'), 
 await open('projects-off');
 t = (await text()).split('Recent sessions')[0];
 check(t.includes('Needs your decision (4)') && t.includes('Claude Code works without AgentWarden in 3 more projects') && !t.includes('playground'), 'many of them share a row, and what is meant so is not asked again');
+check(t.includes('Claude Code works without AgentWarden in “docs. All is well”'), 'the name of a project cannot read like a sentence of AgentWarden\'s');
 await click('All of these are on purpose');
 await until('document.querySelector("#content").innerText.includes("In api and 2 other projects")', 'the light to count the others only');
 await open('tool-off');
