@@ -225,6 +225,7 @@ pub async fn serve(listener: tokio::net::TcpListener, app: AppRef, end: impl Fut
             // Whoever listens there next must not get this daemon's proof through such a
             // connection (`guard::HELLO`), so this comes last.
             daemon.port_let_go.store(true, Ordering::SeqCst);
+            crate::guard::answers_no_more(&daemon.data);
         })
         .await
 }
