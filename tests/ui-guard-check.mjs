@@ -907,12 +907,17 @@ for (const leave of [false, true]) {
   const c = await stored();
   check(c.custom.secrets === 'block' && c.trusted_sites.includes('pypi.org') && c.trusted_sites.includes('github.com'), `${leave ? 'after another page' : 'on the page'}: saved are the rule and the website that came meanwhile (${c.custom.secrets}, ${c.trusted_sites})`);
 }
-// The bar with "Save changes" never covers the field that has the keyboard.
-for (const [width, height] of [[1280, 800], [390, 844]]) {
+// The bar with "Save changes" never covers the field that has the keyboard, also when it is higher
+// because it says what saving would do.
+for (const [width, height] of [[1280, 800], [390, 844]]) for (const changed of [false, true]) {
   await open('fine', { width });
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
   await click('Adjust the rules');
   await until('!!document.querySelector("#gd-paths")', 'the rules');
+  if (changed) {
+    await js('document.querySelector(".gd-rule input[name=gd-r-secrets][value=\'block\']").click()');
+    await until('document.querySelector(".gd-save").innerText.includes("Saving switches from")', 'the note in the bar');
+  }
   await js('document.querySelector("[data-adjust] form input").focus()');
   const hidden = new Set();
   let seen = 0;
@@ -926,7 +931,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     if (at.under) hidden.add(at.is);
     await key('Tab');
   }
-  check(seen > 10 && !hidden.size, `rules at ${width}x${height}: none of the ${seen} fields hides behind the bar that saves (${[...hidden].join(', ')})`);
+  check(seen > 10 && !hidden.size, `rules at ${width}x${height}${changed ? ', one changed' : ''}: none of the ${seen} fields hides behind the bar that saves (${[...hidden].join(', ')})`);
 }
 
 // The latest event keeps the whole command: what it would do, and how it ended, have less to say than that.
