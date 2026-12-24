@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::guard::{clip, command_words, hide_secrets, named, quoted, Action, Context, GuardConfig, Sh, Words};
 
+/// Said of names that do not lead back to the files they were taken from (`ls x | xargs rm`).
+pub const FROM_A_LIST: &str = "which files the names in the list lead to";
+
 /// Targets kept for one action. More than that are not looked up, and that is a question.
 pub const MAX_TARGETS: usize = 1_000;
 
@@ -34,6 +37,17 @@ pub struct Target {
     pub at_most: bool,
     /// Written with a slash at the end (`rm -rf link/`): a link there is gone through.
     pub through: bool,
+    /// It goes on through the links it comes to, too (`find -L`).
+    pub links: bool,
+    /// Where the way to it is no folder, it is a name that is looked for in every folder below
+    /// (`Get-ChildItem x.txt -Recurse`).
+    pub below: bool,
+    /// Given to `ls`, which prints of a folder what is in it, without the folder: a file here goes;
+    /// of a folder nobody can say which files the names lead to.
+    pub opens: bool,
+    /// A file whose name holds one of these signs does not go under its own name (`xargs rm` cuts
+    /// it at a blank, and what comes of that can be another file's name).
+    pub breaks: String,
 }
 
 /// A git command that throws away work that was never committed.
@@ -68,6 +82,9 @@ pub struct Plan {
     pub piped: bool,
     /// It takes files that are worth a copy, though the delete is no finding (`rm *.bak`).
     pub quiet: bool,
+    /// Which of the targets were named again: the command that does that can take more of them
+    /// (`rm *.log; find . -name '*.log' -delete`).
+    again: Vec<usize>,
 }
 
 impl Plan {
@@ -91,8 +108,13 @@ impl Plan {
         let bare = raw.trim().trim_matches(['"', '\'']);
         let through = bare.ends_with(['/', '\\']) || bare.ends_with("/.") || bare.ends_with("\\.");
         let t = Target { path: path.to_string(), named, recursive, through, ..Default::default() };
-        if !self.targets.contains(&t) {
-            self.targets.push(t);
+        match self.targets.iter().position(|x| *x == t) {
+            None => self.targets.push(t),
+            Some(k) if self.again.len() < 20 * MAX_TARGETS => self.again.push(k),
+            Some(_) => {
+                self.unclear("and more files than AgentWarden looks up for one command");
+                return false;
+            }
         }
         true
     }
@@ -105,8 +127,23 @@ impl Plan {
     }
 
     /// The targets added since `from` get `f` applied (a `find` makes its matches deep).
-    pub(crate) fn mark_since(&mut self, from: usize, f: impl Fn(&mut Target)) {
-        self.targets.iter_mut().skip(from).for_each(f);
+    pub(crate) fn mark_since(&mut self, from: (usize, usize), f: impl Fn(&mut Target)) {
+        self.targets.iter_mut().skip(from.0).for_each(&f);
+        let mut again = self.again.get(from.1..).unwrap_or_default().to_vec();
+        again.sort_unstable();
+        again.dedup();
+        for k in again {
+            let mut t = self.targets[k].clone();
+            f(&mut t);
+            if !self.targets.contains(&t) {
+                self.targets.push(t);
+            }
+        }
+    }
+
+    /// Where the targets of the next command begin, for [`Self::mark_since`].
+    pub(crate) fn here(&self) -> (usize, usize) {
+        (self.targets.len(), self.again.len())
     }
 }
 
@@ -264,9 +301,9 @@ pub struct Scope {
 impl Scope {
     /// Everything it hits is saved first: nothing lost, counting not stopped, nothing that
     /// could not be worked out, and no git work from before the session (saved only for a file
-    /// that is named).
+    /// that is named). Where no file was found there is nothing to put back, and no promise.
     pub fn can_undo(&self) -> bool {
-        self.lost.is_empty() && self.stopped.is_none() && !self.copies_off && self.unclear.is_empty() && (!self.git || self.named) && self.behind.is_empty()
+        (self.files > 0 || !self.rebuilt.is_empty()) && self.lost.is_empty() && self.stopped.is_none() && !self.copies_off && self.unclear.is_empty() && (!self.git || self.named) && self.behind.is_empty()
     }
 
     /// The delete loses something AgentWarden cannot put back: worth a question in every
@@ -391,7 +428,8 @@ impl Scope {
 
     /// What a "yes" to the question covers: these targets, this session.
     pub fn key(plan: &Plan) -> String {
-        let mut parts: Vec<String> = plan.targets.iter().map(|t| format!("{}|{}{}{}", t.path, t.recursive as u8, t.deep as u8, t.contents as u8)).collect();
+        let more = |t: &Target| if t.links || t.below || t.opens { format!("{}{}{}", t.links as u8, t.below as u8, t.opens as u8) } else { String::new() };
+        let mut parts: Vec<String> = plan.targets.iter().map(|t| format!("{}|{}{}{}{}", t.path, t.recursive as u8, t.deep as u8, t.contents as u8, more(t))).collect();
         parts.extend(plan.git.iter().map(|g| format!("git:{:?}:{}:{}", g.kind, g.folder.clone().unwrap_or_default(), g.paths.join(","))));
         parts.sort();
         format!("unsaved:{:016x}", fnv(&parts.join("\n")))
