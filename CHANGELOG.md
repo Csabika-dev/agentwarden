@@ -124,6 +124,7 @@ What is new in each version, in plain words. The full list of commits is on
   activity record, and what you can do. Before, it was a system error, and the record had nothing about it.
 - An agent whose program ended with an error is no longer reported as "Nothing worrying was recorded", and one that ended
   by itself is no longer called "Stopped" after a restart of AgentWarden.
+- When steps of Claude Code in a sandbox did not work, its page says how many. If none worked, there is no green tick.
 - Cutting an agent's network yourself no longer raises the alert "Repeated blocked network attempts" about it.
 - "STOP ALL AGENTS" in a tab that is no longer signed in says so and names another way. Before, nothing happened.
 - After a change to Strict or back, a tool that AgentWarden was still checking counted as unprotected, also for "STOP ALL

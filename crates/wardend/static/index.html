@@ -1432,7 +1432,7 @@ function invalidate() {
 // per-sandbox event cache (processes, files, terminal, network, api)
 async function loadCache(id) {
   const c = S.cache[id] = { seqs: new Set(), procs: new Map(), files: [], net: [], term: [], api: [], ctl: [], bySeq: new Map(), loading: true, termVersion: 0 };
-  const cats = [['process', 1000], ['filesystem', 500], ['terminal', 1000], ['network', 500], ['dns', 300], ['api', 300], ['sandbox', 100], ['control', 200]];
+  const cats = [['process', 1000], ['filesystem', 500], ['terminal', 1000], ['network', 500], ['dns', 300], ['api', 300], ['tool', 1000], ['sandbox', 100], ['control', 200]];
   const results = await Promise.allSettled(cats.map(([category, limit]) => api('GET', '/api/events?' + qs({ sandbox: id, category, limit }))));
   const all = [];
   for (const r of results) if (r.status === 'fulfilled' && Array.isArray(r.value)) all.push(...r.value);
@@ -2173,7 +2173,12 @@ function nowCard(sb) {
   if (tried || alerts.length) return say('bad', 'stop', tried ? `${over}. It tried ${tried} risky thing${tried === 1 ? '' : 's'}.` : `${over}. There ${alerts.length === 1 ? 'was 1 alert' : `were ${alerts.length} alerts`}.`, r ? r.attempts_text : '', report('btn-primary', 'Open the report'), go('alerts', '', 'See the alerts'));
   const first = [...c.procs.values()].filter(p => start && String(p.started || '') >= String(start.ts)).sort((x, y) => String(x.started).localeCompare(String(y.started)))[0];
   if (!stopped && first && Number(first.exit) > 0) return say('hold', 'alert', 'The agent ended with an error', `Its program ended with exit code ${first.exit}. The terminal shows what it printed last.`, go('terminal', 'btn-primary', 'Open the terminal'), report('', 'Open the report'));
-  return say('ok', 'check', stopped ? 'This agent was stopped' : 'The agent has finished', 'Nothing risky was recorded in this run.', go('changes', 'btn-primary', 'See what it changed'), report('', 'Open the report'));
+  // A step that did not work is no risk. But an agent that got nothing done must not look like a success.
+  const steps = [...c.bySeq.values()].filter(e => e.action === 'tool.result' && e.seq > since), wrong = steps.filter(e => e.result === 'error').length;
+  const its = steps.length > 300 ? 'its last' : 'its'; // of a very long run only the newest steps are here
+  const title = stopped ? 'This agent was stopped' : 'The agent has finished', calm = 'Nothing risky was recorded in this run.';
+  if (wrong && wrong === steps.length) return say('hold', 'alert', title, [wrong === 1 ? 'Its only step did not work.' : `None of ${its} ${wrong} steps worked.`, calm], go('terminal', 'btn-primary', 'See what it printed'), report('', 'Open the report'));
+  return say('ok', 'check', title, [calm, wrong ? `${wrong} of ${its} ${steps.length} steps did not work.` : ''], go('changes', 'btn-primary', 'See what it changed'), report('', 'Open the report'));
 }
 function runReport(sb, key) {
   const c = S.cache[sb.id];
