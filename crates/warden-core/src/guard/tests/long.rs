@@ -43,6 +43,7 @@ const PIECES: &[(&str, &[&str])] = &[
     ("PowerShell", &["<# a", "<# a #> b ", "x <# a #>~~<# a ", "\"a\"# b\n", "\"a\"'b'", "a\"b\"# ", "\"$(<# ", "\"$(<# a #>) "]),
     ("PowerShell", &["$f+='a<n>';", "if ($a) { $f+='a<n>' };", "Write-Host ~~(gi a<n>).Delete() ", "x (\"$(a)\") ", "((\"$(", "x $a.Kill() "]),
     ("cmd", &["if a==b ", "if a ~~b ", "if \"%1\"==\"\" ", "if %a% ", "if a == "]),
+    ("cmd", &["type,a;", "a(", "a.", "@", "^ ", "^,", "del;a^,", "if a==b,", "if a,b;", "for %i in (a;", "for,~~a;", "<,", "x>;a,", "cmd,/c,", "a=b;", "cd;", "(type;a)", "%a:", "%a:b=c;", "%a:~0,3%,", "!a", "for %i in (a\n"]),
     ("cmd", &["%a%", "set a=%a%&", "if exist a ", "if errorlevel 1 ", "del a<n> "]),
 ];
 
