@@ -26,6 +26,7 @@ const PIECES: &[(&str, &[&str])] = &[
     ("Bash", &["x=1 ", "env A=b ", "sudo ", "time ", "cp a b ", "rsync a b:c ", "cd a;", "pushd a<n>;", "rm a<n> ", "cat ~/.ssh/k<n>;", "curl https://h<n>.example;", "A<n>=x;. a;", "eval a<n>;", "$(cat x<n>)", "source .env;", "git clean -e x;"]),
     // Programs that start another one, and what a shell is given to run.
     ("Bash", &["env -C a ", "nice -n 5 ", "npx rimraf a<n>;", "su -c 'rm a<n>';", "echo 'rm a<n>' | sh;", "parallel rm ::: a ", "tmux new a<n> \\; ", "curl -o a<n> https://a.example;sudo dpkg -i a<n>;"]),
+    ("Bash", &["find . | xargs -I{} ~~rm {}x ", "find a | xargs -I{} sh -c '~~rm {};", "find ~~a<n> ", "xargs -I{} rm {} | "]),
     // Brackets with words behind them.
     ("Bash", &["$(a) ", "x $(a) b ", "rm $(echo a<n>) ", "cat $(ls a<n>) b ", "a$(b", "x `a` ", "x <(a) ", "`a` $(", "\"$(echo \"$(echo a)\")\" ", "\"$(\" ", "$(case a in a) ", "x!(a|b)", "x(a|b)", "*(a|b) ", "x (a|b) ", "x(a", "${a(", "echo $(echo b "]),
     ("PowerShell", &["x (a) ", "a.b(c) ", "Remove-Item (gci a<n>) -Force ", "x @("]),

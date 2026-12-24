@@ -47,6 +47,77 @@ fn paths_folders_and_wildcards_in_three_shells() {
     }
 }
 
+/// `find` lists files of every folder. Where a `{}` holds their place, or a loop of cmd, they are
+/// the same files; and where nobody knows them, the text must not pass for a file called `{}`.
+#[test]
+fn a_name_from_a_pipe_is_all_the_files_it_stands_for() {
+    for cmd in [
+        "find . -name '*.tmpl' | xargs -I{} rm {}",
+        "find . -name '*.tmpl' | xargs -I {} rm -f {}",
+        "find . -name '*.tmpl' -print0 | xargs -0 -I{} rm {}",
+        "find . -name '*.tmpl' -print0 | xargs -0I % rm %",
+        "find . -name '*.tmpl' | xargs -I % rm ./%",
+        "find . -name '*.tmpl' | xargs -i rm \"{}\"",
+        "find . -name '*.tmpl' | xargs --replace=F rm F",
+        "find . -name '*.tmpl' -print0 | xargs -0 -J % rm %",
+        "find . -name '*.tmpl' | xargs -I{} sh -c 'echo {}; rm {}'",
+        "find . -name '*.tmpl' | xargs -I{} -P4 bash -c \"rm '{}'\"",
+        "find . -name '*.tmpl' | parallel rm {}",
+        "find . -name '*.tmpl' | xargs rm",
+    ] {
+        let p = of("Bash", cmd);
+        assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.tmpl") && t.deep), "{cmd}: {p:?}");
+        assert!(p.unclear.is_empty(), "{cmd}: {p:?}");
+    }
+    // Two folders are two names, also inside a word; and a folder with a blank is one.
+    let p = of("Bash", "find a b -name '*.x' | xargs -I{} rm ./{}.bak");
+    assert!(["a", "b"].iter().all(|d| p.targets.iter().any(|t| t.path == format!("{P}/{d}/*.x.bak") && t.deep)), "{p:?}");
+    for cmd in ["xargs -I{} rm {}", "xargs -I{} sh -c 'rm -f \"{}\"'", "xargs -I{} bash -c 'rm -f \"{}\"'", "xargs -0 rm", "xargs -d '\\n' rm"] {
+        let p = of("Bash", &format!("find 'my docs' old -name '*.x' | {cmd}"));
+        assert!(["my docs", "old"].iter().all(|d| p.targets.iter().any(|t| t.path == format!("{P}/{d}/*.x") && t.deep)) && p.piped, "{cmd}: {p:?}");
+        assert!(!p.targets.iter().any(|t| t.path == format!("{P}/my")), "{cmd}: {p:?}");
+    }
+    // Only the folder it names.
+    let p = of("Bash", "ls x/*.txt | xargs -I{} rm {}");
+    assert!(p.targets.iter().any(|t| t.path == format!("{P}/x/*.txt")) && p.targets.iter().all(|t| !t.deep) && p.unclear.is_empty(), "{p:?}");
+    // Its other files are where they are written.
+    let p = of("Bash", "find . -name '*.tmpl' | xargs -I{} sh -c 'rm {}; rm keep.txt'");
+    assert!(p.targets.iter().any(|t| t.path == format!("{P}/keep.txt") && !t.deep), "{p:?}");
+    // Picked from: these at most. Changed: nobody knows which.
+    for (cmd, open) in [
+        ("find . -name '*.tmpl' | grep -v keep | xargs -I{} rm -f {}", false),
+        ("find . -name '*.tmpl' | sort | head -5 | xargs rm", false),
+        ("find . -name '*.tmpl' | xargs ls -t | tail -n +6 | xargs rm", false),
+        ("find . -name '*.tmpl' | sed 's/x/y/' | xargs -I{} rm {}", true),
+        ("find . -name '*.tmpl' | cut -c3- | xargs rm", true),
+        ("find . -name '*.tmpl' | while read f; do rm \"$f\"; done", true),
+        ("for f in $(find . -name '*.tmpl'); do rm \"$f\"; done", true),
+    ] {
+        let p = of("Bash", cmd);
+        assert!(p.targets.iter().any(|t| t.path == format!("{P}/*.tmpl") && t.deep && (open || t.at_most)), "{cmd}: {p:?}");
+        assert_eq!(p.unclear.is_empty(), !open, "{cmd}: {p:?}");
+    }
+    for (sh, cmd) in [
+        ("Bash", "git ls-files '*.tmpl' | xargs -I{} rm {}"),
+        ("Bash", "git ls-files | xargs -I{} sh -c 'rm {}'"),
+        ("Bash", "grep -rl foo . | xargs -I % rm %"),
+        ("Bash", "fd -e tmpl | xargs -I{} rm ./{}"),
+        ("Bash", "xargs -I{} rm {} < list.txt"),
+        ("Bash", "cat list.txt | parallel rm {}"),
+        ("Bash", "ls *.c | parallel rm {.}.o"),
+        ("cmd", "for /r %f in (*.tmpl) do del %f"),
+        ("cmd", "for /f \"delims=\" %i in ('dir /b /s *.tmpl') do del \"%i\""),
+        ("cmd", "for %%f in (*.c) do (del %%~nf.o)"),
+        ("cmd", "for /d %d in (*) do rd /s /q %d"),
+    ] {
+        assert!(!of(sh, cmd).unclear.is_empty(), "{sh}: {cmd}: {:?}", of(sh, cmd));
+    }
+    // Here nothing is open.
+    for (sh, cmd) in [("Bash", "cat urls.txt | xargs -I{} curl -O {}; rm old.txt"), ("cmd", "for %f in (a b) do echo %f & del 100%.txt"), ("Bash", "rm '{}'")] {
+        assert!(of(sh, cmd).unclear.is_empty(), "{sh}: {cmd}: {:?}", of(sh, cmd));
+    }
+}
+
 #[test]
 fn quoting_is_read_the_way_each_shell_reads_it() {
     let cases: &[(&str, &str, &[(&str, bool)])] = &[
