@@ -82,6 +82,9 @@ fn check(e: &Event) -> String {
         ("block", _) => format!("AgentWarden blocked {who}: it wanted to {doing}. {because}. Your rules block that."),
         ("ask", "test") => format!("{who} wanted to {doing}. {because}. AgentWarden would have asked you first."),
         ("ask", _) => format!("{who} asked you first: it wanted to {doing}. {because}."),
+        // Asked on the tool's own screen, where lockdown cannot close a question. Whether the yes
+        // came before, during or after the lockdown is not known.
+        (_, "you") if flag(e, "asked_before_lockdown") => format!("{who} wanted to {doing}. {because}. You allowed it. It was asked before lockdown began, so lockdown could not refuse it."),
         (_, "you") => format!("{who} wanted to {doing}. {because}. You allowed it."),
         (_, "paused") => format!("{who} wanted to {doing}. {because}. Protection was paused, so it was not stopped."),
         _ => match what(e) {
@@ -301,7 +304,7 @@ pub fn tone(e: &Event) -> Option<&'static str> {
             Some("block") if ds(e, "decided_by").as_deref() == Some("lockdown") => "info",
             Some("block") => "blocked",
             Some("ask") => "warning",
-            _ if ds(e, "decided_by").as_deref() == Some("paused") => "warning",
+            _ if ds(e, "decided_by").as_deref() == Some("paused") || flag(e, "asked_before_lockdown") => "warning",
             _ if what(e).is_some() => "info",
             _ => "ok",
         },
@@ -357,6 +360,12 @@ mod tests {
         assert!(sentence(&check_ev("block", "copy_failed", f.clone())).unwrap().contains("You said yes, but AgentWarden could not save the files first"));
         assert!(sentence(&check_ev("block", "format", f.clone())).unwrap().contains("could not check that step in the form Claude Code sent it"));
         assert!(sentence(&check_ev("allow", "you", f.clone())).unwrap().ends_with("You allowed it."));
+        // A question that was open in the tool when the person started lockdown.
+        let mut late = check_ev("allow", "you", f.clone());
+        late.details["asked_before_lockdown"] = json!(true);
+        let h = crate::humanize::describe(&late);
+        assert!(h.summary.ends_with("You allowed it. It was asked before lockdown began, so lockdown could not refuse it."), "{}", h.summary);
+        assert_eq!(h.tone, "warning");
         let paused = check_ev("allow", "paused", f.clone());
         assert!(sentence(&paused).unwrap().ends_with("Protection was paused, so it was not stopped."));
         assert_eq!(tone(&paused), Some("warning"));

@@ -2074,6 +2074,65 @@ async fn lockdown_ends_a_pause_for_good() {
 }
 
 #[tokio::test]
+async fn a_yes_in_the_tool_to_a_question_from_before_lockdown_is_recorded_and_counts_once() {
+    let (app, proj) = setup("g-late-yes");
+    crate::lockdown::start(&app);
+    crate::runlater::start(&app);
+    let file = new_text(&proj.join(".npmrc"));
+    let asked = |id: &'static str| question(&app, "s1", &proj, "Write", file.clone(), id);
+    let said_yes = |id: &'static str| went_on(&app, "s1", &proj, "Write", file.clone(), id);
+    // Claude Code shows its question when the person starts lockdown. Nothing here can close it,
+    // and after a yes the step runs without another word to AgentWarden: while lockdown is on, or
+    // after it has ended.
+    for (id, next, ended_first) in [("t1", "t2", false), ("t3", "t4", true)] {
+        assert!(asked(id).await.is_some(), "{id}");
+        let question = newest_check(&app).seq;
+        crate::lockdown::begin(&app, "dashboard");
+        if ended_first {
+            crate::lockdown::end(&app, "dashboard");
+        }
+        said_yes(id).await;
+        let yes = newest_check(&app);
+        let d = &yes.details;
+        assert_eq!((d["rule"].as_str(), d["decided_by"].as_str(), d["asked"].as_u64()), (Some("allow"), Some("you"), Some(question)), "{id}: {d}");
+        assert_eq!((&d["asked_before_lockdown"], &d["advice"]), (&json!(true), &json!([])), "{id}: nothing is learned from it");
+        let said = warden_core::humanize::describe(&yes).summary;
+        assert!(said.ends_with("You allowed it. It was asked before lockdown began, so lockdown could not refuse it."), "{said}");
+        crate::lockdown::end(&app, "dashboard");
+        assert!(asked(next).await.is_some(), "{id}: asked about again");
+    }
+    // An ordinary yes holds for the session, as before.
+    said_yes("t4").await;
+    assert!(newest_check(&app).details["asked_before_lockdown"].is_null());
+    assert_eq!(asked("t5").await, None);
+    // A question that was just on its way when lockdown began: a yes to it ends with the lockdown.
+    crate::lockdown::begin(&app, "dashboard");
+    of(&app).session(&key_of(&app, "s1"), |s| s.yes.insert(("runlater".into(), "late".into()))).unwrap();
+    crate::lockdown::end(&app, "dashboard");
+    assert!(of(&app).session(&key_of(&app, "s1"), |s| s.yes.is_empty()).unwrap());
+}
+
+#[tokio::test]
+async fn lockdown_counts_the_questions_it_answers_for_a_tool() {
+    let (app, proj) = setup("g-lock-count");
+    crate::lockdown::start(&app);
+    let mut msg = message("s1", &proj, "Read", json!({ "file_path": fake_key(&app) }));
+    msg["permission_mode"] = json!("bypassPermissions");
+    let id = hook(&app, "PreToolUse", msg).await["hold"]["id"].as_str().unwrap().to_string();
+    let a2 = app.clone();
+    let waiting = tokio::spawn(async move { super::hook::handle(&a2, json!({ "hold": id })).await });
+    card(&key_of(&app, "s1")).await;
+    let v = crate::lockdown::begin(&app, "dashboard");
+    let step = v["steps"].as_array().unwrap().iter().find(|s| s["name"] == "questions").unwrap();
+    assert_eq!(step["note"], "1 waiting question was answered \"no\".");
+    assert_eq!(printed(&waiting.await.unwrap())["hookSpecificOutput"]["permissionDecision"], "deny");
+    // (Ending waits for the record of the start.)
+    crate::lockdown::end(&app, "dashboard");
+    let started = app.audit.query(&Filter { category: Some("lockdown".into()), ..Default::default() }).into_iter().find(|e| e.action == "lockdown.started").unwrap();
+    assert_eq!(started.details["questions_denied"], 1);
+}
+
+#[tokio::test]
 async fn a_no_to_an_advisers_question_tells_the_model_why() {
     let (app, proj) = setup("g-why-no");
     spy();

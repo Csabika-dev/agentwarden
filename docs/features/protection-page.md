@@ -40,7 +40,8 @@ for screen readers stays the same.
   are in the bar above, and the light says so. Marking something as seen takes off only what the light
   shows: what waited behind it comes next. A problem that only a restart mends (`problem_stays`) has no
   such button.
-  During lockdown the card also names every sandbox that could not be paused, folds what still works
+  During lockdown the card also names every sandbox that could not be paused, says to answer a question that is
+  open in an AI tool with No, folds what still works
   and what lockdown cannot stop, and has *End lockdown*. The service refuses pausing and resuming then,
   so those buttons are not shown.
 - **Needs your decision (n).** One card, one row per item: sessions that read hidden instructions

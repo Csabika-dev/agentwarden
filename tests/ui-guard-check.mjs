@@ -557,9 +557,11 @@ await until('document.querySelector("#content").innerText.includes("Latest:")', 
 await open('lockdown');
 const main = () => js('document.querySelector("main").innerText');
 check((await main()).split('Lockdown is on').length === 2 && (await main()).includes('End lockdown'), 'lockdown is said once on Protection, next to the way out');
+check((await main()).split('answer it there with “No”').length === 2, 'and once, without a click, what to do with a question that is open in an AI tool');
 await js('AW.goPage("record")');
 await until('document.querySelector("main").innerText.includes("Lockdown is on since")', 'the notice about lockdown on another page');
 check((await main()).split('End lockdown').length === 2, 'and there it has the way out too');
+check((await main()).split('answer it there with “No”').length === 2, 'and says the same about an open question');
 // Its time is written like every other one: "3:09 PM", not "03:09 PM".
 await open('lockdown', { query: '&since=' + new Date(new Date().setHours(15, 9, 0, 0)).toISOString() });
 const onLight = (await lightSays()).title;

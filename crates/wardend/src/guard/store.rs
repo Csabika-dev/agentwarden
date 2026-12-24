@@ -199,6 +199,16 @@ pub struct Waiting {
     pub advice: Vec<(String, String)>,
 }
 
+impl Waiting {
+    /// Lockdown came after the question. It is on the tool's own screen, so nothing here can
+    /// close it: a yes there still runs the step. That yes is recorded with what is known (it
+    /// may have been given before, during or after the lockdown) and holds for this step only.
+    fn asked_before_lockdown(&mut self) {
+        self.advice.clear();
+        self.details["asked_before_lockdown"] = json!(true);
+    }
+}
+
 /// Questions kept per session while the tool waits for the person.
 pub const MAX_WAITING: usize = 64;
 
@@ -1000,26 +1010,31 @@ impl Guard {
     }
 
     /// Lockdown started: a pause ends, every yes the person gave is taken back, and the
-    /// questions the tools are waiting on are answered no. Ending lockdown later brings
-    /// none of them back.
-    pub fn take_back_yeses(&self, app: &AppRef, why: &str) {
+    /// questions AgentWarden asks for a tool are answered no. Ending lockdown later brings
+    /// none of them back. The answer: how many questions there were.
+    pub fn lockdown_began(&self, app: &AppRef, why: &str) -> usize {
         if self.saved.lock().unwrap().pause.take().is_some() {
             self.save_state();
             app.record(Draft::new("guard", "guard.resumed", "daemon").details(json!({ "by": "lockdown" })));
         }
-        let keys: Vec<String> = {
+        let keys = self.take_back_yeses(app);
+        keys.iter().map(|key| crate::asks::cancel_for(app, &format!("guard:{key}"), why)).sum()
+    }
+
+    /// Every yes the person gave in a session is taken back, and one to a question that is
+    /// still open in a tool will count only once. The answer: the keys of the sessions.
+    pub fn take_back_yeses(&self, app: &AppRef) -> Vec<String> {
+        let keys = {
             let mut ss = self.sessions.lock().unwrap();
             ss.all.values_mut().for_each(|s| {
                 s.yes.clear();
-                s.waiting.clear();
+                s.waiting.iter_mut().for_each(Waiting::asked_before_lockdown);
             });
             ss.all.keys().cloned().collect()
         };
         // What the person allowed outside a task's plan is a yes too.
         crate::taskplan::take_back(app);
-        for key in keys {
-            crate::asks::cancel_for(app, &format!("guard:{key}"), why);
-        }
+        keys
     }
 
     /// Reads or changes one session. None if there is no such session.
