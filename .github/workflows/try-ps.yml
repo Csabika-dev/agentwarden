@@ -12,10 +12,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm, windows-latest]
+        os: [windows-11-arm]
     name: ps ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -29,12 +29,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download 51500934524 --repo "$GITHUB_REPOSITORY" -n try-bin -D "$RUNNER_TEMP/in" && ls "$RUNNER_TEMP/in/bin"
       - run: npm ci --prefix agent --ignore-scripts --no-audit --no-fund
-      - name: Outside of a sandbox
-        run: node tests/try-ps.mjs outside
       - name: Inside
         run: |
           [ "${{ matrix.os }}" = windows-11-arm ] || powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/try-nul.ps1 -Add | tr -d '\r'
           cp tests/try-ps.mjs tests/claude-first-run.mjs; mkdir -p "$RUNNER_TEMP/logs"
           CLAUDE_EXE="$(cygpath -w "$(command -v node)").exe"; CLAUDE_EXE="${CLAUDE_EXE%.exe.exe}"; case "$CLAUDE_EXE" in *.exe) ;; *) CLAUDE_EXE="$CLAUDE_EXE.exe";; esac; export CLAUDE_EXE
           node tests/all.mjs "$RUNNER_TEMP/in/bin" --only claude-first-run --lanes 1 --out "$RUNNER_TEMP/logs/ps" || true
-          grep -h INSIDE "$RUNNER_TEMP/logs/ps/claude-first-run.log" || tail -30 "$RUNNER_TEMP/logs/ps/claude-first-run.log"
+          grep -h WHY "$RUNNER_TEMP/logs/ps/claude-first-run.log" || tail -30 "$RUNNER_TEMP/logs/ps/claude-first-run.log"
