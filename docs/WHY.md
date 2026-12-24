@@ -21,7 +21,7 @@ was told this instead:
 rd /s /q \ C:\...\old\
 ```
 
-A single `\` is the whole drive. Windows began at the top of `C:` and deleted what it was allowed to delete. Within seconds my show was
+A single `\` is the whole drive. Windows began at the top of `C:` and deleted what it was allowed to delete. Within seconds my work was
 gone, and the Recycle Bin with it.
 
 Three hours later 2,550 of the 3,375 files were back, from a camera card, from cloud folders and by making some of them again. 825 were still
@@ -36,7 +36,7 @@ Nobody had attacked anything, and the agent was not tricked. One wrong quote was
 - **Guard mode alone would not have saved my files.** It checks the steps that the AI tool reports. Here the tool only reported that it starts
   a script, and Guard mode [does not look at what a script does](../README.md#two-levels-of-protection).
 - **The sandbox is made for this.** An agent in it can only change the folders I share with it, whatever a script inside tries. I would not have
-  shared my show.
+  shared my video folder.
 
 ## What it showed about AgentWarden
 
