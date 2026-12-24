@@ -1970,6 +1970,31 @@ fn starts_when_opened(file: &str) -> bool {
     [".dmg", ".pkg", ".mpkg", ".app", ".command", ".tool", ".terminal", ".workflow", ".scpt", ".deb", ".rpm", ".appimage", ".flatpakref", ".desktop", ".run", ".sh", ".jar", ".exe", ".msi"].iter().any(|e| l.ends_with(e))
 }
 
+/// Files that are only shown when somebody opens them.
+fn only_shown(file: &str) -> bool {
+    let l = file.to_ascii_lowercase();
+    [".html", ".htm", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".txt", ".md", ".csv", ".json", ".log", ".mp3", ".mp4", ".webm"].iter().any(|e| l.ends_with(e))
+}
+
+/// Whether a file that this command line starts by this name is one of its `downloads`.
+fn downloaded(downloads: &[String], file: &str) -> bool {
+    if downloads.is_empty() {
+        return false;
+    }
+    let path = file.to_lowercase().replace('\\', "/");
+    let name = file_name(&path);
+    !name.is_empty() && downloads.iter().any(|d| super::downloads::same_program(name, d))
+}
+
+/// Whether `chmod` makes a file one that can be started: `+x`, `755`, a mode that is not known.
+fn makes_runnable(args: &[String]) -> bool {
+    let Some(mode) = args.iter().find(|a| !a.starts_with('-')) else { return false };
+    match mode.bytes().all(|b| b.is_ascii_digit()) {
+        true => mode.bytes().rev().take(3).any(|b| b % 2 == 1),
+        false => mode.contains('$') || mode.split(',').any(|m| m.split_once(['+', '=']).is_some_and(|(_, to)| to.contains(['x', 'X']))),
+    }
+}
+
 /// Programs that pick from the lines they get: names of files go through them.
 const FILTERS: &[&str] = &["head", "tail", "sort", "uniq", "grep", "egrep", "rg", "sed", "awk", "tr", "cut", "tee", "select", "select-object", "where", "where-object", "?", "sort-object", "foreach-object", "%", "foreach", "findstr", "get-item", "gi", "resolve-path"];
 
@@ -2377,6 +2402,8 @@ pub(crate) struct Look<'a> {
     pub only_runs: bool,
     /// The line contacts a site somewhere, so a variable that holds a file matters.
     pub contacts: bool,
+    /// The folder is what a command printed (`cd $(mktemp -d)`): for files it downloads there.
+    pub somewhere: bool,
 }
 
 impl Look<'_> {
@@ -2401,7 +2428,7 @@ impl Look<'_> {
         }
     }
 
-    fn norm(&self, raw: &str) -> Option<String> {
+    pub(super) fn norm(&self, raw: &str) -> Option<String> {
         if self.literal { self.pl.norm_literal(raw) } else { self.pl.norm(raw) }
     }
 
@@ -2504,7 +2531,7 @@ impl Look<'_> {
 
     /// A word with what the line itself says put in: its variables, and where git keeps its
     /// files. More than one where a variable can have several values.
-    fn filled(&self, raw: &str) -> Vec<String> {
+    pub(super) fn filled(&self, raw: &str) -> Vec<String> {
         if self.literal || !raw.contains(['$', '`', '%', '!']) {
             return vec![raw.to_string()];
         }
@@ -3005,6 +3032,9 @@ impl Look<'_> {
             downloads.push(file_name(&file.replace('\\', "/")).to_string());
         }
         let (mut from_net, mut decoded, mut text): (bool, bool, Option<String>) = (false, false, None);
+        // The address that the command before the pipe got something from, and the files it prints.
+        let mut address: Option<String> = None;
+        let mut printed: Vec<String> = vec![];
         // The command before the pipe that prints a file, as a text for a variable.
         let mut from_file: Option<String> = None;
         let mut piped_in = false;
@@ -3018,7 +3048,9 @@ impl Look<'_> {
         sp.docs.iter().for_each(|(owner, text)| docs.entry(*owner).or_default().push(text));
         for (n, seg) in sp.segs.iter().enumerate() {
             if sh == Sh::Ps && seg.arg && n > 0 {
+                let saved = self.found.saved.len();
                 self.in_brackets(&sp.segs[seg.of.filter(|_| !sp.segs[n - 1].opens).unwrap_or(n - 1)], seg, depth);
+                downloads.extend(self.found.saved[saved..].iter().map(|s| file_name(&s.path).to_string()));
             }
             if sh == Sh::Ps {
                 self.deleted_as_object(seg);
@@ -3088,11 +3120,27 @@ impl Look<'_> {
             }
             kills |= flow.stops;
             // A download saved with `>` or `| tee file` is a downloaded file like any other.
+            if flow.fetches {
+                address = seg.words.iter().find(|w| w.contains("://")).cloned();
+            }
             if flow.fetches || (piped_in && from_net) {
                 downloads.extend(seg.outs.iter().chain(&flow.saves).map(|f| file_name(&f.to_lowercase().replace('\\', "/")).to_string()));
+                seg.outs.iter().chain(&flow.saves).for_each(|f| self.saves(f, address.as_deref()));
             }
             if !piped_in {
                 (from_net, decoded, text) = (false, false, None);
+                printed.clear();
+            }
+            // `bash < a.sh`, `cat a.sh | bash`
+            if flow.runs_input.is_some() {
+                printed.extend(seg.ins.iter().cloned());
+                if printed.iter().any(|f| downloaded(&downloads, f)) {
+                    self.hit(Category::RunDownload, High, "run a file it has just downloaded", &cmd);
+                }
+                printed.iter().for_each(|f| self.starts(f, true));
+            }
+            if prints_a_file(&seg.words) {
+                printed.extend(operands(&seg.words[1..], "").into_iter().map(str::to_string));
             }
             let given = docs.get(&n).map(|texts| texts.join("\n"));
             if let Some(inner_sh) = flow.runs_input {
@@ -3179,6 +3227,15 @@ impl Look<'_> {
     /// `[IO.File]::WriteAllText("file", ...)` or `Set-Content (Join-Path a b) ...`.
     fn in_brackets(&mut self, before: &Seg, seg: &Seg, depth: usize) {
         let Some(last) = before.words.last().map(|w| w.to_ascii_lowercase()) else { return };
+        // `$client.DownloadFile($url, $file)`
+        if let (Some((_, "downloadfile" | "downloadfileasync" | "downloadfiletaskasync")), [url, file, ..]) = (last.rsplit_once('.'), seg.words.as_slice()) {
+            let url = self.filled(url).into_iter().find(|u| u.contains("://"));
+            return self.saves(file, url.as_deref());
+        }
+        // `iex (Get-Content a.ps1 -Raw)`
+        if matches!(last.as_str(), "iex" | "invoke-expression") && prints_a_file(&seg.words) {
+            operands(&seg.words[1..], "").into_iter().for_each(|f| self.starts(f, true));
+        }
         // (A word that is no text and no variable is a command in a bracket of its own: `Delete((gi x))`.)
         if seg.marks.first().is_some_and(|m| m.text || m.quoted) || seg.words.first().is_some_and(|w| w.contains('$')) {
             self.dotnet_delete(&last, &seg.words);
@@ -3215,6 +3272,8 @@ impl Look<'_> {
         let ops = operands(&before.words[1..], "");
         match program(&before.words[0]).as_str() {
             "set-content" | "sc" | "add-content" | "ac" | "out-file" | "new-item" | "ni" | "tee-object" | "tee" | "set-item" => self.write_path(&file),
+            // `iwr https://x -OutFile (Join-Path $env:TEMP a.ps1)`
+            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" | "curl" | "wget" | "start-bitstransfer" => self.saves(&file, ops.iter().find(|o| o.contains("://")).copied()),
             p @ ("copy-item" | "copy" | "cp" | "cpi" | "move-item" | "move" | "mv" | "mi") if !ops.is_empty() => self.copy_to(p, &file, &ops, false),
             _ => {}
         }
@@ -3468,18 +3527,29 @@ impl Look<'_> {
             self.system(p, &l_args, &whole);
         }
         let quiet = self.cfg.trusted_programs.iter().any(|t| t.eq_ignore_ascii_case(p));
-        let downloaded = |f: &str| !downloads.is_empty() && downloads.contains(&file_name(&f.to_lowercase().replace('\\', "/")).to_string());
         // The file a runner starts is its first argument (the last one of `chmod +x file`).
         let started = match p {
-            "chmod" => ops.last(),
+            "chmod" => ops.last().filter(|_| makes_runnable(&args)),
             "deno" | "bun" => ops.iter().find(|o| **o != "run"),
             _ => ops.first(),
         };
         // (`words[0]`: as it was written, `w[0]`: behind `sudo` and the like.)
-        if [&words[0], &w[0]].iter().any(|f| downloaded(f)) || (RUNNERS.contains(&p) && started.is_some_and(|o| downloaded(o))) || (matches!(p, "open" | "xdg-open") && ops.iter().any(|o| starts_when_opened(o) && downloaded(o))) {
+        let mut starts = vec![words[0].as_str(), w[0].as_str()];
+        starts.extend(started.filter(|_| RUNNERS.contains(&p)));
+        starts.extend(ops.iter().filter(|o| matches!(p, "open" | "xdg-open") && starts_when_opened(o)));
+        let installs: &[&str] = if SETUPS.contains(&p) { &ops } else { &[] };
+        if starts.iter().any(|f| downloaded(downloads, f)) {
             self.hit(Category::RunDownload, High, "run a file it has just downloaded", &whole);
-        } else if SETUPS.contains(&p) && ops.iter().any(|o| downloaded(o)) {
+        } else if installs.iter().any(|f| downloaded(downloads, f)) {
             self.hit(Category::RunDownload, High, "install a file it has just downloaded", &whole);
+        }
+        for (k, f) in starts.iter().chain(installs).enumerate() {
+            // `start a.pdf`, `ii a.pdf` and Windows' `.\a.pdf` only show it.
+            let shown = only_shown(f) && if k < 2 { sh != Sh::Bash || program(&words[0]) == "start" } else { matches!(p, "start" | "start-process" | "saps" | "invoke-item" | "ii") };
+            if !shown {
+                // (A bare word is looked for in this folder by cmd alone; `uv run a.py` is no program's name.)
+                self.starts(f, k > 1 || sh == Sh::Cmd || f.contains('.'));
+            }
         }
         // The command another one is given among its words, or as one text.
         if let Some(inner) = starters::inside(p, &args) {
@@ -3528,6 +3598,7 @@ impl Look<'_> {
                     };
                     let other_drive = sh == Sh::Cmd && !drive_switch && p != "pushd" && to.as_deref().zip(self.pl.cwd.as_deref()).is_some_and(|(t, c)| t.get(..2) != c.get(..2));
                     let certain = seg.and && !other_drive;
+                    self.somewhere = seg.opens && ops.is_empty();
                     if matches!(p, "pushd" | "push-location") {
                         self.pl.push_folder(to, certain);
                     } else {
@@ -4315,17 +4386,24 @@ impl Look<'_> {
 
     /// Download and upload tools. Returns what the command sends.
     fn transfer(&mut self, p: &str, args: &[String], ops: &[&str], downloads: &mut Vec<String>, flow: &mut Flow) -> Sending {
+        // Windows PowerShell calls its own command `curl` and `wget`, too.
+        let p = if args.iter().any(|a| a.to_ascii_lowercase().starts_with("-outf")) { "iwr" } else { p };
         let mut sending = Sending::Nothing;
-        let mut out: Option<String> = None;
-        let mut to_stdout = false;
+        let mut outs: Vec<String> = vec![];
         let mut remote_name = false;
+        // The folder it saves in (`wget -P dir`).
+        let mut folder: Option<String> = None;
         // curl also takes "--upload-file=x": read it as "--upload-file x".
         let split: Vec<String> = args.iter().flat_map(|a| match a.split_once('=') {
             Some((name, value)) if p == "curl" && name.starts_with("--") => vec![name.to_string(), value.to_string()],
             _ => match p {
                 "curl" => letters(a, "AbcCdDeEFHKmoPQrtTuUwxXyYz"),
                 "wget" => letters(a, "aABDeiIlnoOPQRtTUwX"),
-                _ => vec![a.clone()],
+                // `-OutFile:a.exe`
+                _ => match a.split_once(':') {
+                    Some((name, value)) if PATH_PARAMS.contains(&name.to_ascii_lowercase().as_str()) => vec![name.to_string(), value.to_string()],
+                    _ => vec![a.clone()],
+                },
             },
         }).collect();
         let lower: Vec<String> = split.iter().map(|a| a.to_ascii_lowercase()).collect();
@@ -4348,8 +4426,10 @@ impl Look<'_> {
                             sending = Sending::Data;
                         }
                     } else if a == "-o" || a == "--output" {
-                        out = Some(value.to_string());
-                    } else if a.starts_with('-') && !a.starts_with("--") && a.contains('O') {
+                        outs.push(value.to_string());
+                    } else if a == "--output-dir" {
+                        folder = Some(value.to_string());
+                    } else if (a.starts_with('-') && !a.starts_with("--") && a.contains('O')) || a.starts_with("--remote-name") {
                         remote_name = true;
                     }
                 }
@@ -4359,9 +4439,13 @@ impl Look<'_> {
                     } else if la.starts_with("--post-data") || la.starts_with("--body-data") || la.starts_with("--method=p") {
                         send("", &mut sending);
                     } else if a == "-O" || la == "--output-document" || a == "-o" && p == "aria2c" {
-                        out = Some(value.to_string());
-                    } else if let Some(v) = a.strip_prefix("-O").or_else(|| la.strip_prefix("--output-document=")).or_else(|| a.strip_prefix("-qO")) {
-                        out = Some(v.to_string());
+                        outs.push(value.to_string());
+                    } else if let Some(v) = a.strip_prefix("-O").or_else(|| a.strip_prefix("--output-document=")).or_else(|| a.strip_prefix("-qO")) {
+                        outs.push(v.to_string());
+                    } else if (if p == "wget" { ["-P", "--directory-prefix"] } else { ["-d", "--dir"] }).contains(&a.as_str()) {
+                        folder = Some(value.to_string());
+                    } else if let Some(v) = a.strip_prefix("--directory-prefix=").or_else(|| a.strip_prefix("--dir=")) {
+                        folder = Some(v.to_string());
                     }
                     remote_name = true;
                 }
@@ -4370,8 +4454,8 @@ impl Look<'_> {
                         sending = Sending::File;
                     } else if la == "-body" || (la == "-method" && matches!(value.to_ascii_lowercase().as_str(), "post" | "put" | "patch")) {
                         send("", &mut sending);
-                    } else if matches!(la, "-outfile" | "-o" | "-destination") {
-                        out = Some(value.to_string());
+                    } else if la.len() > 1 && ("-outfile".starts_with(la) || (la.len() > 4 && "-destination".starts_with(la))) {
+                        outs.push(value.to_string());
                     }
                 }
             }
@@ -4379,27 +4463,42 @@ impl Look<'_> {
         // What a file holds goes out with the address, or with a header that is no sign-in.
         let carries = args.iter().zip(l).any(|(a, l)| (a.contains("$(") || a.contains('`')) && !l.starts_with("authorization") && holds_a_file(a));
         let sends = if carries && sending == Sending::Nothing { Sending::Data } else { sending };
-        if matches!(p, "bitsadmin" | "certutil") {
-            out = ops.last().filter(|o| !o.contains("://")).map(|o| o.to_string());
+        if matches!(p, "bitsadmin" | "certutil") || (p == "start-bitstransfer" && outs.is_empty()) {
+            outs = ops.last().filter(|o| !o.contains("://")).map(|o| o.to_string()).into_iter().collect();
+            remote_name = true;
         }
-        if out.as_deref().is_some_and(|o| o == "-" || o.is_empty()) {
-            (out, to_stdout) = (None, true);
-        }
-        let url = ops.iter().find(|o| o.contains("://")).or(ops.iter().find(|o| o.contains('.') && !o.contains('\\') && Some(**o) != out.as_deref())).copied();
+        let prints = |o: &String| matches!(o.as_str(), "" | "-" | "/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1");
+        let to_stdout = outs.last().is_some_and(prints);
+        outs.retain(|o| !prints(o));
+        let url = ops.iter().find(|o| o.contains("://")).or(ops.iter().find(|o| o.contains('.') && !o.contains('\\') && !outs.iter().any(|out| out == *o))).copied();
         if let Some(u) = url.filter(|u| !u.contains("://")) {
             self.site(&format!("http://{u}"), sends, false);
         }
-        match &out {
-            Some(file) => {
-                self.write_path(file);
-                downloads.push(file_name(&file.to_lowercase().replace('\\', "/")).to_string());
+        let name = |u: &str| u.split(['?', '#']).next().map(file_name).filter(|n| !n.is_empty()).unwrap_or("index.html").to_string();
+        // (wget looks at the folder only where it chooses the name itself.)
+        let within = |file: &str| match folder.as_deref().filter(|_| p != "wget" || outs.is_empty()) {
+            Some(dir) => format!("{dir}/{file}"),
+            None => file.to_string(),
+        };
+        for file in &outs {
+            self.write_path(&within(file));
+            downloads.push(file_name(&file.to_lowercase().replace('\\', "/")).to_string());
+            self.saves(&within(file), url);
+            // (These also take a folder.)
+            if let Some(u) = url.filter(|_| !matches!(p, "curl" | "wget" | "aria2c") && !file_name(&file.replace('\\', "/")).contains('.')) {
+                downloads.push(name(u).to_lowercase());
+                self.saves(&format!("{file}/{}", name(u)), url);
             }
-            None if remote_name && !to_stdout && p != "curl" || (p == "curl" && remote_name) => {
-                if let Some(u) = url {
-                    downloads.push(file_name(u.split(['?', '#']).next().unwrap_or(u)).to_lowercase());
-                }
+        }
+        // (`curl -o a.txt https://... -O https://.../b.sh`: which address has which name is not said.)
+        if remote_name && (p == "curl" || (outs.is_empty() && !to_stdout)) {
+            let all = ops.iter().filter(|o| o.contains("://")).copied();
+            for u in all.chain(url.filter(|u| !u.contains("://"))) {
+                downloads.push(name(u).to_lowercase());
+                self.saves(&within(&name(u)), Some(u));
             }
-            None => flow.fetches = sending == Sending::Nothing,
+        } else if outs.is_empty() || to_stdout {
+            flow.fetches = sending == Sending::Nothing;
         }
         sends
     }

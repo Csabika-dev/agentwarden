@@ -9,6 +9,7 @@ mod brackets;
 mod calls;
 mod cmd;
 mod day;
+mod downloads;
 mod in_variables;
 mod indirect;
 mod levels;

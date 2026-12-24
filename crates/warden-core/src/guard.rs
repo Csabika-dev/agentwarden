@@ -196,6 +196,7 @@ impl Context {
 }
 
 mod calls;
+mod downloads;
 mod own;
 pub(crate) mod paths;
 mod shell;
@@ -203,6 +204,7 @@ mod starters;
 mod unix;
 mod vars;
 pub mod words;
+pub use downloads::{downloads, may_save, Downloads, Saved, Started};
 pub use unix::System;
 #[cfg(test)]
 mod tests;
@@ -489,14 +491,22 @@ pub(crate) struct Found {
     pub unclear: Vec<String>,
     /// What a delete hits, as far as the text says (see `crate::deletes`).
     pub deletes: crate::deletes::Plan,
+    /// The files it gets from the internet.
+    pub saved: Vec<Saved>,
+    /// The files it starts, for those who ask ([`downloads`]).
+    pub started: Option<Started>,
 }
 
 pub(crate) fn inspect(action: &Action, cfg: &GuardConfig, ctx: &Context) -> Found {
+    look_at(action, cfg, ctx, Found::default())
+}
+
+fn look_at(action: &Action, cfg: &GuardConfig, ctx: &Context, found: Found) -> Found {
     let places = paths::Places::new(action.cwd.as_deref(), cfg, ctx);
     // Only a shell command is shell text: a file name a tool gives is taken as it is.
     let literal = !matches!(action.kind, ActionKind::Shell { .. });
     let careful = ctx.tainted || !matches!(cfg.profile.as_str(), "casual" | "developer");
-    let mut look = shell::Look { pl: &places, cfg, literal, found: Found::default(), listed_deep: false, names: vec![], vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false };
+    let mut look = shell::Look { pl: &places, cfg, literal, found, listed_deep: false, names: vec![], vars: vars::Vars::default(), loops: vec![], careful, only_runs: false, contacts: false, somewhere: false };
     match &action.kind {
         ActionKind::Shell { command } => look.command(command, shell::Sh::guess(&action.tool, command)),
         ActionKind::Read { paths } => paths.iter().for_each(|p| {
