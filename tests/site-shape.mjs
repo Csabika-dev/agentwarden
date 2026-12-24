@@ -102,7 +102,7 @@ const IN_ORDER = [
 
 /** What may differ between two runs: names, times, measured speed, and fingerprints of paths. */
 const VARIES = new Set(['ts', 'id', 'key', 'session', 'sandbox_id', 'created', 'expires_in_s', 'started', 'last_seen', 'since', 'seq', 'asked_seq', 'head', 'ms', 'us', 'frozen_ms', 'frozen_us', 'lasted_s', 'record', 'added']);
-const calm = v => everywhere(JSON.parse(JSON.stringify(v ?? null, (k, x) => (VARIES.has(k) && !(k === 'key' && /[:#]/.test(x)) ? undefined : x))), t => t.replace(/#[0-9a-f]{10,16}$/, '#…').replace(/( --> Licence: MIT)(?: …| C:\\.*)$/, '$1'));
+const calm = v => everywhere(JSON.parse(JSON.stringify(v ?? null, (k, x) => (VARIES.has(k) && !(k === 'key' && /[:#]/.test(x)) ? undefined : x))), t => t.replace(/#[0-9a-f]{10,16}$/, '#…').replace(/^[0-9a-f]{16}#…$/, '…#…').replace(/( --> Licence: MIT)(?: …| C:\\.*)$/, '$1'));
 /** The first places where two answers differ. */
 function differences(a, b, at = '') {
   if (isDeepStrictEqual(a, b)) return [];
