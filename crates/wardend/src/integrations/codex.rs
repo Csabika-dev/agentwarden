@@ -20,7 +20,7 @@ use warden_core::guard::ActionKind;
 
 use super::hookfile::{command_entry, group, Layout};
 use super::jsonedit::{self, J};
-use super::payload::{action, all_text, answer, compact, file, folder, kind_of, object, patch_kind, reason, refused, silent, text};
+use super::payload::{action, all_text, answer, compact, deny, file, folder, kind_of, object, patch_kind, reason, refused, silent, text};
 use super::places::{self, this_pc, Traces};
 use super::{lines, read, save_lines, shell, Env, Problem, Tool, ASK_TIMEOUT, SCAN_TIMEOUT};
 use crate::guard::{Dialect, HookEvent, HookReply, Outcome, PROGRAM};
@@ -418,10 +418,10 @@ impl Dialect for CodexDialect {
         false
     }
 
-    fn reply(&self, event: &str, _payload: &Value, outcome: &Outcome) -> HookReply {
+    fn reply(&self, event: &str, payload: &Value, outcome: &Outcome) -> HookReply {
         match event {
             // Never "allow" (an error in Codex without a rewritten input) and never "ask".
-            "PreToolUse" if refused(outcome) => answer(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason(outcome) } })),
+            "PreToolUse" if refused(outcome) => deny(ID, event, payload, &reason(outcome), ""),
             "PostToolUse" if refused(outcome) => answer(json!({ "decision": "block", "reason": reason(outcome) })),
             "PostToolUse" => match &outcome.warning {
                 Some(warning) => answer(json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": warning } })),

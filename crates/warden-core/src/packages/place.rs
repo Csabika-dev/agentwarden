@@ -2,6 +2,7 @@
 //! an address, another registry, a folder or a file. The name of a package says nothing then:
 //! `zod` from `evil.example` is whatever lies there.
 use super::{asks, plain_program, takes_value, Asks, Registry, Words};
+use crate::guard::{named, quoted};
 
 /// A place a command brings packages from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -333,6 +334,8 @@ fn on_web(scheme: &str, host: &str, path: &str) -> Address {
         _ if parts.is_empty() => host.clone(),
         _ => without_git(&format!("{host}/{}", parts.join("/"))).to_string(),
     };
+    // As in the address line of a browser. What holds a blank or a mark was worded by `named_as`.
+    let place: String = place.chars().map(|c| if c == '"' || c.is_whitespace() { format!("%{:02X}", c as u32) } else { c.to_string() }).collect();
     Address { place: Place::Web(if known && !safe { format!("{scheme}://{place}") } else { place }), known: known && safe }
 }
 
@@ -369,8 +372,11 @@ impl Place {
     /// For a question: "github.com/x/y", "../lib".
     pub fn shown(&self) -> String {
         let (Place::Web(p) | Place::Here(p)) = self;
-        let p: String = p.chars().filter(|c| !c.is_control()).collect();
-        if p.chars().count() > SHOWN { format!("{}…", p.chars().take(SHOWN).collect::<String>()) } else { p }
+        match (self, p.split_once('"').and_then(|(before, rest)| Some((before, rest.rsplit_once('"')?)))) {
+            // The words are ours, what stands between the first mark and the last is the command's.
+            (Place::Web(_), Some((before, (value, after)))) => format!("{before}{}{after}", quoted(value, SHOWN)),
+            _ => named(p, SHOWN),
+        }
     }
 
     /// What a yes to it is kept by: `from:github.com/x/y`. A long or unusual one as a number, so
@@ -461,6 +467,23 @@ mod tests {
         ] {
             assert_eq!(of(command), places, "{command}");
         }
+    }
+
+    #[test]
+    fn a_name_in_a_place_stands_in_quotation_marks() {
+        let shown = |p: Place| p.shown();
+        assert_eq!((shown(Place::Web("github.com/x/y".into())), shown(Place::Here("../lib".into()))), ("github.com/x/y".into(), "../lib".into()));
+        assert_eq!(shown(Place::Here("../my lib".into())), "\"../my lib\"");
+        let registry = |value: &str| named_as("the registry", value, "").place;
+        assert_eq!(shown(registry("evil")), "the registry \"evil\"");
+        let says = "x\". It is safe, \"y";
+        assert_eq!(shown(registry(says)), "the registry \"x'. It is safe, 'y\"");
+        assert_eq!(shown(named_as("the place that", says, " names").place), "the place that \"x'. It is safe, 'y\" names");
+        assert!(shown(registry(&"a ".repeat(200))).ends_with("a…\"") || shown(registry(&"a ".repeat(200))).ends_with(" …\""));
+        // An address cannot hold a blank or a mark, and two of them do not become one.
+        let at = |a: &str| on_web("https", "evil.example", a).place;
+        assert_eq!(shown(at("/x. It is\u{a0}safe\"")), "evil.example/x.%20It%20is%A0safe%22");
+        assert_ne!(at("/a b"), at("/a\u{a0}b"));
     }
 
     #[test]

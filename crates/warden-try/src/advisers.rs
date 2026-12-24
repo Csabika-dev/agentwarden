@@ -87,11 +87,11 @@ fn runs_later(ask: &Ask, a: &Action, fixed: &Assessment) -> Option<Advice> {
     // (id, key, name, what it does)
     let mut found: Vec<(&str, String, String, &str)> = runlater::asked(&changes, &unclear)
         .into_iter()
-        .map(|(h, named)| (h.entry.id, part(h.entry.id, &h.unit), runlater::short(&from_project(&named), NAME), h.entry.phrase))
+        .map(|(h, named)| (h.entry.id, part(h.entry.id, &h.unit), core::named(&runlater::short(&from_project(&named), NAME), usize::MAX), h.entry.phrase))
         .collect();
     if let ActionKind::Shell { command } = &a.kind {
         found.extend(runlater::git_settings(command, &a.tool).into_iter().map(|x| {
-            let name = runlater::short(&core::hide_secrets(&x.key), NAME - 14);
+            let name = core::named(&runlater::short(&core::hide_secrets(&x.key), NAME - 14), usize::MAX);
             ("git-setting", part("git-setting", &format!("{}={}", x.key, x.value)), format!("git's setting {name}"), x.phrase)
         }));
     }
@@ -225,10 +225,6 @@ fn joined(cs: &[Concern], n: usize) -> String {
 
 // ---- the plan of the task (`taskplan.rs`) ----
 
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
-}
-
 fn id_of(c: Category) -> String {
     json!(c).as_str().unwrap_or_default().to_string()
 }
@@ -334,8 +330,7 @@ fn plan(ask: &Ask, a: &Action, fixed: &Assessment, disk: &Disk) -> Option<Advice
         // The fixed rules have nothing to say, so the question has to say what this is.
         match outside.first() {
             Some(f) if pushed.as_ref().is_some_and(|p| std::ptr::eq(p, *f)) => reason.push_str(&format!("{} wants to {}. ", core::tool_name(&a.app), f.what)),
-            Some(f) if !f.target.is_empty() => reason.push_str(&format!("This would {} ({}). ", short(&f.what, 120), short(&f.target, 80))),
-            Some(f) => reason.push_str(&format!("This would {}. ", short(&f.what, 120))),
+            Some(f) => reason.push_str(&core::words::this_would(&f.what, &f.target)),
             None => {}
         }
     }

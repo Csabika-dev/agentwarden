@@ -806,7 +806,7 @@ fn a_flagged_file_with_an_unusual_name_is_remembered_too() {
     // The next session there starts with questions. On screen the name is cleaned.
     let hit = begin(&app, &sh, &rx, "s2", "codex", &p).expect("the project is remembered");
     assert_eq!(hit.effect, Effect::Taint);
-    assert!(hit.plain.contains("found hidden instructions in a_b _x.md here"), "{}", hit.plain);
+    assert!(hit.plain.contains("found hidden instructions in \"a_b _x.md\" here"), "{}", hit.plain);
     // A shared list carries only names that another AgentWarden would take in.
     assert_eq!(sh.store.lock().unwrap().export(Utc::now())["entries"][0]["files"], json!([]));
     let _ = std::fs::remove_dir_all(&base);
