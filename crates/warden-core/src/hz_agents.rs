@@ -129,8 +129,12 @@ pub fn sentence(e: &Event) -> Option<String> {
         "tool.setup_warning" => ds(e, "message").unwrap_or_else(|| "Claude Code may not work fully in this sandbox.".into()),
         "tool.project_drive" => {
             let drive = ds(e, "drive").filter(|d| d.len() == 2 && d.ends_with(':')).unwrap_or_else(|| "a drive letter".into());
-            let project = ds(e, "project").map(|p| clip(&p, 200)).unwrap_or_else(|| "the project folder".into());
-            format!("While Claude Code runs, the project folder {project} also appears as drive {drive}, so Claude Code can work in it from inside the sandbox. The sandbox can still open only what its folder permissions allow, and the drive is removed when Claude Code stops.")
+            let folder = match ds(e, "project") {
+                Some(p) => format!("the project folder {}", clip(&p, 200)),
+                None if ds(e, "workspace").is_some() => "the sandbox's own workspace".into(),
+                None => "the project folder".into(),
+            };
+            format!("While Claude Code runs, {folder} also appears as drive {drive}, so Claude Code can work in it from inside the sandbox. The sandbox can still open only what its folder permissions allow, and the drive is removed when Claude Code stops.")
         }
         _ => return None,
     })
@@ -213,6 +217,9 @@ mod tests {
         assert!(h.summary.starts_with("While Claude Code runs, the project folder C:\\Users\\me\\site also appears as drive Z:"), "{}", h.summary);
         assert!(!h.summary.contains("no extra access"), "{}", h.summary);
         assert_eq!(h.tone, "info");
+        // Without a project folder it is the workspace.
+        let h = describe(&ev("tool", "tool.project_drive", "ok", "daemon", json!({"drive": "Y:", "workspace": "C:\\w\\sb1\\workspace"})));
+        assert!(h.summary.starts_with("While Claude Code runs, the sandbox's own workspace also appears as drive Y:") && !h.summary.contains("project"), "{}", h.summary);
     }
 
     #[test]
