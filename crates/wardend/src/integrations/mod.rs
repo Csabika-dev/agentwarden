@@ -15,6 +15,7 @@
 //! Every path comes from `crate::guard::home()` / `appdata()` / `local_appdata()`.
 mod antigravity;
 mod claude;
+mod claudefile;
 mod codex;
 mod copilot;
 mod cursor;
@@ -27,9 +28,10 @@ mod hooktest;
 mod jsonedit;
 pub(crate) mod payload;
 mod places;
+mod projects;
 mod shell;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -45,6 +47,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use warden_core::event::{Draft, Severity};
+use warden_core::hz_light;
 use warden_core::ownfile::{self, Found};
 
 use crate::api::{Caller, Cred};
@@ -53,6 +56,7 @@ use crate::state::{App, AppRef};
 use hookfile::{Layout, Ours};
 use jsonedit::J;
 use places::this_pc;
+use projects::Off;
 
 /// The skill's folder name in every tool.
 const SKILL: &str = "agentwarden-safety";
@@ -84,17 +88,21 @@ pub(crate) struct Env {
     /// The Strict profile: tell each tool to refuse an action when the check itself fails.
     /// Not the default, because a removed or broken AgentWarden would then stop the tool.
     pub strict: bool,
+    /// The project folders AgentWarden knows, from its sessions and its project checks.
+    pub projects: Vec<String>,
 }
 
 impl Env {
-    fn current(data: &Path) -> Env {
-        let home = crate::guard::home();
-        Env { prefixes: places::shared_prefixes(), apps: places::app_folders(&home), data: data.to_path_buf(), strict: strict_profile(data), ..Env::settings_only(home) }
+    fn current(app: &AppRef) -> Env {
+        let (home, data) = (crate::guard::home_of(app), app.data.clone());
+        let sessions = crate::guard::projects(app).into_iter().map(|p| p.display().to_string());
+        let projects = sessions.chain(crate::chain::known_projects(app)).collect();
+        Env { prefixes: places::shared_prefixes(), apps: places::app_folders(&home), strict: strict_profile(&data), data, projects, ..Env::settings_only(home) }
     }
 
     /// Only where the settings are: enough to say which files are AgentWarden's to protect.
     fn settings_only(home: PathBuf) -> Env {
-        Env { appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), prefixes: vec![], apps: vec![], data: PathBuf::new(), strict: false, home }
+        Env { appdata: crate::guard::appdata(), local_appdata: crate::guard::local_appdata(), prefixes: vec![], apps: vec![], data: PathBuf::new(), strict: false, projects: vec![], home }
     }
 }
 
@@ -113,22 +121,24 @@ pub(crate) struct Problem {
     pub checks: bool,
     /// What that means for the tool in one sentence, where it is not simply out of order.
     pub why: Option<&'static str>,
+    /// The light says `what` and `next_step` themselves, and not only that the tool needs attention.
+    pub said: bool,
 }
 
 impl Problem {
     /// The check worked and stopped.
     pub fn broken(what: impl Into<String>, next_step: impl Into<String>) -> Problem {
-        Problem { what: what.into(), next_step: next_step.into(), broken: true, checks: false, why: None }
+        Problem { what: what.into(), next_step: next_step.into(), broken: true, checks: false, why: None, said: false }
     }
 
     /// A step the person has to take before the check runs at all.
     pub fn waiting(what: impl Into<String>, next_step: impl Into<String>) -> Problem {
-        Problem { what: what.into(), next_step: next_step.into(), broken: false, checks: false, why: None }
+        Problem { broken: false, ..Problem::broken(what, next_step) }
     }
 
     /// The check runs, but not the way it should be set up now.
     pub fn out_of_date(what: impl Into<String>, next_step: impl Into<String>) -> Problem {
-        Problem { what: what.into(), next_step: next_step.into(), broken: false, checks: true, why: None }
+        Problem { broken: false, checks: true, ..Problem::broken(what, next_step) }
     }
 
     fn because(self, why: &'static str) -> Problem {
@@ -153,6 +163,11 @@ pub(crate) trait Tool: Sync {
     fn installed(&self, env: &Env) -> bool;
     /// The settings file that holds the tool's hooks.
     fn hook_file(&self, env: &Env) -> PathBuf;
+    /// That file's text, as the tool itself reads it. (To change a file, AgentWarden wants UTF-8:
+    /// what it writes back must be the same but for its own lines.)
+    fn text_of(&self, bytes: Vec<u8>) -> Option<String> {
+        String::from_utf8(bytes).ok()
+    }
     fn layout(&self) -> Layout;
     /// One hook entry per event, starting `program`.
     fn entries(&self, env: &Env, program: &Path) -> Result<Vec<(&'static str, J)>>;
@@ -164,6 +179,10 @@ pub(crate) trait Tool: Sync {
     }
     /// Settings that stop the hooks from running, and steps only the person can take.
     fn problems(&self, _env: &Env) -> Vec<Problem> {
+        vec![]
+    }
+    /// The projects in which the tool works without AgentWarden, although its check is in place.
+    fn unchecked(&self, _env: &Env) -> Vec<Off> {
         vec![]
     }
     /// Other files that can switch this tool's hooks off or hold its approval of them.
@@ -256,6 +275,10 @@ const MAX_FILE: u64 = 1 << 20;
 
 /// A file's text. None: there is no such file. A file that is too large or not text is an error.
 pub(crate) fn read(path: &Path) -> Result<Option<String>> {
+    read_as(path, |bytes| String::from_utf8(bytes).ok())
+}
+
+fn read_as(path: &Path, text: impl Fn(Vec<u8>) -> Option<String>) -> Result<Option<String>> {
     let unopened = |e: std::io::Error| anyhow!("{} could not be opened ({e}), so nothing was changed.", path.display());
     let size = match std::fs::metadata(path) {
         Ok(found) => found.len(),
@@ -266,7 +289,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     };
     ensure!(size <= MAX_FILE, "{} is larger than 1 MB, far more than settings need, so AgentWarden left it alone.", path.display());
     let bytes = std::fs::read(path).map_err(unopened)?;
-    String::from_utf8(bytes).map(Some).map_err(|_| anyhow!("{} is not a text file AgentWarden can read, so nothing was changed.", path.display()))
+    text(bytes).map(Some).ok_or_else(|| anyhow!("{} is not saved as UTF-8 text, so nothing was changed. Save it as UTF-8, then try again.", path.display()))
 }
 
 /// A small list AgentWarden keeps in its data folder, one item per line.
@@ -355,12 +378,13 @@ fn managed_in(env: &Env) -> Vec<PathBuf> {
 
 /// Every known tool with its protection status.
 pub fn list(app: &AppRef) -> Vec<Value> {
-    let env = Env::current(&app.data);
+    let env = Env::current(app);
     if crate::state::is_demo(&app.data) {
         return list_in_demo(&env);
     }
     let (entries, broken) = list_with(&env, hook_program().ok().as_deref());
     report_broken(app, broken);
+    report_unchecked(app, &entries);
     entries
 }
 
@@ -389,13 +413,46 @@ fn list_in_demo(env: &Env) -> Vec<Value> {
     list
 }
 
+/// What the light says about the tools in a [`list`], when something is not as it should be.
+pub struct Concern {
+    /// The kind of gap, as in the state's `problem`. None: the page of the tool says what it is.
+    pub kind: Option<&'static str>,
+    pub what: String,
+    pub todo: Option<String>,
+}
+
+/// What matters most: a tool that is not checked at all, then projects in which one is not, then a
+/// check that is out of date.
+pub fn concern(list: &[Value]) -> Option<Concern> {
+    let text = |t: &Value, key: &str| t[key].as_str().map(str::to_string);
+    let hurt = |runs: bool| list.iter().filter(|t| t["status"] == "needs_attention").find(|t| matches!(t["level"].as_str(), Some("full" | "partial")) == runs);
+    let plain = |t: &Value| Concern { kind: None, what: format!("{} needs attention.", t["name"].as_str().unwrap_or("An AI tool")), todo: None };
+    let off = |t: &Value| match text(t, "gap") {
+        Some(what) => Concern { kind: Some("tool_off"), what, todo: text(t, "next_step") },
+        None => plain(t),
+    };
+    let projects = |t: &Value| {
+        let open: Vec<&Value> = t["unchecked"].as_array()?.iter().filter(|p| p["on_purpose"] == false).collect();
+        // Those that were not read come last, and are named only where there is no other.
+        let sure = open.first()?["line"].is_u64();
+        let names: Vec<&str> = open.iter().filter(|p| p["line"].is_u64() == sure).filter_map(|p| p["name"].as_str()).collect();
+        let mut todo = hz_light::check_again(open[0]["file"].as_str()?, open[0]["line"].as_u64());
+        if open.len() > 1 {
+            todo.push_str(" The Protection page lists the others.");
+        }
+        Some(Concern { kind: Some("project_off"), what: hz_light::unchecked_in(t["name"].as_str()?, &names, sure), todo: Some(todo) })
+    };
+    hurt(false).map(off).or_else(|| list.iter().find_map(projects)).or_else(|| hurt(true).map(plain))
+}
+
 // ---------------------------------------------------------------------------
 // Status
 // ---------------------------------------------------------------------------
 
 /// AgentWarden's hooks in a tool's file.
 fn hooks_in(tool: &dyn Tool, file: &Path) -> Vec<Ours> {
-    settings(file).map(|doc| tool.layout().found(&doc)).unwrap_or_default()
+    let text = read_as(file, |bytes| tool.text_of(bytes)).ok().flatten();
+    text.and_then(|t| jsonedit::value(&t).ok()).map(|doc| tool.layout().found(&doc)).unwrap_or_default()
 }
 
 /// The tools the person protected (one id per line). With it, a check that vanished from
@@ -413,6 +470,11 @@ fn remember(data: &Path, id: &str, protected: bool) -> Result<()> {
     ids.retain(|l| l != id);
     ids.extend(protected.then(|| id.to_string()));
     save_lines(&protected_list(data), &ids)
+}
+
+/// The projects the person said are meant to work without AgentWarden, one folder per line.
+fn on_purpose_list(data: &Path) -> PathBuf {
+    data.join("integrations").join("on-purpose.txt")
 }
 
 /// Whether two paths that AgentWarden wrote down name the same file. Only Windows writes one
@@ -499,6 +561,8 @@ fn problems(tool: &dyn Tool, env: &Env, program: Option<&Path>, doc: &Value, fou
         }
     }
     out.extend(tool.problems(env));
+    // What the light says in its own words comes first: nothing is checked before that is settled.
+    out.sort_by_key(|p| !p.said);
     out
 }
 
@@ -508,7 +572,7 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
     let name = tool.name();
     let installed = tool.installed(env);
     let file = tool.hook_file(env);
-    let text = read(&file);
+    let text = read_as(&file, |bytes| tool.text_of(bytes));
     let doc = text.as_ref().ok().and_then(|t| jsonedit::value(t.as_deref()?).ok());
     let found = doc.as_ref().map(|d| tool.layout().found(d)).unwrap_or_default();
     let skill_file = tool.skill_dir(env).join("SKILL.md");
@@ -516,8 +580,11 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
     // An empty file is as good as none: Protect writes it.
     let blank = matches!(&text, Ok(None)) || matches!(&text, Ok(Some(t)) if t.trim().is_empty());
     let unreadable = !blank && doc.is_none();
+    // The tool may be able to say what is wrong with such a file.
+    let known = if unreadable && remembered(&env.data, tool.id()) { tool.problems(env) } else { vec![] };
     let mut problems = match &doc {
         Some(doc) if !found.is_empty() => problems(tool, env, program, doc, &found),
+        _ if known.iter().any(|p| p.said) => known,
         // Gone without "Remove protection": a tool that rewrote its settings, a restored
         // old copy of the file, or something that wanted the check out of the way.
         // Also when the tool now looks as if it was not installed: for some tools that
@@ -573,21 +640,27 @@ fn entry(tool: &dyn Tool, env: &Env, program: Option<&Path>) -> (Value, Option<P
         "needs_attention" => problems.iter().map(|p| p.next_step.clone()).find(|s| !s.is_empty()),
         _ => None,
     };
+    let runs = !found.is_empty() && problems.iter().all(|p| p.checks);
     // What is in effect now. A check that runs but is out of date still counts.
     let level = match status {
         "protected" => tool.level(),
-        "needs_attention" if !found.is_empty() && problems.iter().all(|p| p.checks) => tool.level(),
+        "needs_attention" if runs => tool.level(),
         "off" | "needs_attention" if skill => "advice",
         _ => "none",
     };
     // The check runs as it was written, and a newer one is there: said quietly, no problem.
     let update = doc.as_ref().filter(|_| status == "protected").and_then(|doc| update_offer(tool, env, doc, &found));
+    let meant = lines(&on_purpose_list(&env.data));
+    let unchecked = if runs { tool.unchecked(env) } else { vec![] }.into_iter().map(|off| off.json(&meant)).collect::<Vec<_>>();
     let value = json!({
         "id": tool.id(),
         "name": name,
         "icon": "terminal",
         "installed": installed,
         "status": status,
+        // Why nothing it does is checked, in the words of the light.
+        "gap": problems.first().filter(|p| p.said).map(|p| &p.what),
+        "unchecked": unchecked,
         "update": update,
         "level": level,
         "best_level": tool.level(),
@@ -618,6 +691,8 @@ fn not_checked(id: &str, name: &str, icon: &str, installed: bool, limits: &[&str
         "icon": icon,
         "installed": installed,
         "status": "not_supported",
+        "gap": null,
+        "unchecked": [],
         "update": null,
         "level": "none",
         "best_level": "none",
@@ -662,6 +737,31 @@ fn report_broken(app: &App, broken: Vec<(&'static str, &'static str, Problem)>) 
                 .severity(Severity::Medium)
                 .result("needs_attention")
                 .details(json!({ "tool_id": id, "tool": name, "problem": problem.what, "next_step": problem.next_step })),
+        );
+    }
+}
+
+/// Records each project in which a tool works without AgentWarden once, unless it is meant to.
+fn report_unchecked(app: &App, list: &[Value]) {
+    static REPORTED: Mutex<BTreeSet<(PathBuf, String, String)>> = Mutex::new(BTreeSet::new());
+    let mut open = vec![];
+    for t in list {
+        for p in t["unchecked"].as_array().into_iter().flatten().filter(|p| p["on_purpose"] == false) {
+            open.push(((app.data.clone(), t["id"].to_string(), p["folder"].to_string()), t, p));
+        }
+    }
+    let new: Vec<_> = {
+        let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+        reported.retain(|r| r.0 != app.data || open.iter().any(|(key, ..)| key == r));
+        open.into_iter().filter(|(key, ..)| reported.insert(key.clone())).collect()
+    };
+    for (_, t, p) in new {
+        app.record(
+            Draft::new("integration", "integration.project_off", "daemon")
+                .resource(p["folder"].as_str().unwrap_or_default())
+                .severity(Severity::Medium)
+                .result("needs_attention")
+                .details(json!({ "tool_id": t["id"], "tool": t["name"], "project": p["name"], "file": p["file"], "line": p["line"] })),
         );
     }
 }
@@ -966,6 +1066,13 @@ struct Req {
     ids: Option<Vec<String>>,
 }
 
+#[derive(Deserialize)]
+struct Meant {
+    /// As they stand under "unchecked".
+    folders: Vec<String>,
+    on_purpose: bool,
+}
+
 impl Default for Req {
     fn default() -> Self {
         Req { skill: true, remove: false, ids: None }
@@ -991,6 +1098,38 @@ fn may_change(app: &App, c: &Caller) -> R<()> {
     Ok(())
 }
 
+/// Notes that a tool is meant to work without AgentWarden in these projects, or that the person
+/// wants to be warned about them again. Answers the tool's entry.
+fn mean(app: &App, env: &Env, program: Option<&Path>, id: &str, req: &Meant, by: &str) -> R<Value> {
+    let tool = known(id)?;
+    let now = entry(tool, env, program).0;
+    let chosen: Vec<&Value> = now["unchecked"].as_array().into_iter().flatten().filter(|p| req.folders.iter().any(|f| p["folder"] == f.as_str())).collect();
+    if chosen.is_empty() {
+        return Err(Fail(StatusCode::CONFLICT, "This project is not in the list any more. The list shows how things stand now.".into()));
+    }
+    let file = on_purpose_list(&env.data);
+    let mut all = lines_to_change(&file).map_err(refuse)?;
+    for p in chosen.iter().filter(|p| p["on_purpose"] != req.on_purpose) {
+        let folder = p["folder"].as_str().unwrap_or_default();
+        // One folder is one line there, and the name of a folder can hold a line of its own.
+        if folder.chars().any(char::is_control) {
+            return Err(Fail(StatusCode::CONFLICT, "The name of this folder has a character AgentWarden cannot write down, so it stays in the list.".into()));
+        }
+        all.retain(|l| !same_file(Path::new(l), Path::new(folder)));
+        all.extend(req.on_purpose.then(|| folder.to_string()));
+    }
+    save_lines(&file, &all).map_err(refuse)?;
+    for p in chosen.iter().filter(|p| p["on_purpose"] != req.on_purpose) {
+        app.record(
+            Draft::new("integration", "integration.on_purpose", by)
+                .resource(p["folder"].as_str().unwrap_or_default())
+                .severity(if req.on_purpose { Severity::Medium } else { Severity::Info })
+                .details(json!({ "tool_id": id, "tool": tool.name(), "project": p["name"], "file": p["file"], "on_purpose": req.on_purpose })),
+        );
+    }
+    Ok(entry(tool, env, program).0)
+}
+
 /// Runs file work off the async threads, one request at a time. The turn is taken inside
 /// the work itself: a request that goes away (a closed tab) leaves its work running, and
 /// the next one must still wait for it.
@@ -998,7 +1137,7 @@ async fn blocking<T: Send + 'static>(app: &AppRef, work: impl FnOnce(&App, Env) 
     let app = app.clone();
     tokio::task::spawn_blocking(move || {
         let _busy = BUSY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let env = Env::current(&app.data);
+        let env = Env::current(&app);
         work(&app, env)
     })
     .await
@@ -1026,6 +1165,12 @@ async fn post_unprotect(State(app): State<AppRef>, Extension(caller): Extension<
     may_change(&app, &caller)?;
     let req = request(&body)?;
     blocking(&app, move |app, env| unprotect(app, &env, hook_program().ok().as_deref(), &id, req.skill, caller.actor)).await.map(Json)
+}
+
+async fn post_on_purpose(State(app): State<AppRef>, Extension(caller): Extension<Caller>, UrlPath(id): UrlPath<String>, body: Bytes) -> R<Json<Value>> {
+    may_change(&app, &caller)?;
+    let req: Meant = serde_json::from_slice(&body).map_err(|e| Fail(StatusCode::BAD_REQUEST, format!("the request could not be read: {e}")))?;
+    blocking(&app, move |app, env| mean(app, &env, hook_program().ok().as_deref(), &id, &req, caller.actor)).await.map(Json)
 }
 
 async fn post_protect_all(State(app): State<AppRef>, Extension(caller): Extension<Caller>, body: Bytes) -> R<Json<Vec<Value>>> {
@@ -1056,6 +1201,7 @@ pub fn routes() -> Router<AppRef> {
         .route("/api/integrations/{id}/preview", post(post_preview))
         .route("/api/integrations/{id}/protect", post(post_protect))
         .route("/api/integrations/{id}/unprotect", post(post_unprotect))
+        .route("/api/integrations/{id}/on-purpose", post(post_on_purpose))
 }
 
 #[cfg(test)]

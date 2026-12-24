@@ -133,6 +133,40 @@ pub fn questions(open: usize) -> String {
     }
 }
 
+/// An AI tool that works without AgentWarden in these projects (at least one), because their own
+/// settings switch all hooks off. An empty name is the person's home folder. `sure`: false when
+/// their settings file is so large that AgentWarden did not read it.
+pub fn unchecked_in(tool: &str, projects: &[&str], sure: bool) -> String {
+    let name = |i: usize| match projects.get(i) {
+        Some(name) if !name.is_empty() => clip(name, 40),
+        _ => "your home folder".to_string(),
+    };
+    let places = match projects.len() {
+        0 | 1 => name(0),
+        2 => format!("{} and {}", name(0), name(1)),
+        n => format!("{} and {} other projects", name(0), n - 1),
+    };
+    let whose = match projects {
+        [] | [""] => "the folder's",
+        [_] => "the project's",
+        _ => "their",
+    };
+    if sure {
+        format!("In {places}, {tool} works without AgentWarden: {whose} own settings switch all checks off.")
+    } else {
+        format!("In {places}, {tool} may work without AgentWarden: {whose} own settings file is too large to read.")
+    }
+}
+
+/// What to do about one of them. `line`: where its settings file says so.
+pub fn check_again(file: &str, line: Option<u64>) -> String {
+    let file = clip(file, 300);
+    match line {
+        Some(line) => format!("Open {file} and remove \"disableAllHooks\" (line {line}), or set it to false."),
+        None => format!("Look at {file}: settings need far less room than that."),
+    }
+}
+
 /// A pause. `tool`: the id of the only tool it is for. `until`: "14:05".
 pub fn paused(tool: Option<&str>, until: &str) -> String {
     format!("Protection is paused for {} until {until}.", tool.map(tool_name).unwrap_or("every AI tool"))
@@ -388,6 +422,23 @@ mod tests {
         assert_eq!(read("read", "README.md", None, false), None);
         let nowhere = alarm(&ev("guard.injection", json!({ "tainted": true })), None).unwrap();
         assert_eq!(nowhere.text, "something it read", "never empty: the page looks for it in the light's sentence");
+    }
+
+    #[test]
+    fn a_project_without_agentwarden_is_named_with_what_to_do() {
+        let off = |names: &[&str]| unchecked_in("Claude Code", names, true);
+        assert_eq!(off(&["shop"]), "In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off.");
+        assert_eq!(off(&["shop", "web"]), "In shop and web, Claude Code works without AgentWarden: their own settings switch all checks off.");
+        assert_eq!(off(&["shop", "web", "x"]), "In shop and 2 other projects, Claude Code works without AgentWarden: their own settings switch all checks off.");
+        assert_eq!(off(&[""]), "In your home folder, Claude Code works without AgentWarden: the folder's own settings switch all checks off.");
+        assert!(off(&["", "web"]).starts_with("In your home folder and web, "));
+        assert_eq!(unchecked_in("Claude Code", &["shop"], false), "In shop, Claude Code may work without AgentWarden: the project's own settings file is too large to read.");
+        // A project can have any name.
+        let odd = "a\n\u{202e}".repeat(200);
+        let long = format!("{} {}", off(&[&odd]), check_again(&format!("C:/{odd}/.claude/settings.json"), Some(3)));
+        assert!(long.chars().count() < 520 && off(&[&odd]).chars().count() < 140 && !long.contains(['\n', '\u{202e}']), "{long}");
+        assert_eq!(check_again("C:/shop/.claude/settings.json", Some(3)), "Open C:/shop/.claude/settings.json and remove \"disableAllHooks\" (line 3), or set it to false.");
+        assert_eq!(check_again("x", None), "Look at x: settings need far less room than that.");
     }
 
     #[test]

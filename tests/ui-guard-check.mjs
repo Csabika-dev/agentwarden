@@ -94,7 +94,7 @@ async function open(scenario, { width = 1280, dark = false, query = '', hash = '
   await sleep(100);
   asked.clear(); // the page before is gone, and what it still waited for with it
   await send('Page.navigate', { url: `${BASE}/${hash}` });
-  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`);
+  await until('document.readyState === "complete" && !!document.querySelector("#content .gd, #content .card")', `${scenario} to load`, 20000); // on a busy computer
   // Until the page is at rest: every answer is in, and its words have stayed the same for 0.7 seconds.
   // A slow computer needs longer for that, and many checks below look only once.
   for (let i = 0, same = 0, last = null; i < 80 && same < 7; i++) {
@@ -148,7 +148,7 @@ if (TOKEN) {
 const EXPECT = {
   first: 'Nothing is protected yet', none: 'it can try harmless pretend attacks on itself', 'other-system': 'AI tools cannot be protected on this system', fine: 'Protection is on', linux: 'Protection is on', macos: 'Protection is on', quiet: 'Copies for Undo use', decision: 'Something is waiting for you',
   questions: 'They are at the top of this page.', blocked: 'Something needs a look', stopped: 'was stopped: it wanted to', injection: 'may have read hidden instructions', unanswered: 'A question was not answered in time', memory: 'is in a folder where hidden instructions were found before',
-  missed: '2 actions of Claude Code were not checked', gap: 'Protection is not complete', no_start: 'cannot start AgentWarden\'s helper program', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'was stopped: it wanted to run a command',
+  missed: '2 actions of Claude Code were not checked', gap: 'Protection is not complete', no_start: 'cannot start AgentWarden\'s helper program', copies: 'Some changes cannot be undone', record: 'The activity record is not complete', put_back: 'Some actions may not have been checked', 'project-off': 'Not checked everywhere', 'projects-off': 'and 5 other projects', 'tool-off': 'An AI tool is not checked', paused: 'Protection is paused until', many: 'Show all 10 sessions', long: 'was stopped: it wanted to run a command',
   trouble: 'Needs your decision', lockdown: 'Lockdown is on since', errors: 'The protection status could not be loaded', bare: 'Not available yet',
 };
 for (const [sc, want] of Object.entries(QUICK ? {} : EXPECT)) {
@@ -448,6 +448,8 @@ for (const [sc, title, said, buttons] of [
   ['injection', LOOK, 'Claude Code read hidden instructions in docs-site. See what it read before you go on.', 'Mark as seen, Pause protection'], // its row below leads there
   ['unanswered', 'A question was not answered in time', 'Claude Code wanted to delete 310 files outside this project. It was blocked.', 'See what happened, Got it'],
   ['missed', '2 actions of Claude Code were not checked', 'AgentWarden was not running. They cannot be undone here. Look in Claude Code at what it did.', 'Open Activity, Got it'],
+  ['project-off', 'Not checked everywhere', "In shop, Claude Code works without AgentWarden: the project's own settings switch all checks off.", 'Pause protection'], // what to do stands in its row
+  ['tool-off', 'An AI tool is not checked', 'Claude Code works without AgentWarden: it ignores its settings file, because line 14 has a comma too many. Open C:\\Users\\sam\\.claude\\settings.json and remove the last comma in line 14.', 'Copy the path'],
   ['decision', 'Something is waiting for you', 'An AI tool has a question for you. It is at the top of this page.', 'Pause protection'], // the answers are up there
   ['questions', 'Something is waiting for you', '2 questions are waiting for your answer. They are at the top of this page.', 'Pause protection'],
   ['none', 'Nothing is protected yet', 'AgentWarden did not find an AI tool it can protect on this PC. When you install one, such as Claude Code or Codex, it shows up here. You can still see what it does: it can try harmless pretend attacks on itself.', 'Try pretend attacks, Check again'],
@@ -613,6 +615,28 @@ check(t.includes('Check that the disk is not full') && t.includes('AppData\\Loca
 await fetch(`${BASE}/api/guard/pause`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minutes: 15 }) });
 await until('document.querySelector("#content").innerText.includes("Protection is paused until")', 'the pause', 8000);
 check((await text()).includes('The activity record is not complete'), 'a pause does not hide a gap');
+
+// A project whose own settings switch the checks off: mend it, or say that it is meant so. Then the light is
+// green, the tool still says it under its name, and the way back is one click.
+await open('project-off');
+t = await text();
+check(t.includes('Claude Code works without AgentWarden in shop') && t.includes('remove "disableAllHooks" (line 3) from this file') && t.includes('shop\\.claude\\settings.json') && t.includes('Not checked in shop: the settings there switch all checks off.') && !t.includes('Protect again') && !t.includes('Got it'), 'a project without AgentWarden: which file, which line, and no button that changes nothing');
+await click('This is on purpose');
+await until('document.querySelector("#content").innerText.includes("Protection is on")', 'the light to turn green for a project where it is meant');
+t = await text();
+check(!t.includes('Needs your decision') && t.includes('Not checked in shop, as you chose.') && (await js('document.querySelector("#toasts").innerText')).includes('To be warned again: “Details and limits” of Claude Code.'), 'it is still said under the name of the tool');
+await click('Details and limits');
+await click('Warn me again');
+await until('document.querySelector("#content").innerText.includes("Not checked everywhere")', 'the warning to come back');
+check((await text()).includes('Claude Code works without AgentWarden in shop'), 'and it can be taken back');
+await open('projects-off');
+t = (await text()).split('Recent sessions')[0];
+check(t.includes('Needs your decision (4)') && t.includes('Claude Code works without AgentWarden in 3 more projects') && !t.includes('playground'), 'many of them share a row, and what is meant so is not asked again');
+await click('All of these are on purpose');
+await until('document.querySelector("#content").innerText.includes("In api and 2 other projects")', 'the light to count the others only');
+await open('tool-off');
+t = await js('document.querySelector(".awi-list").innerText');
+check(t.includes('it ignores its settings file, because line 14 has a comma too many.') && t.includes('Next step: Open C:\\Users\\sam\\.claude\\settings.json') && !t.includes('Protect again') && !(await text()).includes('Needs your decision'), 'a settings file that Claude Code refuses: what to do, said by the light and by the tool only, and no button that would not help');
 
 // Where Guard mode does not work (neither Windows nor Linux nor macOS), the page offers nothing that would do nothing.
 await open('other-system');
@@ -840,6 +864,14 @@ await until('!document.querySelector("[data-slot=gd-todo]").innerText.includes("
 asks = await posts();
 told = await rows();
 check(asks.includes('POST /api/memory/mem2/dismiss') && asks.filter(p => p.endsWith('/trust')).length === 2 && !told.some(r => /\.md/.test(r)), `a false alarm is told to the memory and to the session (${asks.join(', ')} | ${told.join(' | ')})`);
+
+// A project where the tool works without AgentWarden is out of reach too, on purpose or not.
+await open('projects-off');
+t = await stopAll();
+check(t.includes('Stop all agents?') && /Claude Code works without AgentWarden in .+ and \d+ other projects, so lockdown does not stop it there\./.test(t), `STOP ALL says in which projects it does not reach a tool (${t || await toasts()})`);
+await open('project-off');
+await click('What it cannot stop');
+check((await text()).includes('Claude Code works without AgentWarden in shop, so lockdown does not stop it there.'), 'and so does the emergency switch');
 
 // The demo says that it is one: its light, its name in the corner, and STOP ALL. It opens on its agent.
 await open('demo');

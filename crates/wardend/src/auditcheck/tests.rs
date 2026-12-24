@@ -535,6 +535,67 @@ async fn what_is_found_while_it_runs_reaches_the_light_and_the_record() {
     }
 }
 
+/// The daemon's own files are held on Windows, so there nobody gets that far. Here they are open
+/// in the ordinary way, as on the other systems.
+#[tokio::test]
+async fn a_file_that_is_taken_away_turns_the_light_red_until_the_person_knows() {
+    for (tag, files, what) in [("log", &["audit.jsonl"][..], "the file of its activity record"), ("head", &["audit.head"], "the small file that remembers"), ("both", &["audit.jsonl", "audit.head"], "the file of its activity record")] {
+        let (data, log) = earlier_run(&format!("ac-away-{tag}"), 35, 5);
+        let path = record_of(&data);
+        let app = open(&data, &log);
+        let at = started(&app, &log)["finished"].clone();
+        let look = || { let app = app.clone(); async move { tend(&app); end(app.clone()); wait(&app) } };
+        assert_eq!((look().await["finished"].clone(), light(&app).await.0.as_str()), (at, "green"), "{tag}: nothing happened, so nothing is compared again");
+
+        // No page is open and nothing is recorded: the look every few seconds finds it.
+        let before = lines(&path);
+        for f in files {
+            std::fs::remove_file(path.with_file_name(f)).unwrap();
+        }
+        let v = look().await;
+        assert_eq!(state(&v), ("mismatch", "put_back"), "{tag}: {v}");
+        let why = v["verdict"]["sentence"].as_str().unwrap().to_string();
+        assert!(why.starts_with(&format!("While AgentWarden was running, {what}")) && why.contains(" is missing. "), "{why}");
+        assert_eq!((light(&app).await, standing(&app).await.0.as_str()), (("red".into(), why.clone()), "unclear"), "{tag}");
+        let now = lines(&path);
+        assert!(now[..before.len()].iter().zip(&before).all(|(a, b)| a.hash == b.hash) && now.len() > before.len(), "{tag}: every entry is there");
+        assert_eq!(now.iter().filter(|e| (e.action.as_str(), e.severity) == ("audit.file_replaced", Severity::Critical)).count(), 1, "{tag}");
+        everywhere(&app).await.say(false, "needs_a_look", "needs a look", &why);
+        // One finding, however often it is looked at.
+        for _ in 0..3 {
+            text(&app, "/api/audit/verify?quick=1").await;
+            look().await;
+        }
+        assert_eq!((events(&app, "auditcheck.mismatch").len(), light(&app).await.0.as_str()), (1, "red"), "{tag}");
+
+        let app = restart(app, &log);
+        let v = started(&app, &log);
+        assert_eq!((state(&v), light(&app).await.1.as_str()), (("mismatch", "put_back"), why.as_str()), "{tag}: {v}");
+        let v = know(&app, &v).await;
+        assert_eq!((state(&v).0, light(&app).await.0.as_str(), standing(&app).await.0.as_str()), ("intact", "green", "gap"), "{tag}: {v}");
+        everywhere(&app).await.say(true, "unchanged", "unchanged", &why);
+        done(app);
+    }
+}
+
+#[tokio::test]
+async fn a_record_that_is_emptied_turns_the_light_red_although_no_page_is_open() {
+    let (data, log) = earlier_run("ac-emptied", 35, 5);
+    let path = record_of(&data);
+    let app = open(&data, &log);
+    started(&app, &log);
+    std::fs::write(&path, "").unwrap();
+    for n in 0..3 {
+        tend(&app);
+        let v = wait(&app);
+        let status = call(&app, "GET", "/api/status", None).await.1;
+        assert_eq!((v["verdict"]["state"].as_str(), light(&app).await.0.as_str(), status["audit"]["state"].as_str()), (Some("mismatch"), "red", Some("changed")), "{n}: {v}");
+        assert_eq!(events(&app, "auditcheck.mismatch").len(), 1, "{n}: one finding");
+    }
+    assert!(light(&app).await.1.starts_with("The activity record is not complete. "), "{}", light(&app).await.1);
+    done(app);
+}
+
 /// Found in the first seconds, while the comparison of the start is still at work and has read
 /// the file already: it is not lost.
 #[tokio::test]

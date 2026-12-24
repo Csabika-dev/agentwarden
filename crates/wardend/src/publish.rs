@@ -53,7 +53,7 @@ const WAIT_FOR_READ: Duration = Duration::from_millis(1500);
 const SHOWN: usize = 3;
 /// The longest sentence one question gets (Guard mode shows up to 400 characters of a reason).
 const MAX_REASON: usize = 390;
-/// Concerns whose keys a question carries (a yes covers those).
+/// Concerns whose keys a question carries word for word; the others are in it as a fingerprint.
 const KEYED: usize = 6;
 
 /// What `.git/config` says about where code goes.
@@ -527,8 +527,13 @@ fn advice_of(cs: &[Concern]) -> Option<(String, String)> {
     }
     // A yes makes known only the addresses the person was shown: the steps that were only
     // counted are in the key (so the same command is not asked twice) under another name.
-    let key = cs.iter().take(KEYED).enumerate().map(|(i, c)| if i < n { c.key.clone() } else { format!("more-{}", c.key) }).collect::<Vec<_>>().join("+");
-    Some((reason, key))
+    let mut keys: Vec<String> = cs.iter().take(KEYED).enumerate().map(|(i, c)| if i < n { c.key.clone() } else { format!("more-{}", c.key) }).collect();
+    // A yes covers this command and not another one that only begins like it.
+    if cs.len() > KEYED {
+        let rest: Vec<&str> = cs[KEYED..].iter().map(|c| c.key.as_str()).collect();
+        keys.push(format!("rest-{}", &warden_core::memory::sha256_hex(rest.join("\n").as_bytes())[..16]));
+    }
+    Some((reason, keys.join("+")))
 }
 
 /// Whether a command may hold steps: it has some without the project's aliases, or runs git.
