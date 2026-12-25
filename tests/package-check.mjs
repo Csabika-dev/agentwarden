@@ -94,7 +94,7 @@ try {
   const dir = path.join(out, tops[0]);
   const files = walk(dir);
   const version = name.match(/-(\d+\.\d+\.\d+)-/)[1];
-  for (const f of ['Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'README-FIRST.txt', 'THIRD-PARTY-LICENSES.txt', 'agent/agent.mjs', 'agent/lab-probe.js', 'agent/node_modules/@anthropic-ai/sdk/package.json', 'skills/agentwarden-safety/SKILL.md', 'demo/rogue-agent.js', 'demo/victim-project/config/.env']) {
+  for (const f of ['Setup.cmd', 'Setup.ps1', 'AgentWarden.ps1', 'Demo.ps1', 'README-FIRST.txt', 'LICENSE.txt', 'THIRD-PARTY-LICENSES.txt', 'agent/agent.mjs', 'agent/lab-probe.js', 'agent/node_modules/@anthropic-ai/sdk/package.json', 'skills/agentwarden-safety/SKILL.md', 'demo/rogue-agent.js', 'demo/victim-project/config/.env']) {
     check(fs.existsSync(path.join(dir, f)), `it has ${f}`);
   }
   check(!fs.existsSync(path.join(dir, 'Cargo.toml')) && !fs.existsSync(path.join(dir, 'crates')), 'it has no source code to build');

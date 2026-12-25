@@ -64,7 +64,8 @@ way of working: the parts had been reviewed one by one, but the whole had hardly
 replace real users or a human security expert.
 
 **What became of them.** A checker that had written none of the repairs tried every finding again on the new version. What it still found
-open was repaired after that. 100 of the 101 are fixed. One is fixed in part: this project has no licence yet.
+open was repaired after that. 100 of the 101 were fixed for 0.3.0. The last one, the missing licence, followed
+on December 25: the [GNU General Public License, version 3](../LICENSE).
 
 Then eight new reviewers attacked the repaired version, each one part of it: the rules, the service, the record, the pages, the
 spending limit, Linux and macOS, the way a newcomer goes, and these texts. Sceptics tried to prove their findings wrong. What was left was

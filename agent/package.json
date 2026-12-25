@@ -2,6 +2,7 @@
   "name": "agentwarden-reference-agent",
   "version": "0.1.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "description": "Reference AI agent that runs inside an AgentWarden sandbox and talks to the outside only via named pipes",
   "type": "module",
   "main": "agent.mjs",

@@ -111,6 +111,7 @@ const readme = fs.readFileSync(path.join(root, 'packaging', 'README-FIRST-UNIX.t
   .replaceAll('@SYSTEM@', `${system === 'linux' ? 'Linux' : 'macOS'} (${{ 'linux-x64': '64-bit Intel and AMD processors', 'linux-arm64': '64-bit ARM processors', 'macos-arm64': 'Apple chip', 'macos-x64': 'Intel chip' }[`${system}-${cpu}`]})`);
 if (/@[A-Z]+@/.test(readme)) die('README-FIRST-UNIX.txt has a place that is not filled in');
 add('README-FIRST.txt', readme);
+add('LICENSE', fs.readFileSync(path.join(root, 'LICENSE'), 'utf8').replaceAll('\r\n', '\n'));
 
 // The licences of the Rust libraries that are linked into the programs, as those licences ask
 // (the same text as in the Windows package).

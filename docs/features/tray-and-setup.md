@@ -175,7 +175,7 @@ menu entry), waits for Enter, so the window does not close before the message ca
 ## The download
 
 `Package.ps1` makes the zip: the programs, Setup, the built-in agent with its npm package, the safety skill, the demo,
-`README-FIRST.txt` and the licences of the libraries inside the programs. It builds from a committed state, keeps the
+`README-FIRST.txt`, AgentWarden's licence and those of the libraries inside the programs. It builds from a committed state, keeps the
 paths of the PC that builds it out of the programs, and stops if any file contains that PC's user name, folders or
 something that looks like a real key.
 

@@ -53,4 +53,6 @@ GOOD TO KNOW
   before risky actions. It helps a lot, but it is not a wall: a script that a tool starts is
   not checked.
 - Newer versions: https://github.com/Csabika-dev/agentwarden/releases
+- AgentWarden is free software under the GNU General Public License, version 3 (LICENSE), without
+  any warranty. Its source code: https://github.com/Csabika-dev/agentwarden/tree/v@VERSION@
 - Licences of the libraries inside the programs: THIRD-PARTY-LICENSES.txt

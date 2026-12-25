@@ -120,10 +120,10 @@ checks: try {
   need(run('tar', ['-xzf', name], { cwd: downloads }).code === 0, 'tar unpacks it');
   dir = path.join(downloads, top);
   const programs = ['wardend', 'warden-analyzer', 'warden-bridge', 'warden-guard', 'warden-mcp', 'warden-verify', ...(mac ? [] : ['warden-sandbox-init'])];
-  const missing = ['setup.sh', 'README-FIRST.txt', 'THIRD-PARTY-LICENSES.txt', ...programs.map(p => `bin/${p}`), 'agent/agent.mjs', 'agent/lab-probe.js', 'agent/node_modules/@anthropic-ai/sdk/package.json', 'skills/agentwarden-safety/SKILL.md'].filter(f => !fs.existsSync(path.join(dir, f)));
+  const missing = ['setup.sh', 'README-FIRST.txt', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', ...programs.map(p => `bin/${p}`), 'agent/agent.mjs', 'agent/lab-probe.js', 'agent/node_modules/@anthropic-ai/sdk/package.json', 'skills/agentwarden-safety/SKILL.md'].filter(f => !fs.existsSync(path.join(dir, f)));
   check(missing.length === 0, 'nothing is missing', missing);
   const tops = fs.readdirSync(dir).sort().join(' ');
-  check(tops === 'README-FIRST.txt THIRD-PARTY-LICENSES.txt agent bin setup.sh skills' && fs.readdirSync(path.join(dir, 'bin')).length === programs.length, 'and nothing else is in it (no source code)', tops);
+  check(tops === 'LICENSE README-FIRST.txt THIRD-PARTY-LICENSES.txt agent bin setup.sh skills' && fs.readdirSync(path.join(dir, 'bin')).length === programs.length, 'and nothing else is in it (no source code)', tops);
   check([...programs.map(p => `bin/${p}`), 'setup.sh'].every(f => (fs.statSync(path.join(dir, f)).mode & 0o111) === 0o111), 'the programs and setup.sh may be started');
   const readme = fs.readFileSync(path.join(dir, 'README-FIRST.txt'), 'utf8');
   check(readme.startsWith(`AgentWarden ${version} for `) && !/@[A-Z]+@|^\[(linux|macos)\]/m.test(readme), 'README-FIRST.txt is filled in', readme.slice(0, 300));

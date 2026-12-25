@@ -2,6 +2,7 @@
 name = "warden-platform"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 # Linux: the sandbox's init process. The daemon starts it for every sandbox launch (it
 # must be a fresh, single-threaded process to create user namespaces). On other systems

@@ -105,6 +105,10 @@ Get-ChildItem -LiteralPath $modules -Recurse -Directory -Force | Sort-Object { $
 $readme = [IO.File]::ReadAllText((Join-Path $root 'packaging\README-FIRST.txt')).Replace('@VERSION@', $version).Replace('@COMMIT@', $commit)
 [IO.File]::WriteAllText((Join-Path $top 'README-FIRST.txt'), ($readme -replace "`r?`n", "`r`n"), $utf8)
 
+# AgentWarden's own licence, with a name and line ends that Notepad opens.
+$own = [IO.File]::ReadAllText((Join-Path $root 'LICENSE'))
+[IO.File]::WriteAllText((Join-Path $top 'LICENSE.txt'), ($own -replace "`r?`n", "`r`n"), $utf8)
+
 # The licences of the Rust libraries that are linked into the programs, as those licences ask.
 $tree = @('tree', '--locked', '--target', $triple, '-e', 'normal', '--prefix', 'none', '--format', '{p}|{l}|{r}') + $crates
 $licenses = New-Object Text.StringBuilder

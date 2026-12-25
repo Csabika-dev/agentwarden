@@ -55,4 +55,6 @@ GOOD TO KNOW
 - A sandbox is enforced by Windows. Use one for projects you do not trust.
 - This version does not update itself. For a newer one, download it and run its Setup.cmd:
   https://github.com/Csabika-dev/agentwarden/releases
+- AgentWarden is free software under the GNU General Public License, version 3 (LICENSE.txt),
+  without any warranty. Its source code: https://github.com/Csabika-dev/agentwarden/tree/v@VERSION@
 - Licences of the libraries inside the programs: THIRD-PARTY-LICENSES.txt

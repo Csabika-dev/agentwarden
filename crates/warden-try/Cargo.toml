@@ -2,6 +2,7 @@
 name = "warden-try"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "AgentWarden's rule engine for the browser: the same code as in the service, compiled to WebAssembly."
 
 # Build it with the profile `try` (see the workspace's Cargo.toml): demo/build-site.mjs does.

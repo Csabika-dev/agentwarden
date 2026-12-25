@@ -3,6 +3,11 @@
 What is new in each version, in plain words. The full list of commits is on
 [GitHub](https://github.com/Csabika-dev/agentwarden/commits/main).
 
+## After 0.3.0
+
+- **AgentWarden has a licence:** the [GNU General Public License, version 3](LICENSE). It also covers the 0.3.0 downloads.
+  The next downloads have its text inside.
+
 ## 0.3.0 (December 24, 2026)
 
 ### Security fixes: please update

@@ -198,4 +198,9 @@ AI model. They run on GitHub's Ubuntu, macOS and Windows 11, and by hand on one 
 [What works on which system](docs/PLATFORMS.md) · [Security reviews](docs/SECURITY-REVIEW.md) ·
 [Report a security problem](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [What changed in each version](CHANGELOG.md)
 
-No licence has been chosen yet.
+## Licence
+
+Copyright (C) 2026 Csabika-dev. AgentWarden is free software under the [GNU General Public License, version 3](LICENSE)
+(GPL-3.0-only). You may use, study, change and share it. Whoever shares it, changed or not, has to pass on the same rights and
+the source code. It comes without any warranty. The 0.3.0 downloads are under this licence too; the libraries inside them keep
+their own (`THIRD-PARTY-LICENSES.txt`).

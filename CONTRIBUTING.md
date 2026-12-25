@@ -19,4 +19,5 @@ change the settings of the AI tools you use. Test keys must be made up.
 - Say what a feature does not cover, on its page in [docs/features](docs/features/).
 - Plain words, short sentences, no new dependencies without a good reason.
 
-No licence has been chosen yet, so please ask before you use the code in a project of your own.
+**Licence:** AgentWarden is under the [GNU General Public License, version 3](LICENSE). What you contribute comes under the same
+licence. A new library must fit with it.
